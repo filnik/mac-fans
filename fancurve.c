@@ -607,6 +607,17 @@ const char *java_hint(const char *b, size_t len) {
   return "";
 }
 
+// Claude Code, installato col suo installer, gira da ~/.local/share/claude/versions/<versione>, quindi il processo
+// si chiama solo "2.1.334". Se path è quel file, name diventa "Claude Code 2.1.334"; altrimenti resta com'è.
+void claude_name(char name[33], const char *path) {
+  static const char dir[] = "/.local/share/claude/versions/";
+  const char *v = strstr(path, dir);
+  if (!v || strcmp(v + sizeof dir - 1, name)) return;
+  char out[33];
+  snprintf(out, sizeof out, "Claude Code %s", name);
+  memcpy(name, out, sizeof out);
+}
+
 // Nome per procs-1m.ring: il nome del processo più " (descrizione)" se c'è, in ASCII stampabile, al più 31 caratteri.
 void proc_label(char out[PROCS_NAME], const char *name, const char *hint) {
   snprintf(out, PROCS_NAME, hint && *hint ? "%s (%s)" : "%s", name, hint);
@@ -1139,6 +1150,12 @@ static void test_procs(void) {
   proc_label(label, "java", "Gradle daemon"); assert(!strcmp(label, "java (Gradle daemon)"));
   proc_label(label, "caff\xc3\xa8\n", ""); assert(!strcmp(label, "caff???"));
   proc_label(label, "a-very-long-process-name-that-goes-on", "Kotlin daemon"); assert(strlen(label) == 31);
+
+  // Claude Code: il processo si chiama come la versione, il percorso dice cos'è
+  char cname[33] = "2.1.334";
+  claude_name(cname, "/Users/u/.local/share/claude/versions/2.1.334"); assert(!strcmp(cname, "Claude Code 2.1.334"));
+  strcpy(cname, "2.1.334"); claude_name(cname, "/opt/tool/2.1.334"); assert(!strcmp(cname, "2.1.334"));
+  claude_name(cname, "/Users/u/.local/share/claude/versions/2.1.333"); assert(!strcmp(cname, "2.1.334"));
 
   // il minuto: 12 campioni da 5 s, 10 nomi; restano i primi 8 e il resto va in "altro"
   static MinuteAcc m; ProcsRec r; char name[16];
@@ -1879,6 +1896,10 @@ static void procs_sample(void) {
     p->cpu_ns = (ri.ri_user_time + ri.ri_system_time) * tb.numer / tb.denom;  // i tempi sono in unità di mach_absolute_time
     p->memory = ri.ri_phys_footprint;
     snprintf(p->name, sizeof p->name, "%s", bi.pbi_name[0] ? bi.pbi_name : bi.pbi_comm);
+    if (p->name[0] >= '0' && p->name[0] <= '9') {  // forse Claude Code, che si chiama come la sua versione
+      char path[PROC_PIDPATHINFO_MAXSIZE];
+      if (proc_pidpath(p->pid, path, sizeof path) > 0) claude_name(p->name, path);
+    }
     const Proc *old = proc_find(procs_old, nold, p->pid);
     if (old && old->start != p->start) old = NULL;
     proc_rate(p, old, procs_abs, dt);

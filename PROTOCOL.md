@@ -127,6 +127,9 @@ Nap), only after a full wake: a Mac closed while hot must be able to go back to 
   `ri_phys_footprint` bytes. Sampled every 5 s; before the second sample `updated` and `interval` are 0 and the
   list is empty. `total_watts` is the sum over all processes, not only the 30 listed. `name` and `path` are valid
   UTF-8 (other bytes become `?`).
+- `name`: the kernel's process name, except for Claude Code installed by its own installer: its executable is
+  `~/.local/share/claude/versions/<version>`, so the kernel calls it just "2.1.334" and the daemon names it
+  "Claude Code 2.1.334". The same name goes into `procs-1m.ring`.
 - `hint`: for `java` the known main classes (`GradleDaemon` → "Gradle daemon", `KotlinCompileDaemon` → "Kotlin
   daemon"), empty otherwise; the app adds its own descriptions for well-known system processes.
 - The app may quit only processes whose `uid` is its own (with its own rights); others are "System process".
