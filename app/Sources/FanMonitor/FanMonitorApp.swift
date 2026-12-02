@@ -1,0 +1,99 @@
+import AppKit
+import SwiftUI
+
+@main
+struct FanMonitorApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+
+    var body: some Scene { Settings { EmptyView() } }
+}
+
+private struct PanelHost: View {
+    let store: MonitorStore
+    var body: some View { PanelView(model: store.model, history: store.history) }
+}
+
+/// A borderless window can only take the keyboard (⌘Q, Esc) if it says so.
+private final class PanelWindow: NSPanel {
+    var onCancel: (() -> Void)?
+    override var canBecomeKey: Bool { true }
+    override func cancelOperation(_ sender: Any?) { onCancel?() }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let store = MonitorStore()
+    private var item: NSStatusItem!
+    private var panel: PanelWindow?
+    private var outsideClicks: Any?
+    private var appearance: NSKeyValueObservation?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.target = self
+        item.button?.action = #selector(togglePanel)
+        appearance = item.button?.observe(\.effectiveAppearance) { [weak self] _, _ in
+            Task { @MainActor in self?.updateStatusItem() }
+        }
+        store.onChange = { [weak self] in self?.updateStatusItem() }
+        updateStatusItem()
+        store.start()
+    }
+
+    private func updateStatusItem() {
+        guard let button = item.button else { return }
+        MenuBarLabel.apply(store.model.menu, to: button)
+    }
+
+    @objc private func togglePanel() {
+        if panel?.isVisible == true { closePanel() } else { showPanel() }
+    }
+
+    private func showPanel() {
+        guard let button = item.button, let anchor = button.window else { return }
+        let panel = self.panel ?? makePanel()
+        self.panel = panel
+        let size = PanelView.size
+        let screen = (anchor.screen ?? NSScreen.main)?.visibleFrame ?? anchor.frame
+        let x = min(max(anchor.frame.midX - size.width / 2, screen.minX + 8), screen.maxX - size.width - 8)
+        panel.setFrame(NSRect(x: x, y: anchor.frame.minY - 8 - size.height, width: size.width, height: size.height), display: true)
+        panel.makeKeyAndOrderFront(nil)
+        panel.invalidateShadow()
+        store.setPanelOpen(true)
+        outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            Task { @MainActor in self?.closePanel() }
+        }
+        // The button drops its highlight on mouse up: set it again afterwards, while the panel is open.
+        DispatchQueue.main.async { [weak self] in
+            if self?.panel?.isVisible == true { self?.item.button?.highlight(true) }
+        }
+    }
+
+    private func closePanel() {
+        panel?.orderOut(nil)
+        item.button?.highlight(false)
+        store.setPanelOpen(false)
+        if let outsideClicks { NSEvent.removeMonitor(outsideClicks) }
+        outsideClicks = nil
+    }
+
+    private func makePanel() -> PanelWindow {
+        let panel = PanelWindow(
+            contentRect: NSRect(origin: .zero, size: PanelView.size), styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered, defer: true)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .popUpMenu
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        panel.isReleasedWhenClosed = false
+        panel.onCancel = { [weak self] in self?.closePanel() }
+        let host = NSHostingView(rootView: PanelHost(store: store))
+        host.sizingOptions = []
+        panel.contentView = host
+        return panel
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+}

@@ -5,7 +5,9 @@
 //   sudo fans 3000    ventole in manuale a 3000 giri (limitato tra minimo e massimo di ciascuna)
 // Compilare: cc -O2 -Wall -framework IOKit -o fans fans.c
 #include "smc.h"
+#include <fcntl.h>
 #include <stdlib.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 static void show(int n) {
@@ -32,6 +34,13 @@ int main(int c, char **v) {
     fprintf(stderr, "uso: fans [auto | max | giri]\n"); return 1;
   }
   if (geteuid() != 0) { fprintf(stderr, "per cambiare le ventole serve sudo\n"); return 1; }
+  // fancurve in funzione tiene questo lock: entro pochi secondi riprenderebbe le ventole.
+  int lock = open("/var/run/fancurve.lock", O_RDONLY);
+  if (lock >= 0) {
+    if (flock(lock, LOCK_EX | LOCK_NB)) fprintf(stderr, "attenzione: fancurve è in funzione e tra pochi secondi riprende "
+                                                        "le ventole; per comandarle a mano toglilo con sudo ./uninstall.sh\n");
+    close(lock);
+  }
 
   int rc = 0;
   for (int f = 0; f < n; f++) {

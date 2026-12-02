@@ -43,10 +43,16 @@ and smooths it over about 30 s:
   - it never goes below Apple: if Apple already spins a fan at least as fast as the curve wants, the fan stays
     with Apple;
   - a reading of 105 °C or more twice in a row means full speed until the chip is below 100 °C;
-  - three failed sensor readings in a row also mean full speed.
+  - three failed sensor readings in a row also mean full speed (a reading fails when more than a quarter of the
+    sensors don't answer or give impossible values).
 - **Sleep:** before the Mac sleeps it hands the fans back to Apple, so they don't keep spinning in a bag.
-- **Start and wake:** after starting or waking it takes 5 readings one second apart, so a short spike doesn't turn
-  the fans on.
+- **Wake, including Power Nap:** macOS sends no notification when it wakes for Power Nap (DarkWake), and none when
+  it goes back to sleep from one. `fancurve` notices any wake within a second from the system clocks and takes
+  control again, because DarkWake is exactly where Apple keeps the fans quiet under load. The price: if the chip was
+  hot during a DarkWake, the fans may keep spinning through the following sleep, until the next wake.
+- **Start and wake:** after starting or waking it takes 5 readings one second apart and then uses their average.
+  Meanwhile it never goes above the level it had before sleep, so a short spike doesn't turn the fans on, and it
+  goes below only as far as the highest of those readings allows, so a single low reading doesn't turn them off.
 - **Stop:** when it stops (uninstall, `Ctrl-C`, `Ctrl-Z`, SIGTERM) it gives the fans back to Apple. If the SMC
   refuses, it sets them to maximum rather than leaving them low.
 
@@ -71,8 +77,8 @@ sudo ./install.sh
 
 1. Compiles the programs and runs the unit tests. If anything fails it stops before touching the running system.
 2. Stops the installed version, if there is one.
-3. Installs the programs in `/usr/local/libexec`, owned by root, and the service in
-   `/Library/LaunchDaemons/dev.neednerd.fancurve.plist`.
+3. Installs the programs in `/usr/local/libexec`, owned by root, the service in
+   `/Library/LaunchDaemons/dev.neednerd.fancurve.plist` and the log rotation in `/etc/newsyslog.d`.
 4. Starts the service. From then on it starts at every boot.
 
 Check that it is running:
@@ -90,7 +96,30 @@ tail -f /var/log/fancurve.log
 
 `media` is the smoothed temperature, `lettura` the current reading and its sensor, `giri` the actual fan speeds.
 
+macOS's `newsyslog` starts a new log file every day and keeps the last three weeks, compressed
+(`/var/log/fancurve.log.0.bz2` … `.20.bz2`). `fancurve` also keeps its current state in `/var/run/fancurve.json`, a
+single ~1 KB file replaced at every cycle, for the menu bar app.
+
 To update, `git pull` and run `sudo ./install.sh` again.
+
+## Menu bar app
+
+`app/` holds **Fan Monitor**, a small menu bar app (Swift, macOS 14 or later) that shows the chip temperature in the
+menu bar: orange while `fancurve` spins the fans above Apple, red in an emergency. Its panel has three tabs:
+
+- **Overview**: average and current temperature, where it sits on the curve, and each fan's min, current and max
+  speed with who controls it;
+- **Sensors**: all the chip sensors, hottest first;
+- **History**: temperature and fan speeds over the last 10 minutes.
+
+It only reads: the fans and sensors straight from the SMC (no administrator rights needed), and `fancurve`'s state
+from `/var/run/fancurve.json`. Without `fancurve` it still shows the fans and the sensors.
+
+```sh
+cd app
+scripts/run.sh --open     # builds dist/Fan Monitor.app, signs it for this Mac and starts it
+swift test                # unit tests
+```
 
 ## Uninstall
 
@@ -98,8 +127,8 @@ To update, `git pull` and run `sudo ./install.sh` again.
 sudo ./uninstall.sh
 ```
 
-It stops the service, checks that the fans are back in automatic, and removes the programs and the service. The
-log stays in `/var/log/fancurve.log`.
+It stops the service, checks that the fans are back in automatic, and removes the programs, the service and the log
+rotation. The logs stay in `/var/log/fancurve.log*`.
 
 ## Manual control
 
@@ -141,3 +170,5 @@ cc -DTEST -Wall -Wextra -o fancurve-test fancurve.c && ./fancurve-test   # unit 
 | `fans.c` | the command-line tool |
 | `install.sh`, `uninstall.sh` | service installation |
 | `dev.neednerd.fancurve.plist` | the launchd service |
+| `dev.neednerd.fancurve.newsyslog.conf` | log rotation: one file a day, three weeks |
+| `app/` | Fan Monitor, the menu bar app |

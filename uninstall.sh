@@ -10,9 +10,15 @@ while launchctl print system/$LABEL >/dev/null 2>&1; do
   i=$((i + 1)); [ $i -gt 30 ] && { echo "il servizio non si ferma: non ho tolto niente, riprova"; exit 1; }
   sleep 0.5
 done
-rm -f /Library/LaunchDaemons/$LABEL.plist /usr/local/libexec/fancurve /var/run/fancurve.lock
+# Il file di lock resta: toglierlo lascerebbe partire una seconda copia accanto a una lanciata a mano.
+if ! rm -f /Library/LaunchDaemons/$LABEL.plist /usr/local/libexec/fancurve /etc/newsyslog.d/$LABEL.conf \
+          /var/run/fancurve.json; then
+  echo "servizio fermato, ma non sono riuscito a togliere tutti i file: riprova"
+  exit 1
+fi
 if [ ! -x $FANS ]; then
-  echo "tolto, ma manca $FANS per controllare le ventole: lancia 'sudo fans auto' dalla cartella del progetto"
+  echo "tolto, ma manca $FANS per controllare le ventole. Dalla cartella del progetto:"
+  echo "  cc -O2 -framework IOKit -o fans fans.c && sudo ./fans auto"
   exit 1
 fi
 if ! $FANS auto; then
@@ -20,4 +26,4 @@ if ! $FANS auto; then
   exit 1
 fi
 rm -f $FANS
-echo "tolto, ventole in automatico. I log restano in /var/log/fancurve.log"
+echo "tolto, ventole in automatico. I log restano in /var/log/fancurve.log*"

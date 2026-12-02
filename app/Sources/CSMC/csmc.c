@@ -1,0 +1,22 @@
+#include "include/csmc.h"
+#include "../../../smc.h"
+
+int csmc_open(void) { return smc_open(); }
+int csmc_fan_count(void) { return fan_count(); }
+int csmc_fan_value(int fan, const char *what, float *out) { return fan_value(fan, what, out); }
+int csmc_fan_mode(int fan) { return fan_mode(fan); }
+
+int csmc_scan_sensors(uint32_t *keys, int capacity) {
+  int total = smc_key_count(), found = 0;
+  if (total < 0) return -1;
+  for (int i = 0; i < total && found < capacity; i++) {
+    uint32_t key; SMCKeyInfo info; char name[5];
+    if (smc_key_at((uint32_t)i, &key) || smc_info(key, &info)) continue;
+    if (info.dataType != smc_key("flt ") || info.dataSize != 4) continue;
+    smc_name(key, name);
+    if (is_chip_sensor(name)) keys[found++] = key;
+  }
+  return found;
+}
+
+int csmc_read_sensor(uint32_t key, float *out) { return smc_float_key(key, out); }

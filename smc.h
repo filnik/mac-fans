@@ -96,6 +96,16 @@ static inline int smc_key_at(uint32_t i, uint32_t *key) {
   return 0;
 }
 
+// Sensori del chip: core CPU (Tp), GPU (Tg), memoria e fabric del SoC (Tm, Tf), punti caldi (TPD, TCM, TVD, TVV).
+// Restano fuori le chiavi TVM*, TVm*, TVS* e simili: non sono sensori, a riposo stanno ferme su valori tondi (40, 61 °C).
+// Usata da fancurve e dall'app Fan Monitor, così contano gli stessi sensori.
+static inline int is_chip_sensor(const char *k) {
+  static const char *prefixes[] = {"Tp", "Tg", "Tm", "Tf", "TPD", "TCM", "TVD", "TVV"};
+  for (size_t i = 0; i < sizeof prefixes / sizeof *prefixes; i++)
+    if (!strncmp(k, prefixes[i], strlen(prefixes[i]))) return 1;
+  return 0;
+}
+
 // --- Ventole -------------------------------------------------------------------------------
 
 enum { FAN_MAX_COUNT = 4 };
@@ -120,32 +130,47 @@ static inline int fan_mode(int f) {
   return smc_u8(k, &m) ? -1 : m;
 }
 
-// Rimette la ventola in automatico e aspetta che l'SMC lo confermi (può metterci qualche decimo).
+// Rimette la ventola in automatico e aspetta fino a mezzo secondo che l'SMC lo confermi. Se la scrittura
+// fallisce ma la ventola risulta già in automatico, va bene lo stesso.
 static inline int fan_auto(int f) {
   char k[5]; snprintf(k, sizeof k, "F%dmd", f);
   uint8_t zero = 0;
-  if (smc_write(k, "ui8 ", &zero, 1)) return -1;
-  for (int i = 0; i < 5; i++) { if (fan_mode(f) == 0) return 0; usleep(100000); }
-  return -1;
+  int failed = smc_write(k, "ui8 ", &zero, 1);
+  for (int i = 0;; i++) {
+    if (fan_mode(f) == 0) return 0;
+    if (failed || i == 5) return -1;
+    usleep(100000);
+  }
+}
+
+// Limiti di ogni ventola, gli ultimi letti bene: se una lettura fallisce si usano questi, così un errore di
+// passaggio non cambia cosa si comanda alla ventola.
+static float fan_limits[FAN_MAX_COUNT][2];
+
+// Porta rpm dentro i limiti della ventola. -1 se i limiti non sono mai stati letti bene, o se rpm non è un numero:
+// in quel caso la ventola non va messa in manuale. (Controlli in positivo: un NaN li fallisce.)
+static inline int fan_clamp(int f, float rpm, float *out) {
+  float mn, mx;
+  if (f < 0 || f >= FAN_MAX_COUNT || isnan(rpm)) return -1;
+  if (!fan_value(f, "Mn", &mn) && !fan_value(f, "Mx", &mx) && mn > 0 && mx > mn && isfinite(mx)) {
+    fan_limits[f][0] = mn; fan_limits[f][1] = mx;
+  } else if (fan_limits[f][1] > 0) {
+    mn = fan_limits[f][0]; mx = fan_limits[f][1];
+  } else return -1;
+  *out = rpm < mn ? mn : rpm > mx ? mx : rpm;
+  return 0;
 }
 
 // Ridà la ventola ad Apple, con qualche tentativo. Se l'SMC non lo accetta, prova almeno a metterne il
 // target al massimo: meglio rumorosa che ferma in manuale bassa con il chip caldo. 0 se è in automatico.
 static inline int fan_release(int f) {
-  for (int i = 0; i < 3; i++) if (!fan_auto(f)) return 0;
+  for (int i = 0; i < 3; i++) {
+    if (!fan_auto(f)) return 0;
+    if (i < 2) usleep(200000);
+  }
   float mx; char tg[5]; snprintf(tg, sizeof tg, "F%dTg", f);
-  if (!fan_value(f, "Mx", &mx) && mx > 0 && isfinite(mx)) smc_write(tg, "flt ", &mx, 4);
+  if (fan_clamp(f, 1e9f, &mx) == 0) smc_write(tg, "flt ", &mx, 4);
   return -1;
-}
-
-// Porta rpm dentro i limiti della ventola. -1 se i limiti non sono leggibili o non hanno senso, o se rpm
-// non è un numero: in quel caso la ventola non va messa in manuale. (Controlli in positivo: un NaN li fallisce.)
-static inline int fan_clamp(int f, float rpm, float *out) {
-  float mn, mx;
-  if (fan_value(f, "Mn", &mn) || fan_value(f, "Mx", &mx) || !(mn > 0 && mx > mn && isfinite(mx)) || isnan(rpm))
-    return -1;
-  *out = rpm < mn ? mn : rpm > mx ? mx : rpm;
-  return 0;
 }
 
 // Ventola in manuale a rpm (limitato tra minimo e massimo). Se qualcosa non va la ridà ad Apple,
@@ -157,9 +182,10 @@ static inline int fan_manual(int f, float rpm) {
   smc_write(tg, "flt ", &g, 4);  // prima il target: se l'SMC lo accetta già in automatico, il manuale non parte da 0
   uint8_t one = 1;
   if (!smc_write(md, "ui8 ", &one, 1) && !smc_write(tg, "flt ", &g, 4))
-    for (int i = 0; i < 5; i++) {  // rilettura: l'SMC può confermare con qualche decimo di ritardo
+    for (int i = 0;; i++) {  // rilettura: l'SMC può confermare con qualche decimo di ritardo (fino a 0,5 s)
       float back;
       if (fan_mode(f) == 1 && !fan_value(f, "Tg", &back) && fabsf(back - g) <= 50) return 0;
+      if (i == 5) break;
       usleep(100000);
     }
   fan_release(f);

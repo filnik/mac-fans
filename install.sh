@@ -16,6 +16,7 @@ cc -DTEST -o "$BUILD/fancurve-test" "$DIR/fancurve.c"
 cc -O2 -Wall -framework IOKit -o "$BUILD/fancurve" "$DIR/fancurve.c"
 cc -O2 -Wall -framework IOKit -o "$BUILD/fans" "$DIR/fans.c"
 plutil -lint "$DIR/$LABEL.plist" >/dev/null
+newsyslog -n -f "$DIR/$LABEL.newsyslog.conf" >/dev/null  # sintassi della rotazione dei log
 
 # Ferma la versione già installata e aspetta che launchd l'abbia tolta davvero.
 launchctl bootout system/$LABEL 2>/dev/null || true
@@ -29,9 +30,19 @@ install -d -o root -g wheel -m 755 /usr/local/libexec
 install -o root -g wheel -m 755 "$BUILD/fancurve" /usr/local/libexec/fancurve
 install -o root -g wheel -m 755 "$BUILD/fans" /usr/local/libexec/fans
 install -o root -g wheel -m 644 "$DIR/$LABEL.plist" /Library/LaunchDaemons/$LABEL.plist
+# Rotazione dei log: un file al giorno, le ultime 3 settimane (vedi il file).
+install -o root -g wheel -m 644 "$DIR/$LABEL.newsyslog.conf" /etc/newsyslog.d/$LABEL.conf
 if [ -f $LOG ]; then N=$(wc -l < $LOG); else N=0; fi
 launchctl bootstrap system /Library/LaunchDaemons/$LABEL.plist
 sleep 8
-echo "installato. Righe nuove di $LOG:"
+# Il log può essere stato ruotato nel frattempo (a 1 MB): allora le righe nuove sono tutto il file.
+if [ -f $LOG ] && [ "$(wc -l < $LOG)" -lt "$N" ]; then N=0; fi
 NEW=$(tail -n +$((N + 1)) $LOG 2>/dev/null || true)
-if [ -n "$NEW" ]; then echo "$NEW"; else echo "(nessuna: guarda /var/log/fancurve.err e 'launchctl print system/$LABEL')"; fi
+if ! launchctl print system/$LABEL 2>/dev/null | grep -q 'state = running'; then
+  echo "il servizio è installato ma NON è in funzione. Righe nuove di $LOG:"
+  echo "${NEW:-(nessuna)}"
+  echo "guarda anche /var/log/fancurve.err e 'launchctl print system/$LABEL'"
+  exit 1
+fi
+echo "installato e in funzione. Righe nuove di $LOG:"
+echo "${NEW:-(nessuna)}"

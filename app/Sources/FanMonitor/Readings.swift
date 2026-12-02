@@ -1,0 +1,57 @@
+import Foundation
+
+struct FanReading: Sendable, Equatable {
+    var current: Double
+    var target: Double
+    var minimum: Double
+    var maximum: Double
+    var isManual: Bool
+}
+
+struct SensorReading: Sendable, Equatable {
+    var key: String
+    /// nil when the read failed or the value is not a real temperature.
+    var value: Double?
+
+    static let realRange = 10.0...130.0
+}
+
+struct SMCSample: Sendable, Equatable {
+    var fans: [FanReading] = []
+    /// Hottest first, the unreadable ones last.
+    var sensors: [SensorReading] = []
+
+    var hottest: (key: String, value: Double)? {
+        guard let first = sensors.first, let value = first.value else { return nil }
+        return (first.key, value)
+    }
+
+    static func sorted(_ sensors: [SensorReading]) -> [SensorReading] {
+        sensors.sorted { ($0.value ?? -.infinity) > ($1.value ?? -.infinity) }
+    }
+}
+
+struct HistorySample: Sendable, Equatable {
+    var time: Date
+    var average: Double?
+    var reading: Double?
+    var fans: [Double]
+    /// The curve level applied, nil while fancurve isn't running.
+    var level: Int?
+}
+
+/// The app's own samples of the last ten minutes.
+struct History: Sendable, Equatable {
+    static let window: TimeInterval = 600
+    private(set) var samples: [HistorySample] = []
+
+    mutating func append(_ sample: HistorySample) {
+        samples.append(sample)
+        let cutoff = sample.time.addingTimeInterval(-Self.window)
+        samples.removeAll { $0.time < cutoff || $0.time > sample.time }
+    }
+
+    func nearest(to time: Date) -> HistorySample? {
+        samples.min { abs($0.time.timeIntervalSince(time)) < abs($1.time.timeIntervalSince(time)) }
+    }
+}
