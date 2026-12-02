@@ -37,6 +37,9 @@ enum Profile: String, CaseIterable, Decodable, Sendable {
 
     var averageSeconds: Int { self == .aggressive ? 15 : 30 }
 
+    /// The `pmset powermode` the profile sets; nil when it leaves the energy mode as it was.
+    var powermode: Int? { self == .lowPower ? 1 : self == .highPower ? 2 : nil }
+
     /// The line under the name in the profile menu.
     var line: String {
         switch self {

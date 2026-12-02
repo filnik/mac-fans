@@ -37,7 +37,7 @@ install -o root -g wheel -m 644 "$DIR/$LABEL.newsyslog.conf" /etc/newsyslog.d/$L
 if [ -f $LOG ]; then N=$(wc -l < $LOG); else N=0; fi
 launchctl bootstrap system /Library/LaunchDaemons/$LABEL.plist
 sleep 8
-# Il log può essere stato ruotato nel frattempo (a 1 MB): allora le righe nuove sono tutto il file.
+# Il log può essere stato ruotato nel frattempo (a 10 MB o dopo 24 ore): allora le righe nuove sono tutto il file.
 if [ -f $LOG ] && [ "$(wc -l < $LOG)" -lt "$N" ]; then N=0; fi
 NEW=$(tail -n +$((N + 1)) $LOG 2>/dev/null || true)
 if ! launchctl print system/$LABEL 2>/dev/null | grep -q 'state = running'; then

@@ -166,6 +166,7 @@ int step(State *s, float t, double now) {
 // più rumoroso), 1 = va scritto. Un target non leggibile (NaN, infinito) non prova niente: si scrive.
 int fan_decision(int mode, float tg, float want) {
   if (!isfinite(tg)) return 1;
+  if (mode < 0 && tg >= want - 50) return 0;  // Apple o noi, gira già almeno così: non la si abbassa alla cieca
   if (mode == 1 && fabsf(tg - want) <= 50) return 0;
   if (mode == 0 && tg >= want - 50) return 2;
   return 1;
@@ -625,7 +626,7 @@ void proc_label(char out[PROCS_NAME], const char *name, const char *hint) {
 }
 
 // Il minuto di procs-1m.ring: energia, CPU e memoria per nome (i processi brevi con lo stesso nome si sommano).
-enum { NAMES_MAX = 256 };
+enum { NAMES_MAX = 1024 };  // su questo Mac ~600 nomi diversi in esecuzione
 typedef struct { char name[PROCS_NAME]; double joules, cpu_s, mem_s; int count; } NameAcc;
 typedef struct { NameAcc e[NAMES_MAX]; int n; double total_j, seconds; } MinuteAcc;
 
@@ -746,7 +747,7 @@ int status_json(char *buf, size_t n, const Status *st) {
   // level: quello applicato (LEVEL_MAX = massimo di sicurezza). Con un profilo Apple non c'è curva: livello 0.
   int max = st->act == ACT_MAX, warm = warming(s), level = c ? s->level : 0;
   int waiting = c && !warm && s->low_since > 0 && (st->act == ACT_CURVE || st->act == ACT_APPLE);
-  float rpm = max ? -1 : st->act == ACT_MANUAL ? st->manual_rpm : st->act == ACT_CURVE ? c->rpm[level] : 0;
+  float rpm = max ? -1 : st->act == ACT_MANUAL ? st->manual_rpm : st->act == ACT_CURVE && c ? c->rpm[level] : 0;
   ADD("{\"version\":2,\"pid\":%d,\"updated\":%.1f,\"state\":\"%s\",\"warming\":%s,\"warm_readings\":%d,",
       st->pid, st->wall, st->state, warm ? "true" : "false", s->warm);
   if (warm) ADD("\"average\":null,"); else ADD("\"average\":%.1f,", s->avg);
@@ -1319,7 +1320,7 @@ int main(void) {
 
   // ventola: resta ad Apple solo se in automatico gira già almeno quanto la curva
   assert(fan_decision(0, 4800, 2500) == 2 && fan_decision(0, 2460, 2500) == 2);
-  assert(fan_decision(0, 0, 2500) == 1 && fan_decision(-1, 4800, 2500) == 1);
+  assert(fan_decision(0, 0, 2500) == 1 && fan_decision(-1, 4800, 2500) == 0 && fan_decision(-1, 1200, 2500) == 1);
   assert(fan_decision(0, NAN, 2500) == 1 && fan_decision(0, INFINITY, 2500) == 1);
   assert(fan_decision(1, 2550, 2500) == 0 && fan_decision(1, 3200, 2500) == 1);
   // lettura dei sensori: valori assurdi e sensori muti contano come guasti; oltre un quarto, lettura fallita
@@ -1378,6 +1379,10 @@ int main(void) {
   st.energy_error = "powermode 1 refused on battery";
   assert(status_json(js, sizeof js, &st) > 0);
   assert(strstr(js, "\"level\":0,\"curve_level\":0,\"target_rpm\":0,\"reason\":\"apple\",\"down_in\":null,\"down_to_rpm\":null,\"down_hold\":null,\"curve\":null,"));
+  // un'istantanea fra il passaggio a un profilo senza curva e il giro che lo applica: act è ancora la curva (B03)
+  st.act = ACT_CURVE;
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"target_rpm\":0,\"reason\":\"apple\""));
+  st.act = ACT_APPLE;
   st.act = ACT_MANUAL; st.manual_rpm = 1200;  // manuale con un profilo Apple
   assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"level\":0,\"curve_level\":0,\"target_rpm\":1200,\"reason\":\"manual\"") && strstr(js, "\"curve\":null"));
   assert(strstr(js, "\"power_source\":\"battery\",\"profile\":\"low-power\",\"profile_ac\":\"moderate\",\"profile_battery\":\"low-power\""));
@@ -1505,18 +1510,19 @@ static int replace_file(const char *dir, const char *path, const char *tmp, cons
 
 // --- Storia ----------------------------------------------------------------------------------------------------
 // Quattro file ad anello in DB_DIR, di dimensione fissa (in tutto ~4,6 MB): un record alla volta, scritto sul posto,
-// poi l'intestazione con la posizione nuova. Se un file non si apre o non si scrive, quella storia si ferma (una
-// riga nel log) e il resto va avanti: le ventole non dipendono da qui.
-typedef struct { const char *file, *magic; uint32_t rec, cap, next, count; int fd; } Ring;
+// poi l'intestazione con la posizione nuova. Se un file non si apre o non si scrive (disco pieno), quella storia si
+// ferma per un minuto (una riga nel log), poi il file si riapre e si riprova: un buco, non una storia ferma fino al
+// riavvio. Il resto va avanti: le ventole non dipendono da qui.
+typedef struct { const char *file, *magic; uint32_t rec, cap, next, count; int fd; double retry; } Ring;
 static Ring ring_5s = {"temps-5s.ring", "FT5S", TEMP_REC, 720, 0, 0, -1};
 static Ring ring_1m = {"temps-1m.ring", "FT1M", TEMP_REC, 10080, 0, 0, -1};
 static Ring ring_ev = {"events.ring", "FTEV", EVENT_REC, 4096, 0, 0, -1};
 static Ring ring_pr = {"procs-1m.ring", "FTP1", PROCS_REC, 10080, 0, 0, -1};
 
 static void ring_fail(Ring *r, const char *what) {
-  logf_("storia %s: %s non riuscita (%s), non la scrivo più", r->file, what, strerror(errno));
+  if (!r->retry) logf_("storia %s: %s non riuscita (%s), riprovo ogni minuto", r->file, what, strerror(errno));
   if (r->fd >= 0) close(r->fd);
-  r->fd = -1;
+  r->fd = -1; r->retry = mono() + 60;
 }
 static void ring_open(Ring *r) {
   char path[256]; uint8_t h[RING_HEADER]; struct stat st;
@@ -1534,12 +1540,17 @@ static void ring_open(Ring *r) {
 }
 static void ring_append(Ring *r, const uint8_t *rec) {
   uint8_t h[RING_HEADER];
-  if (r->fd < 0) return;
+  if (r->fd < 0) {
+    if (!r->retry || mono() < r->retry) return;
+    ring_open(r);  // riletta dal disco: se l'intestazione non era stata scritta, si riparte da quella buona
+    if (r->fd < 0) return;
+  }
   if (pwrite(r->fd, rec, r->rec, RING_HEADER + (off_t)r->next * r->rec) != (ssize_t)r->rec) { ring_fail(r, "scrittura"); return; }
   r->next = (r->next + 1) % r->cap;
   if (r->count < r->cap) r->count++;
   ring_header_pack(h, r->magic, r->rec, r->cap, r->next, r->count);
-  if (pwrite(r->fd, h, sizeof h, 0) != (ssize_t)sizeof h) ring_fail(r, "scrittura");
+  if (pwrite(r->fd, h, sizeof h, 0) != (ssize_t)sizeof h) { ring_fail(r, "scrittura"); return; }
+  if (r->retry) { logf_("storia %s: di nuovo a posto", r->file); r->retry = 0; }
 }
 
 // Eventi: l'ultimo va nel file di stato (l'app notifica una volta per numero nuovo), tutti in events.ring.
@@ -1820,7 +1831,9 @@ static int energy_sync(int apply) {
     snprintf(err, sizeof err, bad == -2 ? "pmset timed out" : "pmset -g custom failed");
   }
   for (int i = 0; i < 2 && !bad; i++) {
-    int m = energy_plan(settings.profile[i], cur[i], &saved[i]);
+    // qui saved si può solo dimenticare (modalità rimessa), non prendere: quella va presa prima di cambiarla
+    int keep = saved[i], m = energy_plan(settings.profile[i], cur[i], &saved[i]);
+    if (keep < 0) saved[i] = -1;
     if (m >= 0 && !*err) snprintf(err, sizeof err, "powermode %d not in effect on %s", m, name[i]);
     if (cur[i] < 0 && (energy_want(settings.profile[i]) >= 0 || saved[i] >= 0) && !*err)
       snprintf(err, sizeof err, "no powermode for %s", name[i]);
@@ -1950,7 +1963,8 @@ static char *procs_reply(void) {
 // (Power Nap: verificato nel sorgente di XNU, IOPMrootDomain.cpp), quindi il ciclo si accorge da solo del risveglio
 // confrontando i due orologi, e riprende il controllo anche in DarkWake, dove Apple tiene le ventole al minimo.
 // Nemmeno il ritorno allo stop da un DarkWake manda notifiche: se in DarkWake il chip scaldava, le ventole restano
-// come le ha lasciate la curva fino al risveglio dopo. Se lo stop annunciato non arriva, riprende dopo 60 s.
+// come le ha lasciate la curva fino al risveglio dopo. Se lo stop annunciato non arriva, riprende dopo 60 s, come in
+// DarkWake: se fosse sveglio del tutto la notifica del risveglio completo sarebbe arrivata.
 // Il manuale dell'utente sopravvive allo stop: al risveglio il ciclo lo riapplica, se il suo tempo non è scaduto.
 // Tenere sveglio il Mac invece no: l'asserzione si lascia prima dello stop e in DarkWake (dark = 1) non si riprende,
 // altrimenti un Mac chiuso con il chip caldo non tornerebbe più a dormire. Si riprende al risveglio completo.
@@ -1990,7 +2004,7 @@ static void on_power(void *ref, io_service_t svc, uint32_t msg, void *arg) {
 // Con asleep = 1: 1 se il Mac ha dormito ed è di nuovo sveglio (anche in DarkWake), 2 se lo stop non è arrivato.
 static int woke_up(void) {
   double slept = (mono() - asleep_mono) - (uptime() - asleep_up);
-  if (slept > 2) { logf_("risveglio dopo %.0f s di stop: riprendo", slept); return 1; }
+  if (slept > 0.5) { logf_("risveglio dopo %.0f s di stop: riprendo", slept); return 1; }
   if (mono() - asleep_mono > 60) { logf_("lo stop annunciato non è arrivato: riprendo"); return 2; }
   return 0;
 }
@@ -2009,7 +2023,7 @@ static void follow_profile(void) {
 }
 
 static int last_key = -1, dead, was_warming = 1;
-static double last_log, last_scan;
+static double last_log, last_scan, last_cycle;
 
 // Un giro: legge, decide, comanda le ventole, scrive storia, stato e log. -1 se la connessione all'SMC non si riapre.
 static int cycle(void) {
@@ -2026,7 +2040,8 @@ static int cycle(void) {
   float t = max_temp(which);
   // Un DarkWake che torna in stop non manda notifiche: qui si vede solo come un buco. I record da 5 s e da 1 minuto
   // ripartono, così non mescolano le letture di prima con quelle di dopo.
-  if (now - s.last > GAP) { temp_acc_reset(&acc_5s, now); temp_acc_reset(&acc_1m, now); }
+  if (now - last_cycle > GAP) { temp_acc_reset(&acc_5s, now); temp_acc_reset(&acc_1m, now); }
+  last_cycle = now;
   step(&s, t, now);
   int ended = EV_NONE, act = decide(&manual, &s, c != NULL, dark, now, &ended);
   int maxc = act == ACT_MAX && s.emergency;
@@ -2171,19 +2186,18 @@ static int peer_may_change(int fd) {
   return member == 1;
 }
 
-// Con smc_lock. Le ventole le muove il giro che parte subito dopo.
-static void command(const Command *c) {
-  // Un comando arriva dall'app, cioè da qualcuno davanti al Mac: se la notifica del risveglio completo si fosse
-  // persa, il manuale non resta sospeso per sempre.
-  dark = 0;
+// Con smc_lock. Le ventole le muove il giro che parte subito dopo. NULL, o l'errore da rispondere: un'impostazione
+// che non si salva non si cambia nemmeno in memoria, altrimenti al riavvio tornerebbe quella di prima.
+static const char *command(const Command *c) {
   switch (c->kind) {
   case CMD_PROFILE:
-    if (manual_off(&manual)) { logf_("manuale spento: scelto un profilo"); event(EV_MANUAL_OFF, 0); }
     if (settings.profile[c->source] != c->profile) {
+      int old = settings.profile[c->source];
       settings.profile[c->source] = c->profile;
-      settings_save();
+      if (settings_save()) { settings.profile[c->source] = old; return "cannot save settings"; }
       logf_("profilo per %s: %s", c->source ? "la batteria" : "l'alimentatore", PROFILE_ID[c->profile]);
     }
+    if (manual_off(&manual)) { logf_("manuale spento: scelto un profilo"); event(EV_MANUAL_OFF, 0); }
     if (cur_profile >= 0) follow_profile();  // prima del primo giro la sorgente non si sa ancora: ci pensa lui
     energy_due = 1;  // anche a profilo uguale: se pmset aveva rifiutato, riprova
     break;
@@ -2199,11 +2213,15 @@ static void command(const Command *c) {
   case CMD_KEEP_AWAKE:
     if (settings.keep_awake != c->on) {
       settings.keep_awake = c->on;
-      settings_save();
+      if (settings_save()) { settings.keep_awake = !c->on; return "cannot save settings"; }
       logf_(c->on ? "tenere sveglio il Mac mentre è caldo: acceso" : "tenere sveglio il Mac mentre è caldo: spento");
     }
     break;
   }
+  // Un comando accettato arriva dall'app, cioè da qualcuno davanti al Mac: se la notifica del risveglio completo si
+  // fosse persa, il manuale non resta sospeso per sempre.
+  dark = 0;
+  return NULL;
 }
 
 // La riga è arrivata. 1 se ha cambiato qualcosa.
@@ -2215,7 +2233,7 @@ static int client_request(Client *c, size_t len) {
   if (!peer_may_change(c->fd)) { client_say(c, "error ", "permission denied"); return 0; }
   pthread_mutex_lock(&smc_lock);
   err = command_refusal(&cmd, &s);
-  if (!err) command(&cmd);
+  if (!err) err = command(&cmd);
   pthread_mutex_unlock(&smc_lock);
   if (err) { client_say(c, "error ", err); return 0; }
   client_say(c, "ok", "");
@@ -2342,7 +2360,9 @@ int main(int argc, char **argv) {
       pthread_mutex_lock(&smc_lock);
       if (asleep) {
         int w = woke_up();
-        if (w) { asleep = 0; dark = w == 1; resumed(); }
+        // Senza la notifica del risveglio completo è un DarkWake, anche quando lo stop non si è visto: nel dubbio
+        // la curva (con le sue sicurezze), finché arriva la notifica o un comando dall'app.
+        if (w) { asleep = 0; dark = 1; resumed(); }
       }
       int rc = asleep ? 0 : cycle();
       if (asleep) write_status("asleep");  // resta fresco anche se lo stop annunciato tarda

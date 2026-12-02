@@ -3,8 +3,12 @@ import AppKit
 /// Draws the menu bar item. An NSStatusItem, because MenuBarExtra renders its label as a monochrome template.
 @MainActor
 enum MenuBarLabel {
+    static func isDark(_ button: NSStatusBarButton) -> Bool {
+        button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
     static func apply(_ state: MenuBarState, to button: NSStatusBarButton) {
-        let dark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let dark = isDark(button)
         let title = title(state, dark: dark, plain: nil)
         button.attributedTitle = title
         button.image = state.warning ? warningImage : state.hand ? handImage(title) : nil

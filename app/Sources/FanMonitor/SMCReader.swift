@@ -19,7 +19,7 @@ actor SMCReader {
         (0..<max(0, csmc_fan_count())).map { fan in
             func value(_ what: String) -> Double {
                 var out: Float = 0
-                return csmc_fan_value(fan, what, &out) == 0 ? Double(out) : 0
+                return csmc_fan_value(fan, what, &out) == 0 && FanReading.realRange.contains(Double(out)) ? Double(out) : 0
             }
             return FanReading(
                 current: value("Ac"), target: value("Tg"), minimum: value("Mn"), maximum: value("Mx"),

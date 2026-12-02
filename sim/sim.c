@@ -180,6 +180,8 @@ static void settle(void) {
   while (vt_parks < c + 2) usleep(200);
 }
 // Fa passare sim_seconds di ora virtuale e torna quando il demone li ha consumati tutti ed è di nuovo fermo.
+// La modalità energetica dell'alimentatore cambiata a mano (Impostazioni di Sistema), per il pmset finto di run.sh.
+static void pm_set(const char *mode) { FILE *f = fopen(RUN_DIR "/pm_ac", "w"); if (f) { fputs(mode, f); fclose(f); } }
 static void wait_s(double sim_seconds) {
   pthread_mutex_lock(&vt_lock); vt_limit += sim_seconds; pthread_mutex_unlock(&vt_lock);
   for (int reached = 0; !reached; usleep(200)) { pthread_mutex_lock(&vt_lock); reached = vt_now >= vt_limit; pthread_mutex_unlock(&vt_lock); }
@@ -357,8 +359,9 @@ int main(int argc, char **argv) {
   }
   CHECK(!strcmp(ask("procs x"), "error malformed\n") && has("\"manual\":{\"active\":true,\"percent\":50"));
 
-  // 7. sensori muti in manuale: massimo alla terza lettura fallita, poi di nuovo il manuale
-  sim_fail = 1; wait_s(17);
+  // 7. sensori muti in manuale: massimo alla terza lettura fallita, poi di nuovo il manuale. 47 s: oltre i 30 s
+  // la storia continua a registrare i record dei sensori muti (D07 della review finale, controllato al punto 18)
+  sim_fail = 1; wait_s(47);
   CHECK(tg(0) == 5700 && tg(1) == 6100 && has("\"reason\":\"sensors\"") && has("\"manual\":{\"active\":true"));
   sim_fail = 0; wait_s(7);
   CHECK(fabsf(tg(0) - 3450) < 1 && has("\"reason\":\"manual\""));
@@ -482,16 +485,45 @@ int main(int argc, char **argv) {
   CHECK(!strcmp(ask("profile ac moderate"), "ok\n"));
   wait_s(4);
   CHECK(has("\"energy_mode\":{\"ac\":0,\"battery\":0,\"error\":null}") && strlen(read_file(RUN_DIR "/pm_log")) == sets);
-  // 14c. impostazioni che non si salvano: la modalità non si cambia; quando il disco torna, il minuto dopo si riprova,
-  // e pmset parte solo con la modalità di prima già sul disco
+  // 14c. impostazioni che non si salvano. Un profilo nuovo si rifiuta: al riavvio tornerebbe quello di prima (D02 della
+  // review finale). Poi lo stesso profilo con la modalità di prima da salvare: la modalità non si cambia; quando il
+  // disco torna, il minuto dopo si riprova, e pmset parte solo con la modalità di prima già sul disco
   chmod(SETTINGS_DIR, 0500);
-  CHECK(!strcmp(ask("profile ac low-power"), "ok\n"));
+  CHECK(!strcmp(ask("profile ac low-power"), "error cannot save settings\n"));
+  CHECK(!strcmp(ask("keep-awake off"), "error cannot save settings\n"));
+  wait_s(4);
+  CHECK(has("\"profile_ac\":\"moderate\"") && has("\"keep_awake\":{\"enabled\":true"));
+  CHECK(strstr(read_file(SETTINGS_DIR "/settings"), "profile_ac=moderate\n") && strlen(read_file(RUN_DIR "/pm_log")) == sets);
+  chmod(SETTINGS_DIR, 0755);
+  fclose(fopen(RUN_DIR "/pm_noline", "w"));
+  CHECK(!strcmp(ask("profile ac low-power"), "ok\n"));  // salvato; pmset non dice la modalità: niente da fare
+  wait_s(4);
+  chmod(SETTINGS_DIR, 0500);
+  unlink(RUN_DIR "/pm_noline");
+  CHECK(!strcmp(ask("profile ac low-power"), "ok\n"));  // stesso profilo: niente da salvare, la modalità si riprova
   wait_s(4);
   CHECK(has("\"error\":\"cannot save settings\"") && strlen(read_file(RUN_DIR "/pm_log")) == sets);
   chmod(SETTINGS_DIR, 0755);
   wait_s(65);
   CHECK(has("\"energy_mode\":{\"ac\":1,\"battery\":0,\"error\":null}") && strstr(read_file(SETTINGS_DIR "/settings"), "saved_powermode_ac=0\n"));
   CHECK(strstr(read_file(RUN_DIR "/pm_log") + sets, "-c powermode 1 saved:saved_powermode_ac=0 "));
+  CHECK(!strcmp(ask("profile ac moderate"), "ok\n"));
+  wait_s(4);
+  CHECK(has("\"energy_mode\":{\"ac\":0,\"battery\":0,\"error\":null}"));
+  // 14d. Low Power già acceso a mano prima del profilo: fancurve non lo cambia, quindi non ha niente da rimettere,
+  // nemmeno se nel frattempo l'utente cambia modalità a mano e passa un controllo periodico (D04 della review finale)
+  pm_set("1\n");
+  CHECK(!strcmp(ask("profile ac low-power"), "ok\n"));
+  wait_s(4);
+  CHECK(has("\"energy_mode\":{\"ac\":1,") && strstr(read_file(SETTINGS_DIR "/settings"), "saved_powermode_ac=-1\n"));
+  pm_set("0\n");
+  wait_s(65);
+  CHECK(has("\"error\":\"powermode 1 not in effect on ac\"") && strstr(read_file(SETTINGS_DIR "/settings"), "saved_powermode_ac=-1\n"));
+  pm_set("2\n");
+  CHECK(!strcmp(ask("profile ac moderate"), "ok\n"));
+  wait_s(4);
+  CHECK(has("\"energy_mode\":{\"ac\":2,\"battery\":0,\"error\":null}") && read_file(RUN_DIR "/pm_ac")[0] == '2');
+  pm_set("0\n");
   CHECK(!strcmp(ask("profile ac moderate"), "ok\n"));
   wait_s(4);
   CHECK(has("\"energy_mode\":{\"ac\":0,\"battery\":0,\"error\":null}"));
@@ -522,6 +554,20 @@ int main(int argc, char **argv) {
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
   wait_s(7);
   CHECK(md(0) == 0 && md(1) == 0 && has("\"reason\":\"apple\"") && has("\"dark\":false") && has("\"curve\":null"));
+  // stop di un secondo e risveglio senza notifica: è un DarkWake lo stesso (B02 della review finale)
+  on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+  sim_slept += 1; wait_s(12);
+  CHECK(has("\"dark\":true") && has("\"reason\":\"curve\"") && md(0) == 1);
+  on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+  wait_s(7);
+  CHECK(has("\"dark\":false") && has("\"reason\":\"apple\"") && md(0) == 0);
+  // stop annunciato che non si vede: dopo 60 s riprende, nel dubbio come in DarkWake, finché arriva la notifica
+  on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+  wait_s(67);
+  CHECK(has("\"dark\":true") && has("\"reason\":\"curve\"") && md(0) == 1);
+  on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+  wait_s(7);
+  CHECK(has("\"dark\":false") && has("\"reason\":\"apple\"") && md(0) == 0);
   sim_battery = 0; sim_temp = 97; wait_s(40);
   CHECK(has("\"power_source\":\"ac\"") && has("\"profile\":\"moderate\"") && tg(0) == 5700 && sim_assertions == 1);
 
@@ -530,6 +576,18 @@ int main(int argc, char **argv) {
   CHECK(tg(0) == 5700 && has("\"down_hold\":60,") && !has("\"down_in\":null"));
   wait_s(55);
   CHECK(md(0) == 0 && md(1) == 0 && has("\"level\":0"));
+
+  // 16b. la storia da 5 s non si scrive (disco pieno per un momento): un buco di un minuto, poi riprende da sola (C01
+  // della review finale di Claude). Il descrittore diventa di sola lettura, così pwrite fallisce come col disco pieno.
+  pthread_mutex_lock(&smc_lock);
+  uint32_t before5 = ring_5s.count; int ro = open("/dev/null", O_RDONLY); dup2(ro, ring_5s.fd); close(ro);
+  pthread_mutex_unlock(&smc_lock);
+  wait_s(20);
+  pthread_mutex_lock(&smc_lock); int down = ring_5s.fd < 0 && ring_5s.count == before5; pthread_mutex_unlock(&smc_lock);
+  CHECK(down);  // da lì nessun record
+  wait_s(60);
+  pthread_mutex_lock(&smc_lock); int back = ring_5s.fd >= 0 && ring_5s.retry == 0 && ring_5s.count > before5 + 2; pthread_mutex_unlock(&smc_lock);
+  CHECK(back);
 
   // 17. profilo e impostazione per il secondo avvio; poi fermo: ventole ad Apple, stato "stopped", socket tolto
   CHECK(!strcmp(ask("profile ac aggressive"), "ok\n") && !strcmp(ask("keep-awake off"), "ok\n") && !strcmp(ask("manual 60 0"), "ok\n"));
@@ -543,15 +601,17 @@ int main(int argc, char **argv) {
   uint32_t next, count; uint8_t *b;
   if ((b = load_ring("temps-5s.ring", "FT5S", 48, 720, &next, &count))) {
     CHECK(count > 50 && count < 400 && next == count);
-    double prev = 0; int flags = 0, gaps = 0, maxlevel = 0;
+    double prev = 0, mute_from = 0, mute = 0; int flags = 0, gaps = 0, maxlevel = 0;
     for (uint32_t i = 0; i < count; i++) {
       const uint8_t *r = b + 32 + i * 48; double t; float f[6];
       memcpy(&t, r, 8); memcpy(f, r + 8, 24);
       CHECK(t > prev && f[1] <= f[2] && r[33] < 5);
       if (prev && t - prev > 300) gaps++;
       flags |= r[34]; if (r[32] > maxlevel) maxlevel = r[32];
+      if (r[34] & 8) { if (!mute_from) mute_from = t; if (t - mute_from > mute) mute = t - mute_from; } else mute_from = 0;
       prev = t;
     }
+    CHECK(mute >= 40);  // i 47 s di sensori muti del punto 7 ci sono tutti, non solo i primi 30
     CHECK(flags == 15 && gaps == 4 && maxlevel == 6);  // manuale, emergenza, sveglio e sensori muti visti; due stop come buchi
     float f[6]; memcpy(f, b + 32 + 8, 24);
     CHECK(f[0] == 50 && f[1] == 50 && f[2] == 50 && f[3] == 0 && f[5] == 0);
@@ -571,7 +631,8 @@ int main(int argc, char **argv) {
     last_seq = count;
     printf("eventi: %s\n", seen);
     // profilo, manuale 50, (emergenza on, manuale spento dall'emergenza), emergenza off, manuale a tempo e scadenza, stop e risveglio...
-    CHECK(!strncmp(seen, "0143005121671671672", 19) && strstr(seen, "14356745001"));
+    // ...e in fondo lo stop di un secondo e quello che non si vede (B02), prima dei profili del punto 16
+    CHECK(!strncmp(seen, "0143005121671671672", 19) && strstr(seen, "1435674567670012"));
   }
   if ((b = load_ring("procs-1m.ring", "FTP1", 400, 10080, &next, &count))) {
     CHECK(count >= 5);

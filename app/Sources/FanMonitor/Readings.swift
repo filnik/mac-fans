@@ -6,6 +6,9 @@ struct FanReading: Sendable, Equatable {
     var minimum: Double
     var maximum: Double
     var isManual: Bool
+
+    /// An SMC value outside it (NaN included) reads as 0, like a failed read: the rows turn rpm into integers.
+    static let realRange = 0.0...100_000
 }
 
 struct SensorReading: Sendable, Equatable {

@@ -16,6 +16,8 @@ struct EventNotifier: Sendable {
         guard let event else { return nil }
         guard let seen = lastSeq else {
             lastSeq = event.seq
+            // Below what was notified before this launch: the daemon lost its events meanwhile and counts from zero.
+            if event.seq < notified ?? 0 { notified = nil }
             return nil
         }
         guard event.seq != seen else { return nil }

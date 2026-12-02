@@ -42,7 +42,8 @@ struct EventNotifierTests {
 
     @Test func `a seq already notified before this launch is not notified again`() {
         var notifier = EventNotifier(notified: 7)
-        #expect(notifier.manualEnded(by: event(6, "profile"), ring: { [] }) == nil)
+        // A restarted daemon shows its last event again.
+        #expect(notifier.manualEnded(by: event(7, off), ring: { [] }) == nil)
         #expect(notifier.manualEnded(by: event(7, off), ring: { [] }) == nil)
         #expect(notifier.manualEnded(by: event(8, "max_cooling_off"), ring: { [] }) == nil)
         #expect(notifier.manualEnded(by: event(10, off), ring: { [] }) == 100)
@@ -135,7 +136,9 @@ struct ProcessQuitTests {
         try child.run()
         let pid = child.processIdentifier
         func entry(uid: UInt32) -> ProcessEntry {
-            ProcessEntry(pid: pid, uid: uid, name: "sleep", path: "/bin/sleep", hint: "", watts: 0, cpu: 0, memory: 0)
+            ProcessEntry(
+                pid: pid, uid: uid, name: "sleep", path: "/bin/sleep", hint: "", watts: 0, cpu: 0, memory: 0,
+                sampled: Date.now.timeIntervalSince1970)
         }
         let identity = try #require(ProcessIdentity.capture(of: entry(uid: getuid())))
         #expect(ProcessQuit.isAlive(identity, pid: pid))

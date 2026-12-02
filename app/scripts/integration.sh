@@ -6,7 +6,7 @@ set -euo pipefail
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 SIM_DIR="${FANCURVE_SIM_DIR:-$PROJECT_DIR/../sim}"
 LIVE="$PROJECT_DIR/.build/live"
-RENDERS="${1:-/tmp/claude-501/fan-monitor-renders-v2/live}"
+RENDERS="${1:-$PROJECT_DIR/.build/live-renders}"
 rm -rf "$LIVE" && mkdir -p "$LIVE/run" "$LIVE/db" "$LIVE/set"
 
 cat > "$LIVE/pmset" <<EOS

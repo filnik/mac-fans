@@ -42,8 +42,9 @@ and smooths it over about 30 s. This is the default profile, `moderate`:
   3 minutes, or 1 minute when the temperature has dropped by two levels or more, so the fans don't keep changing
   speed but don't stay loud after the load has ended either.
 - **When in doubt, louder:**
-  - it never goes below Apple: if Apple already spins a fan at least as fast as the curve wants, the fan stays
-    with Apple;
+  - it doesn't take a fan below Apple: if Apple already spins it at least as fast as the curve wants, the fan stays
+    with Apple. Once a fan is on the curve, what Apple would do is no longer visible (the SMC doesn't say), so from
+    then on the curve decides until it gives the fan back;
   - **max cooling:** a reading of 105 °C or more twice in a row means full speed until the chip is below 100 °C;
   - three failed sensor readings in a row also mean full speed (a reading fails when more than a quarter of the
     sensors don't answer or give impossible values).
@@ -150,15 +151,18 @@ To update, `git pull` and run `sudo ./install.sh` again.
 ## Menu bar app
 
 `app/` holds **Fan Monitor**, a small menu bar app (Swift, macOS 14 or later) that shows the chip temperature in the
-menu bar: orange while `fancurve` spins the fans above Apple, red during max cooling. Its panel has three tabs:
+menu bar: orange while `fancurve` spins the fans above Apple, red during max cooling. Its panel has four tabs:
 
 - **Overview**: average and current temperature, where it sits on the curve, and each fan's min, current and max
-  speed with who controls it;
+  speed with who controls it; the profile for each power source, manual control with a timer, keeping the Mac
+  awake while hot;
 - **Sensors**: all the chip sensors, hottest first;
-- **History**: temperature and fan speeds over the last 10 minutes.
+- **History**: temperature and fan speeds, from the last 10 minutes to the last 7 days;
+- **Processes**: what uses the most power now, with Quit and Force Quit for your own processes, and over time.
 
-It only reads: the fans and sensors straight from the SMC (no administrator rights needed), and `fancurve`'s state
-from `/var/run/fancurve.json`. Without `fancurve` it still shows the fans and the sensors.
+It reads the fans and sensors straight from the SMC (no administrator rights needed) and `fancurve`'s state and
+history from `/var/run/fancurve.json` and `/var/db/fancurve`. Changes go to `fancurve` through its socket, for
+administrators only (see [PROTOCOL.md](PROTOCOL.md)). Without `fancurve` it still shows the fans and the sensors.
 
 ```sh
 cd app
@@ -173,8 +177,10 @@ sudo ./uninstall.sh
 ```
 
 It stops the service, checks that the fans are back in automatic, puts back the energy mode if a profile had changed
-it, and removes the programs, the service, the log rotation, the settings and the history. The logs stay in
-`/var/log/fancurve.log*`.
+it, and removes the programs, the service, the log rotation, the settings and the history. If the energy mode
+cannot be put back it stops before removing anything: run it again. The logs stay in `/var/log/fancurve.log*`, and
+the lock file `/var/run/fancurve.lock` stays too (removing it would let a second copy start next to one started by
+hand).
 
 ## Manual control
 
@@ -193,8 +199,8 @@ While the service is running it takes the fans back within 5 seconds, so uninsta
 - On AC power, `sudo pmset -c sleep 0` stops idle sleep during long builds, which is what triggers the DarkWake
   overheating. The display still turns off.
 - High Power mode (`pmset powermode 2`) uses the fans for performance, not cooling: in tests the chip stayed
-  around 102 °C even with the fans at maximum. Because `fancurve` never goes below Apple, with High Power the fans
-  are as loud as Apple wants them.
+  around 102 °C even with the fans at maximum. With the High Power profile `fancurve` leaves the fans to Apple, so
+  they are as loud as Apple wants them; set by hand with a curve profile, the curve's speeds still apply.
 
 ## Safety
 

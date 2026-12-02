@@ -34,7 +34,7 @@ Curves (average temperature → rpm; `-1` = each fan's maximum):
   so the safety rules also hold on battery unless the user picks an Apple profile. The active one follows the
   current power source (IOPSGetProvidingPowerSourceType), checked every cycle.
 - **Power Nap (DarkWake).** From the wake the daemon detects by the clocks until macOS announces the full wake, the
-  status has `"dark": true` and:
+  status has `"dark": true` (also when an announced sleep is not seen within 60 s: in doubt, DarkWake) and:
   - the three Apple profiles run the `moderate` curve with all its safety rules (max cooling, failed readings →
     max). DarkWake is where macOS keeps the fans quiet under load. The status then shows what is running:
     `reason: "curve"` (or `sensors` / `emergency`), `curve` = the moderate curve, `level` and `target_rpm` from it,
@@ -97,10 +97,10 @@ Nap), only after a full wake: a Mac closed while hot must be able to go back to 
 
 | request | effect | reply |
 |---------|--------|-------|
-| `profile ac <id>` / `profile battery <id>` | sets that source's profile (saved), ends manual | `ok` |
+| `profile ac <id>` / `profile battery <id>` | sets that source's profile (saved), ends manual | `ok`, or `error cannot save settings` (nothing changes) |
 | `manual <percent> <seconds>` | manual mode, percent integer 0–100, seconds 0–86400 | `ok`, or `error max-cooling` during max cooling |
 | `auto` | ends manual, back to the active profile | `ok` |
-| `keep-awake on` / `keep-awake off` | the setting (saved) | `ok` |
+| `keep-awake on` / `keep-awake off` | the setting (saved) | `ok`, or `error cannot save settings` (nothing changes) |
 | `procs` | the processes now, as JSON (below), on one line | `{...}` |
 
 - Changes are applied at the next cycle, which the daemon starts at once after a command, but never less than 1 s

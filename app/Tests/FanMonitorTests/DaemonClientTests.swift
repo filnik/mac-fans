@@ -11,8 +11,9 @@ final class FakeDaemon: @unchecked Sendable {
 
     var requests: [String] { lock.withLock { received } }
 
-    /// `reply` returns the line to answer with; nil closes the connection without a word.
-    init(reply: @escaping @Sendable (String) -> String?) throws {
+    /// `reply` returns the line to answer with; nil closes the connection without a word. With `drip` the line goes
+    /// out one byte at a time, `drip` seconds apart, until the client hangs up.
+    init(drip: TimeInterval? = nil, reply: @escaping @Sendable (String) -> String?) throws {
         path = NSTemporaryDirectory() + "fc-\(UUID().uuidString.prefix(8)).sock"
         listener = socket(AF_UNIX, SOCK_STREAM, 0)
         var address = sockaddr_un()
@@ -35,7 +36,16 @@ final class FakeDaemon: @unchecked Sendable {
                 self?.lock.withLock { self?.received.append(request) }
                 if let answer = reply(request) {
                     let out = Array((answer + "\n").utf8)
-                    _ = out.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+                    if let drip {
+                        var on: Int32 = 1
+                        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+                        for var byte in out {
+                            Thread.sleep(forTimeInterval: drip)
+                            guard write(fd, &byte, 1) == 1 else { break }
+                        }
+                    } else {
+                        _ = out.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+                    }
                 }
                 close(fd)
             }

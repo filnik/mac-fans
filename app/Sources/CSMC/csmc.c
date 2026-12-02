@@ -8,7 +8,7 @@ int csmc_fan_mode(int fan) { return fan_mode(fan); }
 
 int csmc_scan_sensors(uint32_t *keys, int capacity) {
   int total = smc_key_count(), found = 0;
-  if (total < 0) return -1;
+  if (total < 0 || total > 100000) return -1;  // #KEY implausible: as in fancurve, retry instead of scanning millions
   for (int i = 0; i < total && found < capacity; i++) {
     uint32_t key; SMCKeyInfo info; char name[5];
     if (smc_key_at((uint32_t)i, &key) || smc_info(key, &info)) continue;

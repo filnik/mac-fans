@@ -76,20 +76,21 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
         ProcessInfo.processInfo.environment["FANCURVE_STATUS"] ?? "/var/run/fancurve.json"
     }
 
-    /// The status when fancurve is running; nil when the file is unreadable, says "stopped" or is stale.
+    /// The status when fancurve is running; nil when the file is unreadable, says "stopped" or is stale, also when it
+    /// is dated ahead of `now` (a clock set back would otherwise keep an old file fresh).
     static func current(from data: Data?, now: Date) -> FancurveStatus? {
         guard let data else { return nil }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         guard var status = try? decoder.decode(FancurveStatus.self, from: data),
               status.state != .stopped, status.curve?.isValid ?? true,
-              now.timeIntervalSince1970 - status.updated <= staleAfter else { return nil }
+              abs(now.timeIntervalSince1970 - status.updated) <= staleAfter else { return nil }
         status.v2 = (try? decoder.decode(StatusV2.self, from: data)).flatMap { $0.version >= 2 ? $0 : nil }
         return status
     }
 
     static func load(now: Date) -> FancurveStatus? {
-        current(from: FileManager.default.contents(atPath: path), now: now)
+        current(from: DaemonFile.read(path, limit: 64 << 10), now: now)
     }
 
     /// Every fan stays with Apple because Apple already spins it at least as fast as the curve.
@@ -109,9 +110,20 @@ struct StatusV2: Decodable, Sendable, Equatable {
     enum PowerSource: String, Decodable, Sendable { case ac, battery }
     struct EnergyMode: Decodable, Sendable, Equatable {
         var error: String?
-        private enum CodingKeys: String, CodingKey { case error }
+        /// The `powermode` read back for each source, -1 when unknown.
+        var ac: Int?
+        var battery: Int?
+        private enum CodingKeys: String, CodingKey { case error, ac, battery }
         init(from decoder: Decoder) throws {
-            error = try? decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .error)
+            let container = try? decoder.container(keyedBy: CodingKeys.self)
+            error = try? container?.decode(String.self, forKey: .error)
+            ac = try? container?.decode(Int.self, forKey: .ac)
+            battery = try? container?.decode(Int.self, forKey: .battery)
+        }
+
+        /// pmset failed and `source` is not in `powermode`.
+        func refused(_ powermode: Int, on source: PowerSource) -> Bool {
+            error != nil && (source == .ac ? ac : battery) != powermode
         }
     }
     struct Manual: Decodable, Sendable, Equatable {
@@ -150,8 +162,14 @@ struct StatusV2: Decodable, Sendable, Equatable {
 enum Format {
     private static let english = Locale(identifier: "en_US")
 
+    /// A whole number for the text. Int(_:) stops the app on a value past Int's range or not finite, and the files
+    /// fancurve writes are read as they are: an absurd value becomes the nearest bound, not a crash.
+    static func whole(_ value: Double, in range: ClosedRange<Double> = -1e9...1e9) -> Int {
+        value.isFinite ? Int(min(max(value, range.lowerBound), range.upperBound).rounded()) : 0
+    }
+
     static func rpm(_ value: Double) -> String {
-        Int(value.rounded()).formatted(.number.locale(english))
+        whole(value).formatted(.number.locale(english))
     }
 
     static func temperature(_ value: Double) -> String {
@@ -160,21 +178,21 @@ enum Format {
 
     /// "2:10"
     static func clock(_ seconds: Double) -> String {
-        let total = max(0, Int(seconds.rounded()))
+        let total = whole(seconds, in: 0...1e9)
         return "\(total / 60):" + (total % 60 < 10 ? "0" : "") + "\(total % 60)"
     }
 
     /// 180 → "3 min", 45 → "45 s"
     static func duration(_ seconds: Double) -> String {
-        let total = Int(seconds.rounded())
+        let total = whole(seconds)
         return total >= 60 && total % 60 == 0 ? "\(total / 60) min" : "\(total) s"
     }
 
-    static func degrees(_ value: Double) -> String { "\(Int(value.rounded()))" }
+    static func degrees(_ value: Double) -> String { "\(whole(value))" }
 
     /// "58:12", "1:00:00"
     static func countdown(_ seconds: Double) -> String {
-        let total = max(0, Int(seconds.rounded()))
+        let total = whole(seconds, in: 0...1e9)
         guard total >= 3600 else { return clock(Double(total)) }
         return "\(total / 3600):" + String(format: "%02d:%02d", total % 3600 / 60, total % 60)
     }

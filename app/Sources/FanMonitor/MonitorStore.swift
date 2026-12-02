@@ -27,6 +27,8 @@ final class MonitorStore {
     @ObservationIgnored private var lastDuration = ManualDuration.untilSwitchBack
     @ObservationIgnored private var status: FancurveStatus?
     @ObservationIgnored private var processesAt = Date.distantPast
+    /// One `procs` at a time, so a slow reply is never overwritten by an older one or piled up.
+    @ObservationIgnored private var processesTask: Task<Void, Never>?
     @ObservationIgnored private var shortRingsAt = Date.distantPast
     @ObservationIgnored private var longRingsAt = Date.distantPast
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
@@ -103,9 +105,12 @@ final class MonitorStore {
 
     /// Off the main thread: the processes every 2 s, the short rings every 10 s, the week-long ones every minute.
     private func refreshData(_ now: Date) {
-        if now.timeIntervalSince(processesAt) >= 2 {
+        if now.timeIntervalSince(processesAt) >= 2, processesTask == nil {
             processesAt = now
-            Task { [client] in data.processes = try? await client.processes() }
+            processesTask = Task { [client] in
+                data.processes = try? await client.processes()
+                processesTask = nil
+            }
         }
         if now.timeIntervalSince(shortRingsAt) >= 10 {
             shortRingsAt = now

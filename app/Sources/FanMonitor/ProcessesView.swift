@@ -166,14 +166,19 @@ struct ProcessIcon: View {
     let size: CGFloat
     let t: Theme
 
-    @MainActor private static var cache: [String: NSImage] = [:]
+    /// Bounded: bundle paths keep changing over weeks (translocated apps, fresh builds).
+    @MainActor private static let cache = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 64
+        return cache
+    }()
 
     private var icon: NSImage? {
         guard process.isApp, let bundle = process.bundlePath else { return nil }
-        if let cached = Self.cache[bundle] { return cached }
+        if let cached = Self.cache.object(forKey: bundle as NSString) { return cached }
         guard FileManager.default.fileExists(atPath: bundle) else { return nil }
         let image = NSWorkspace.shared.icon(forFile: bundle)
-        Self.cache[bundle] = image
+        Self.cache.setObject(image, forKey: bundle as NSString)
         return image
     }
 

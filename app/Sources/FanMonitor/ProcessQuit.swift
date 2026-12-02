@@ -51,10 +51,13 @@ struct ProcessIdentity: Sendable, Equatable {
             name: name.isEmpty ? text(info.pbi_comm) : name)
     }
 
-    /// The identity of the process the list shows, nil when it is gone or its pid already belongs to someone else.
+    /// The identity of the process the list shows, nil when it is gone or its pid already belongs to someone else:
+    /// another user, or a process that started after the sample the list comes from (`updated` has one decimal).
     static func capture(of process: ProcessEntry, lookup: Lookup = ProcessIdentity.current) -> ProcessIdentity? {
-        lookup(process.pid).flatMap { $0.uid == process.uid ? $0 : nil }
+        lookup(process.pid).flatMap { $0.uid == process.uid && $0.started <= process.sampled + 1 ? $0 : nil }
     }
+
+    var started: Double { Double(startSeconds) + Double(startMicroseconds) / 1_000_000 }
 
     func isStillAt(_ pid: Int32, lookup: Lookup = ProcessIdentity.current) -> Bool { lookup(pid) == self }
 }

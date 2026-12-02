@@ -32,6 +32,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var panel: PanelWindow?
     private var outsideClicks: Any?
     private var appearance: NSKeyValueObservation?
+    /// What the menu bar shows now. Setting the title makes AppKit announce `effectiveAppearance` again even when it
+    /// did not change: without this check the observer and `updateStatusItem` call each other forever (a full core,
+    /// about 5 W).
+    private var shown: (state: MenuBarState, dark: Bool)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -57,7 +61,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func updateStatusItem() {
         guard let button = item.button else { return }
-        MenuBarLabel.apply(store.model.menu, to: button)
+        let state = store.model.menu, dark = MenuBarLabel.isDark(button)
+        if let shown, shown.state == state, shown.dark == dark { return }
+        shown = (state, dark)
+        MenuBarLabel.apply(state, to: button)
     }
 
     @objc private func togglePanel() {

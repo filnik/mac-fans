@@ -3,7 +3,8 @@ import Testing
 @testable import FanMonitor
 
 struct ProcessIdentityTests {
-    private let entry = ProcessEntry(pid: 812, uid: 501, name: "java", path: "/usr/bin/java", hint: "", watts: 1, cpu: 1, memory: 1)
+    private let entry = ProcessEntry(
+        pid: 812, uid: 501, name: "java", path: "/usr/bin/java", hint: "", watts: 1, cpu: 1, memory: 1, sampled: 1_764_000_100)
     private let identity = ProcessIdentity(startSeconds: 1_764_000_000, startMicroseconds: 250, uid: 501, name: "java")
 
     @Test func `the same start time and name is still the process`() {

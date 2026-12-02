@@ -224,6 +224,8 @@ struct PanelModel: Sendable, Equatable {
                 }
             }
 
+            // The safety cards say the fans are at maximum only if fancurve could set them.
+            let fans = status.fans.contains(where: \.error) ? "fan write failed" : nil
             if status.reason == .sensors {
                 let silent = status.failedReadings * 5
                 hero = ReadingLabel(value: "—", label: "No reading for \(silent) s", key: nil)
@@ -238,7 +240,7 @@ struct PanelModel: Sendable, Equatable {
                 hand.tone = .red
                 if link == .ready { hand.caption = "Not available while the sensors don’t answer." }
                 card = StatusCard(
-                    tone: .red, icon: .alert, title: "Sensors not answering: fans at maximum",
+                    tone: .red, icon: .alert, title: "Sensors not answering: " + (fans ?? "fans at maximum"),
                     detail: "\(status.failedReadings) readings in a row failed. Maximum until the sensors answer again.")
             } else if status.isSafetyMaximum {
                 let on = Format.degrees(curve.emergencyOn), off = Format.degrees(curve.emergencyOff)
@@ -255,7 +257,7 @@ struct PanelModel: Sendable, Equatable {
                     } ?? "Not available while the chip is at \(on) °C or more. Back once it reads below \(off) °C."
                 }
                 card = StatusCard(
-                    tone: .red, icon: .alert, title: "Max cooling: fans at full speed",
+                    tone: .red, icon: .alert, title: "Max cooling: " + (fans ?? "fans at full speed"),
                     detail: ended == nil
                         ? "The chip read \(on) °C or more twice in a row. Full speed until it reads below \(off) °C."
                         : "The chip read \(on) °C or more twice in a row, so manual mode is off. "
@@ -291,12 +293,14 @@ struct PanelModel: Sendable, Equatable {
                 let stopped = !smc.fans.isEmpty && smc.fans.allSatisfy { $0.current < 1 }
                 let nearMaximum = !smc.fans.isEmpty && smc.fans.allSatisfy { $0.current >= $0.maximum * 0.9 }
                 let would = status.average.map { curve.level(for: $0) } ?? 0
+                // The profile text says what went wrong; the card only stops saying the mode is on.
+                let refused = active.powermode.map { v2.energyMode?.refused($0, on: v2.powerSource) == true } ?? false
                 var detail: String
                 switch active {
-                case .lowPower:
+                case .lowPower where !refused:
                     detail = stopped ? "Low Power Mode is on. The Mac runs slower and stays cool with the fans off."
                         : "Low Power Mode is on. The Mac runs slower and cooler."
-                case .highPower:
+                case .highPower where !refused:
                     detail = nearMaximum ? "High Power Mode is on. The Mac runs faster and hotter, so Apple has the fans near maximum."
                         : "High Power Mode is on. The Mac runs faster and hotter."
                 default:
@@ -396,6 +400,9 @@ struct PanelModel: Sendable, Equatable {
         } else if fan.isManual {
             row.control = "Manual"
             row.detail = "target \(Format.rpm(fan.target))"
+        } else if file?.error == true {
+            // After a write that failed fancurve gives the fan back to Apple: the failure must still show.
+            row.detail = "write failed"
         } else if file?.byApple == true, status?.profileRunsFans == true {
             row.detail = "higher than curve"
         }

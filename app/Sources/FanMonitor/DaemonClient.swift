@@ -10,6 +10,10 @@ struct ProcessEntry: Decodable, Sendable, Equatable, Identifiable {
     var watts: Double
     var cpu: Double
     var memory: Double
+    /// The `updated` of the reply this entry comes from: Quit refuses a pid whose process started after it.
+    var sampled = 0.0
+
+    private enum CodingKeys: String, CodingKey { case pid, uid, name, path, hint, watts, cpu, memory }
 
     var id: Int32 { pid }
     var isApp: Bool { path?.contains(".app/Contents/MacOS/") == true && bundlePath != nil }
@@ -84,7 +88,8 @@ struct DaemonClient: Sendable {
         let reply = try await send("procs")
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        guard let snapshot = try? decoder.decode(ProcessSnapshot.self, from: Data(reply.utf8)) else { throw Failure.badReply }
+        guard var snapshot = try? decoder.decode(ProcessSnapshot.self, from: Data(reply.utf8)) else { throw Failure.badReply }
+        for index in snapshot.processes.indices { snapshot.processes[index].sampled = snapshot.updated }
         return snapshot
     }
 
@@ -93,8 +98,9 @@ struct DaemonClient: Sendable {
         return try await Task.detached { try Self.exchange(path: path, line: request) }.value
     }
 
-    /// Blocking, at most 2 s per read or write: never call it on the main thread.
-    static func exchange(path: String, line: String) throws -> String {
+    /// Blocking, at most 2 s per read or write and no new read past `limit`: never call it on the main thread.
+    static func exchange(path: String, line: String, limit: Duration = .seconds(4)) throws -> String {
+        let deadline = ContinuousClock.now + limit
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw Failure.unavailable }
         defer { close(fd) }
@@ -123,6 +129,7 @@ struct DaemonClient: Sendable {
         var reply = [UInt8]()
         var buffer = [UInt8](repeating: 0, count: 16_384)
         while reply.count < 1_048_576, !reply.contains(10) {
+            guard ContinuousClock.now < deadline else { throw Failure.unavailable }
             let count = read(fd, &buffer, buffer.count)
             if count < 0 { throw Failure.unavailable }
             if count == 0 { break }

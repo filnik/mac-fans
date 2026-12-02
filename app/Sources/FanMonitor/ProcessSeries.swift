@@ -26,11 +26,11 @@ enum ProcessRanking {
     /// Every named process in the records, the one that used the most energy first.
     static func usage(_ records: [ProcRecord]) -> [ProcessUsage] {
         var usage: [String: ProcessUsage] = [:]
-        for record in records {
-            let minute = watts(record)
+        for (index, record) in records.enumerated() {
+            let minute = watts(record), hours = Self.hours(records, index)
             for (key, value) in minute {
                 var entry = usage[key] ?? ProcessUsage(key: key)
-                entry.energyWh += value / 60
+                entry.energyWh += value * hours
                 entry.peakWatts = max(entry.peakWatts, value)
                 usage[key] = entry
             }
@@ -41,6 +41,13 @@ enum ProcessRanking {
             if let top = minute.max(by: { ($0.value, $1.key) < ($1.value, $0.key) }), top.value > 0 { usage[top.key]?.onTopMinutes += 1 }
         }
         return usage.values.sorted { ($0.energyWh, $1.key) > ($1.energyWh, $0.key) }
+    }
+
+    /// The hours `records[index]` covers. The daemon closes a minute at its first 5 s sample past 59.5 s awake, so a
+    /// record ends about 61 s after the one before; with none before or a sleep between them it counts as 60 s.
+    static func hours(_ records: [ProcRecord], _ index: Int) -> Double {
+        let seconds = index > 0 ? records[index].time - records[index - 1].time : 60
+        return (seconds > 0 && seconds <= 70 ? seconds : 60) / 3600
     }
 
     static func watts(_ record: ProcRecord) -> [String: Double] {
@@ -131,13 +138,14 @@ struct ProcessSeries: Sendable, Equatable {
         var counts = [Int](repeating: 0, count: bins.count)
         var other = ProcessUsage(key: "Other")
         var totalWh = 0.0
-        for record in records {
+        for (position, record) in records.enumerated() {
             var stack = [Double](repeating: 0, count: slots.count + 1)
             for (key, value) in ProcessRanking.watts(record) { stack[slotOf[key] ?? slots.count] += value }
             stack[slots.count] += record.otherWatts
-            other.energyWh += stack[slots.count] / 60
+            let hours = ProcessRanking.hours(records, position)
+            other.energyWh += stack[slots.count] * hours
             other.peakWatts = max(other.peakWatts, stack[slots.count])
-            totalWh += ProcessRanking.total(record) / 60
+            totalWh += ProcessRanking.total(record) * hours
             // A record closes its minute: file it under the middle of that minute.
             let index = binIndex(record.time - 30) - first
             guard bins.indices.contains(index) else { continue }

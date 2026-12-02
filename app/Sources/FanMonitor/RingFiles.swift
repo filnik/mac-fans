@@ -53,6 +53,16 @@ struct RingData: Sendable, Equatable {
     var revision = 0
 }
 
+enum DaemonFile {
+    /// At most `limit` bytes of a file fancurve writes: nil when it is missing, unreadable or longer.
+    static func read(_ path: String, limit: Int) -> Data? {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: limit + 1), data.count <= limit else { return nil }
+        return data
+    }
+}
+
 /// The fixed-size ring files of PROTOCOL.md. Anything unexpected in a file reads as no records.
 enum RingFile {
     static let headerSize = 32
@@ -70,8 +80,9 @@ enum RingFile {
     static func events(in directory: URL = directory) -> [EventRecord] { events(contents(directory, "events.ring")) }
     static func procs(in directory: URL = directory) -> [ProcRecord] { procs(contents(directory, "procs-1m.ring")) }
 
+    /// The largest ring, procs-1m.ring, is about 4 MB.
     private static func contents(_ directory: URL, _ name: String) -> Data? {
-        try? Data(contentsOf: directory.appendingPathComponent(name))
+        DaemonFile.read(directory.appendingPathComponent(name).path, limit: 8 << 20)
     }
 
     static func temps(_ data: Data?, magic: String) -> [TempRecord] {
@@ -79,7 +90,8 @@ enum RingFile {
             // A record without a valid reading has zeros there.
             TempRecord(
                 time: double(raw, 0), average: reading(float(raw, 8)), low: reading(float(raw, 12)), high: reading(float(raw, 16)),
-                fans: [float(raw, 20), float(raw, 24)].map { $0.isFinite ? max(0, $0) : 0 }, targetRpm: float(raw, 28),
+                // the scale of the History grows with the fastest fan: a bad value would make it build millions of ticks
+                fans: [float(raw, 20), float(raw, 24)].map { $0.isFinite ? min(max(0, $0), 20_000) : 0 }, targetRpm: float(raw, 28),
                 level: Int(raw[32]), profile: Int(raw[33]), flags: raw[34])
         }, by: \.time)
     }
@@ -116,7 +128,7 @@ enum RingFile {
         let capacity = Int(integer(bytes, 12, UInt32.self)), next = Int(integer(bytes, 16, UInt32.self))
         let count = Int(integer(bytes, 20, UInt32.self))
         guard capacity > 0, capacity <= 1_000_000, next < capacity, count <= capacity,
-              bytes.count >= headerSize + capacity * recordSize else { return [] }
+              bytes.count == headerSize + capacity * recordSize else { return [] }
         let indices = count < capacity ? Array(0..<count) : Array(next..<capacity) + Array(0..<next)
         return indices.map { Array(bytes[(headerSize + $0 * recordSize)..<(headerSize + ($0 + 1) * recordSize)]) }
     }
@@ -156,5 +168,6 @@ enum RingFile {
         Double(bitPattern: integer(bytes, offset, UInt64.self))
     }
     private static func finite(_ value: Double) -> Double? { value.isFinite ? value : nil }
-    private static func reading(_ value: Double) -> Double? { value.isFinite && value > 0 ? value : nil }
+    /// fancurve keeps only readings between 10 and 130 °C; anything past 200 is not a temperature.
+    private static func reading(_ value: Double) -> Double? { value.isFinite && value > 0 && value < 200 ? value : nil }
 }
