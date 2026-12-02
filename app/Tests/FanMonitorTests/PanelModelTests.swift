@@ -297,6 +297,6 @@ struct ProfileAndManualModelTests {
 
     @Test func `max cooling without manual mode only locks the slider`() {
         let model = model(["average": 101.2, "level": 6, "target_rpm": -1, "reason": "emergency"])
-        #expect(model.hand.caption == "Not available during max cooling. Back once the chip reads below 100 °C.")
+        #expect(model.hand.caption == "Not available while the chip is at 105 °C or more. Back once it reads below 100 °C.")
     }
 }

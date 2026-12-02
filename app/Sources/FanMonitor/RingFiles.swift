@@ -45,10 +45,12 @@ struct ProcRecord: Sendable, Equatable {
 
 /// What the app reads from /var/db/fancurve. Empty arrays mean "no data".
 struct RingData: Sendable, Equatable {
-    var temps5s: [TempRecord] = []
-    var temps1m: [TempRecord] = []
-    var events: [EventRecord] = []
-    var procs: [ProcRecord] = []
+    var temps5s: [TempRecord] = [] { didSet { revision &+= 1 } }
+    var temps1m: [TempRecord] = [] { didSet { revision &+= 1 } }
+    var events: [EventRecord] = [] { didSet { revision &+= 1 } }
+    var procs: [ProcRecord] = [] { didSet { revision &+= 1 } }
+    /// Goes up whenever a file is read again, so views can tell new data from the same data.
+    var revision = 0
 }
 
 /// The fixed-size ring files of PROTOCOL.md. Anything unexpected in a file reads as no records.
@@ -119,15 +121,29 @@ enum RingFile {
         return indices.map { Array(bytes[(headerSize + $0 * recordSize)..<(headerSize + ($0 + 1) * recordSize)]) }
     }
 
-    /// Drops empty slots and records whose time does not move forward (one caught mid-write).
-    private static func ordered<Record>(_ records: [Record], by time: (Record) -> Double) -> [Record] {
-        var last = 0.0
-        return records.filter { record in
-            let value = time(record)
-            guard value.isFinite, value > last else { return false }
-            last = value
-            return true
+    /// Drops empty slots, then keeps the longest run of records whose time moves forward: a record caught mid-write
+    /// or stamped by a wrong clock goes, the others stay.
+    static func ordered<Record>(_ records: [Record], by time: (Record) -> Double) -> [Record] {
+        let valid = records.filter { time($0).isFinite && time($0) > 0 }
+        // tails[k] is the index of the smallest last time of an increasing run of length k + 1.
+        var tails: [Int] = [], previous = [Int?](repeating: nil, count: valid.count)
+        for index in valid.indices {
+            let value = time(valid[index])
+            var low = 0, high = tails.count
+            while low < high {
+                let middle = (low + high) / 2
+                if time(valid[tails[middle]]) < value { low = middle + 1 } else { high = middle }
+            }
+            previous[index] = low > 0 ? tails[low - 1] : nil
+            if low == tails.count { tails.append(index) } else { tails[low] = index }
         }
+        var kept: [Record] = []
+        var cursor = tails.last
+        while let index = cursor {
+            kept.append(valid[index])
+            cursor = previous[index]
+        }
+        return kept.reversed()
     }
 
     private static func integer<T: FixedWidthInteger>(_ bytes: [UInt8], _ offset: Int, _: T.Type) -> T {

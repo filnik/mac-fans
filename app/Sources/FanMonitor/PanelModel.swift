@@ -65,11 +65,47 @@ struct HandControl: Sendable, Equatable {
     var duration = ManualDuration.untilSwitchBack
     /// "Back at 15:18"
     var until = ""
+    /// When the running timer ends.
+    var ends: Date?
+
+    /// What moving the slider asks for: the time left on a running timer, so the move does not restart it.
+    func timer(now: Date) -> ManualTimer {
+        guard isManual, let ends else { return .choice(duration) }
+        return .remaining(Int(min(max(ends.timeIntervalSince(now).rounded(.up), 1), 86_400)))
+    }
+
+    /// The slider stops showing a value it sent once the status shows that manual value.
+    func confirms(_ pending: Int) -> Bool { isManual && percent == pending }
+}
+
+/// How long a manual request lasts.
+enum ManualTimer: Sendable, Equatable {
+    case choice(ManualDuration)
+    case remaining(Int)
+
+    /// What the daemon takes: 0 for no timer, otherwise 1...86400.
+    var seconds: Int {
+        switch self {
+        case .choice(let duration): duration.rawValue
+        case .remaining(let seconds): min(max(seconds, 1), 86_400)
+        }
+    }
+}
+
+enum EnergyModeError {
+    /// What the status file's `energy_mode.error` means, in words (PROTOCOL.md lists the strings).
+    static func message(_ error: String) -> String {
+        if error.hasPrefix("powermode "), error.contains(" not in effect on ") { return "macOS did not apply the energy mode." }
+        if error.hasPrefix("no powermode for ") { return "This Mac does not report an energy mode for this power source." }
+        if error == "pmset -g custom failed" || error == "pmset timed out" { return "Could not read or change the energy mode (pmset)." }
+        if error == "cannot save settings" { return "fancurve could not save its settings." }
+        return "Energy mode: \(error)"
+    }
 }
 
 struct SettingsModel: Sendable, Equatable {
     var ac = Profile.moderate
-    var battery = Profile.apple
+    var battery = Profile.moderate
     var keepAwake = true
     var link = DaemonLink.notRunning
     var energyError: String?
@@ -169,7 +205,7 @@ struct PanelModel: Sendable, Equatable {
         var ladder = Ladder(
             labels: curve.rpm.indices.map(curve.label), ticks: curve.thresholds.map { Format.degrees($0) + "°" },
             level: nil, style: .neutral, needle: nil)
-        let card: StatusCard
+        var card: StatusCard
         var footer = "fancurve isn’t running"
         var caption = "Hottest first; the top one is fancurve’s reading"
         var level: Int?
@@ -216,7 +252,7 @@ struct PanelModel: Sendable, Equatable {
                 if link == .ready {
                     hand.caption = ended.map {
                         "Turned off at \(Format.time($0, calendar)) by max cooling. You can take over again once the chip reads below \(off) °C."
-                    } ?? "Not available during max cooling. Back once the chip reads below \(off) °C."
+                    } ?? "Not available while the chip is at \(on) °C or more. Back once it reads below \(off) °C."
                 }
                 card = StatusCard(
                     tone: .red, icon: .alert, title: "Max cooling: fans at full speed",
@@ -244,6 +280,7 @@ struct PanelModel: Sendable, Equatable {
                 hand.tone = .blue
                 hand.duration = left.map { lastDuration == .untilSwitchBack ? ManualDuration.covering($0) : lastDuration } ?? .untilSwitchBack
                 hand.until = manual.until.map { "Back at " + Format.time(Date(timeIntervalSince1970: $0), calendar) } ?? ""
+                hand.ends = manual.until.map { Date(timeIntervalSince1970: $0) }
                 card = StatusCard(
                     tone: .blue, icon: .hand, title: "Manual: both fans at \(manual.percent)%",
                     detail: (left.map { "\(active.name) comes back in \(Format.countdown($0))." }
@@ -270,7 +307,7 @@ struct PanelModel: Sendable, Equatable {
                     detail = "On battery the profile is \(active.name). \(v2.profileAc.name) comes back when you plug in."
                     profile.text = String(active.body.prefix { $0 != "." }) + ". On power adapter the profile is \(v2.profileAc.name)."
                 }
-                if let error = v2.energyMode?.error { profile.text = "macOS refused the energy mode: \(error)" }
+                if let error = v2.energyMode?.error { profile.text = EnergyModeError.message(error) }
                 level = nil
                 card = StatusCard(
                     tone: .neutral, icon: .fan, title: stopped ? "Apple controls the fans. They are stopped." : "Apple controls the fans.",
@@ -318,6 +355,7 @@ struct PanelModel: Sendable, Equatable {
                 detail: would.map { $0 > 0 ? "\(owner) fancurve would run them at \(speed(curve.rpm[$0]))." : owner } ?? owner)
         }
 
+        if status?.manualSuspended == true { card.detail += " Manual resumes when the Mac wakes up fully." }
         if hand.tone == .gray, card.tone == .orange { hand.tone = .orange }
         menu.accessibilityLabel = "Chip \(menu.text). \(card.title)"
         return PanelModel(
@@ -326,8 +364,8 @@ struct PanelModel: Sendable, Equatable {
             footer: footer, footerIsWarning: status == nil,
             sensors: smc.sensors, sensorsCaption: caption, curve: curve, level: level, profile: profile, hand: hand,
             settings: SettingsModel(
-                ac: v2?.profileAc ?? .moderate, battery: v2?.profileBattery ?? .apple, keepAwake: v2?.keepAwake.enabled ?? true,
-                link: link, energyError: v2?.energyMode?.error),
+                ac: v2?.profileAc ?? .moderate, battery: v2?.profileBattery ?? .moderate, keepAwake: v2?.keepAwake.enabled ?? true,
+                link: link, energyError: v2?.energyMode?.error.map(EnergyModeError.message)),
             link: link, keepingAwake: v2?.keepAwake.active == true, source: v2?.powerSource)
     }
 

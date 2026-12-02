@@ -11,14 +11,52 @@ enum ProcessQuit {
     }
 
     /// Apps quit as with ⌘Q (or forceTerminate); everything else gets SIGTERM (or SIGKILL).
-    @MainActor
-    static func quit(_ process: ProcessEntry, force: Bool) {
-        guard canQuit(uid: process.uid, pid: process.pid) else { return }
-        if let app = NSRunningApplication(processIdentifier: process.pid), force ? app.forceTerminate() : app.terminate() { return }
+    /// Does nothing, and says so, unless `pid` is still the process the user was asked about.
+    @MainActor @discardableResult
+    static func quit(
+        _ process: ProcessEntry, identity: ProcessIdentity, force: Bool, lookup: ProcessIdentity.Lookup = ProcessIdentity.current
+    ) -> Bool {
+        guard canQuit(uid: process.uid, pid: process.pid), identity.isStillAt(process.pid, lookup: lookup) else { return false }
+        if let app = NSRunningApplication(processIdentifier: process.pid), force ? app.forceTerminate() : app.terminate() { return true }
+        guard identity.isStillAt(process.pid, lookup: lookup) else { return false }
         kill(process.pid, force ? SIGKILL : SIGTERM)
+        return true
     }
 
-    static func isAlive(_ pid: Int32) -> Bool { kill(pid, 0) == 0 || errno == EPERM }
+    static func isAlive(_ identity: ProcessIdentity, pid: Int32, lookup: ProcessIdentity.Lookup = ProcessIdentity.current) -> Bool {
+        identity.isStillAt(pid, lookup: lookup)
+    }
+}
+
+/// Who a pid was when the user opened the dialog: a pid can be reused once its process has gone.
+struct ProcessIdentity: Sendable, Equatable {
+    typealias Lookup = @Sendable (Int32) -> ProcessIdentity?
+
+    var startSeconds: Int64
+    var startMicroseconds: Int64
+    var uid: UInt32
+    var name: String
+
+    /// From the kernel; nil when there is no such process.
+    static func current(_ pid: Int32) -> ProcessIdentity? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard pid > 0, proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        func text<T>(_ field: T) -> String {
+            withUnsafeBytes(of: field) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        }
+        let name = text(info.pbi_name)
+        return ProcessIdentity(
+            startSeconds: Int64(info.pbi_start_tvsec), startMicroseconds: Int64(info.pbi_start_tvusec), uid: info.pbi_uid,
+            name: name.isEmpty ? text(info.pbi_comm) : name)
+    }
+
+    /// The identity of the process the list shows, nil when it is gone or its pid already belongs to someone else.
+    static func capture(of process: ProcessEntry, lookup: Lookup = ProcessIdentity.current) -> ProcessIdentity? {
+        lookup(process.pid).flatMap { $0.uid == process.uid ? $0 : nil }
+    }
+
+    func isStillAt(_ pid: Int32, lookup: Lookup = ProcessIdentity.current) -> Bool { lookup(pid) == self }
 }
 
 /// The dialog over the Processes tab.
@@ -34,6 +72,8 @@ struct QuitSheet: Sendable, Equatable {
 
     var kind: Kind
     var process: ProcessEntry
+    /// Who the process was when the dialog opened; nil means it is gone and nothing may be sent.
+    var identity: ProcessIdentity?
 
     var title: String {
         switch kind {

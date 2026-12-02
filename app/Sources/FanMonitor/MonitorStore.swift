@@ -34,13 +34,13 @@ final class MonitorStore {
     var actions: PanelActions {
         PanelActions(
             setProfile: { [weak self] source, profile in self?.send(DaemonClient.profile(source, profile)) },
-            setManual: { [weak self] percent, duration in
-                self?.lastDuration = duration
-                self?.send(DaemonClient.manual(percent: percent, duration: duration))
+            setManual: { [weak self] percent, timer in
+                if case .choice(let duration) = timer { self?.lastDuration = duration }
+                self?.send(DaemonClient.manual(percent: percent, timer: timer))
             },
             backToProfile: { [weak self] in self?.send(DaemonClient.auto) },
             setKeepAwake: { [weak self] on in self?.send(DaemonClient.keepAwake(on)) },
-            askQuit: { [weak self] process, kind in self?.sheet = QuitSheet(kind: kind, process: process) },
+            askQuit: { [weak self] process, kind in self?.ask(process, kind) },
             answer: { [weak self] sheet, action in self?.answer(sheet, action) })
     }
 
@@ -123,26 +123,29 @@ final class MonitorStore {
         }
     }
 
-    /// Sends a command, then reads the status again: fancurve starts a cycle at once.
+    /// Sends a command, then reads the status again until fancurve has written a new one (it applies the command in its
+    /// next cycle, up to about a second later), for 3 s at most.
     private func send(_ request: String) {
         Task { [client] in
             do {
+                let before = status?.updated
                 try await client.command(request)
-                try? await Task.sleep(for: .milliseconds(300))
-                status = FancurveStatus.load(now: .now)
-                publish(.now)
+                let deadline = ContinuousClock.now + Self.confirmLimit
+                repeat {
+                    try? await Task.sleep(for: .milliseconds(300))
+                    status = FancurveStatus.load(now: .now)
+                    publish(.now)
+                } while status?.updated == before && ContinuousClock.now < deadline
             } catch {
                 show(error)
             }
         }
     }
 
+    static let confirmLimit: Duration = .seconds(3)
+
     private func show(_ error: any Error) {
-        notice = switch error {
-        case DaemonClient.Failure.refused("max-cooling"): "Not available during max cooling"
-        case DaemonClient.Failure.refused(let reason): "fancurve refused: \(reason)"
-        default: "fancurve didn’t answer"
-        }
+        notice = DaemonClient.notice(for: error, emergencyOn: curve.emergencyOn)
         noticeTask?.cancel()
         noticeTask = Task {
             try? await Task.sleep(for: .seconds(6))
@@ -150,16 +153,27 @@ final class MonitorStore {
         }
     }
 
+    /// Opens the confirmation for a process that is still the one the list shows.
+    private func ask(_ process: ProcessEntry, _ kind: QuitSheet.Kind) {
+        guard let identity = ProcessIdentity.capture(of: process) else {
+            processesAt = .distantPast
+            return
+        }
+        sheet = QuitSheet(kind: kind, process: process, identity: identity)
+    }
+
     private func answer(_ sheet: QuitSheet, _ action: QuitSheet.Action) {
         self.sheet = nil
-        guard action != .cancel else { return }
+        guard action != .cancel, let identity = sheet.identity else { return }
         let process = sheet.process
-        ProcessQuit.quit(process, force: action == .forceQuit)
+        ProcessQuit.quit(process, identity: identity, force: action == .forceQuit)
         processesAt = .distantPast
         guard action == .quit else { return }
         Task {
             try? await Task.sleep(for: ProcessQuit.grace)
-            if ProcessQuit.isAlive(process.pid), self.sheet == nil { self.sheet = QuitSheet(kind: .stuck, process: process) }
+            if ProcessQuit.isAlive(identity, pid: process.pid), self.sheet == nil {
+                self.sheet = QuitSheet(kind: .stuck, process: process, identity: identity)
+            }
         }
     }
 }

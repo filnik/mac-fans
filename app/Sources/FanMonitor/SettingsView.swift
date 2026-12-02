@@ -27,7 +27,7 @@ struct SettingsView: View {
                 }
                 .padding(.trailing, -2)
             } note: {
-                model.energyError.map { "macOS refused the energy mode: \($0)" } ?? model.link.reason
+                model.energyError ?? model.link.reason
                     ?? "fancurve switches profile when you plug in or unplug. The Profile menu in Overview changes the one for the power source in use."
             }
             section("Sleep") {

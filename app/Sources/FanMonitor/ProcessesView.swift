@@ -24,7 +24,7 @@ struct ProcessesView: View {
     @State private var mode: Mode
     @State private var sort: ProcessSort
     @State private var range: HistoryRange
-    @State private var hover: Double?
+    @State private var hover: HoverState
     @State private var selected: Int32?
     @State private var hovered: Int32?
 
@@ -33,7 +33,7 @@ struct ProcessesView: View {
         _mode = State(initialValue: preset.processMode)
         _sort = State(initialValue: preset.processSort)
         _range = State(initialValue: preset.processRange)
-        _hover = State(initialValue: preset.processHover)
+        _hover = State(initialValue: HoverState(preset.processHover))
         _selected = State(initialValue: preset.selected)
         _hovered = State(initialValue: preset.hovered)
     }
@@ -43,7 +43,7 @@ struct ProcessesView: View {
             HStack(spacing: 12) {
                 SegmentedBar(items: Mode.allCases.map(\.rawValue), selected: mode == .now ? 0 : 1, t: t, fontSize: 12) {
                     mode = Mode.allCases[$0]
-                    hover = nil
+                    hover.fraction = nil
                 }
                 .frame(width: 176)
                 Spacer(minLength: 0)
@@ -53,7 +53,7 @@ struct ProcessesView: View {
             }
             .frame(height: 24)
             .padding(.bottom, 12)
-            if mode == .now { now } else { ProcessTimeView(model: model, rings: data.rings, t: t, range: $range, hover: $hover) }
+            if mode == .now { now } else { ProcessTimeView(model: model, rings: data.rings, t: t, range: $range, hover: hover) }
         }
     }
 
@@ -203,20 +203,26 @@ struct ProcessTimeView: View {
     let rings: RingData
     let t: Theme
     @Binding var range: HistoryRange
-    @Binding var hover: Double?
+    let hover: HoverState
+    @State private var cache = SeriesCache<ProcessKey, ProcessSeries>()
 
     private let plotX = 34.0, plotWidth = 284.0, plotTop = 80.0, plotHeight = 140.0
 
+    private func bin(at fraction: Double?, _ series: ProcessSeries) -> ProcessBin? {
+        fraction.flatMap { fraction in series.bins.first { series.fraction($0.from) <= fraction && fraction < series.fraction($0.to) } }
+    }
+
     var body: some View {
-        let series = ProcessSeries.make(range: range, now: model.now, rings: rings)
+        let series = cache.value(for: ProcessKey(range: range, rings: rings)) {
+            ProcessSeries.make(range: range, now: model.now, rings: rings)
+        }
         let scale = series.scale
-        let bin = hover.flatMap { fraction in series.bins.first { series.fraction($0.from) <= fraction && fraction < series.fraction($0.to) } }
         ZStack(alignment: .topLeading) {
             SegmentedBar(
                 items: HistoryRange.allCases.map(\.rawValue), selected: HistoryRange.allCases.firstIndex(of: range) ?? 0, t: t
             ) {
                 range = HistoryRange.allCases[$0]
-                hover = nil
+                hover.fraction = nil
             }
             .frame(width: 348)
             HStack {
@@ -226,10 +232,12 @@ struct ProcessTimeView: View {
             }
             .frame(width: 348, height: 18).offset(y: 34)
             sleeps(series)
-            if let bin {
-                RoundedRectangle(cornerRadius: 4).fill(t.control)
-                    .frame(width: max(2, x(bin.to, series) - x(bin.from, series)), height: 168)
-                    .offset(x: plotX + x(bin.from, series), y: 56)
+            HoverReader(hover) { fraction in
+                if let bin = bin(at: fraction, series) {
+                    RoundedRectangle(cornerRadius: 4).fill(t.control)
+                        .frame(width: max(2, x(bin.to, series) - x(bin.from, series)), height: 168)
+                        .offset(x: plotX + x(bin.from, series), y: 56)
+                }
             }
             ribbon(series)
             bars(series, scale)
@@ -242,18 +250,15 @@ struct ProcessTimeView: View {
             }
             Color.clear.contentShape(Rectangle())
                 .frame(width: plotWidth, height: 168)
-                .onContinuousHover { phase in
-                    switch phase {
-                    case .active(let location): hover = min(max(location.x / plotWidth, 0), 0.9999)
-                    case .ended: hover = nil
-                    }
-                }
+                .onContinuousHover { hover.move($0, width: plotWidth) }
                 .offset(x: plotX, y: 56)
-            if let bin {
-                let middle = (x(bin.from, series) + x(bin.to, series)) / 2
-                Tooltip(title: title(bin), rows: rows(bin, series), t: t)
-                    .offset(x: middle > plotWidth / 2 ? plotX + x(bin.from, series) - 10 - 172 : plotX + x(bin.to, series) + 10, y: 84)
-                    .allowsHitTesting(false)
+            HoverReader(hover) { fraction in
+                if let bin = bin(at: fraction, series) {
+                    let middle = (x(bin.from, series) + x(bin.to, series)) / 2
+                    Tooltip(title: title(bin), rows: rows(bin, series), t: t)
+                        .offset(x: middle > plotWidth / 2 ? plotX + x(bin.from, series) - 10 - 172 : plotX + x(bin.to, series) + 10, y: 84)
+                        .allowsHitTesting(false)
+                }
             }
         }
         .frame(width: 348, height: 472, alignment: .topLeading)

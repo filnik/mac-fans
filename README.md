@@ -75,7 +75,9 @@ is `moderate` for both. The menu bar app sets them.
   above apply. During Power Nap (DarkWake) they follow the `moderate` curve with all its rules, because that is
   where macOS keeps the fans quiet under load.
 - `low-power` and `high-power` set macOS's energy mode for their power source (`pmset powermode`) and put back the
-  one they found when you pick another profile. If macOS refuses the mode, the app shows the error.
+  one they found when you pick another profile. If macOS refuses the mode, the app shows the error. They need a Mac
+  whose `pmset -g custom` lists `powermode` (Macs with High Power Mode, like the 16" M5 Pro); on Macs that list only
+  `lowpowermode` they do nothing yet and the app says the Mac reports no energy mode.
 
 **Manual mode:** the app can pin both fans at a percentage of their range (0 % = minimum, 100 % = maximum), for a
 set time or until you switch back. It ends on its own when the timer expires, when you pick a profile, or when max

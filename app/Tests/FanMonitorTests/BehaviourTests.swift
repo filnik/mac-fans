@@ -137,13 +137,18 @@ struct ProcessQuitTests {
         func entry(uid: UInt32) -> ProcessEntry {
             ProcessEntry(pid: pid, uid: uid, name: "sleep", path: "/bin/sleep", hint: "", watts: 0, cpu: 0, memory: 0)
         }
-        #expect(ProcessQuit.isAlive(pid))
-        ProcessQuit.quit(entry(uid: getuid() + 1), force: true)
+        let identity = try #require(ProcessIdentity.capture(of: entry(uid: getuid())))
+        #expect(ProcessQuit.isAlive(identity, pid: pid))
+        #expect(!ProcessQuit.quit(entry(uid: getuid() + 1), identity: identity, force: true))
         #expect(child.isRunning)
-        ProcessQuit.quit(entry(uid: getuid()), force: false)
+        var reused = identity
+        reused.startMicroseconds += 1
+        #expect(!ProcessQuit.quit(entry(uid: getuid()), identity: reused, force: true))
+        #expect(child.isRunning)
+        #expect(ProcessQuit.quit(entry(uid: getuid()), identity: identity, force: false))
         child.waitUntilExit()
         #expect(child.terminationReason == .uncaughtSignal && child.terminationStatus == SIGTERM)
-        #expect(!ProcessQuit.isAlive(pid))
+        #expect(!ProcessQuit.isAlive(identity, pid: pid))
     }
 
     @Test func `the dialogs offer what the design shows`() {

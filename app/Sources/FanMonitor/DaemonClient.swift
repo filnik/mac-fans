@@ -57,8 +57,18 @@ struct DaemonClient: Sendable {
     static func profile(_ source: StatusV2.PowerSource, _ profile: Profile) -> String {
         "profile \(source.rawValue) \(profile.rawValue)"
     }
-    static func manual(percent: Int, duration: ManualDuration) -> String {
-        "manual \(min(max(percent, 0), 100)) \(duration.rawValue)"
+    static func manual(percent: Int, duration: ManualDuration) -> String { manual(percent: percent, timer: .choice(duration)) }
+    static func manual(percent: Int, timer: ManualTimer) -> String {
+        "manual \(min(max(percent, 0), 100)) \(timer.seconds)"
+    }
+
+    /// The footer's words for a command that failed.
+    static func notice(for error: any Error, emergencyOn: Double) -> String {
+        switch error {
+        case Failure.refused("max-cooling"): "Not available while the chip is at \(Format.degrees(emergencyOn)) °C or more."
+        case Failure.refused(let reason): "fancurve refused: \(reason)"
+        default: "fancurve didn’t answer"
+        }
     }
     static let auto = "auto"
     static func keepAwake(_ on: Bool) -> String { "keep-awake \(on ? "on" : "off")" }

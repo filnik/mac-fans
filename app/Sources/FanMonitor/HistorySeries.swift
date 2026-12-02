@@ -78,6 +78,25 @@ struct HistoryPoint: Sendable, Equatable {
     var isGap = false
 }
 
+/// The percent each manual_on event set, to find the one in force at a time without scanning every event.
+struct ManualPercents: Sendable {
+    private let events: [(time: Double, percent: Int)]
+
+    init(_ events: [EventRecord]) {
+        self.events = events.filter { $0.kind == .manualOn }.map { ($0.time, Int($0.arg)) }
+    }
+
+    /// The last manual_on at or before `time`; the events are in time order.
+    func percent(at time: Double) -> Int? {
+        var low = 0, high = events.count
+        while low < high {
+            let middle = (low + high) / 2
+            if events[middle].time <= time { low = middle + 1 } else { high = middle }
+        }
+        return low > 0 ? events[low - 1].percent : nil
+    }
+}
+
 struct HistoryStat: Sendable, Equatable {
     var label: String
     var value: String
@@ -105,8 +124,18 @@ struct HistorySeries: Sendable, Equatable {
 
     func point(at fraction: Double) -> HistoryPoint? {
         let date = start.addingTimeInterval(fraction * range.seconds)
-        if isRaw { return points.filter { !$0.isGap }.min { abs($0.time.timeIntervalSince(date)) < abs($1.time.timeIntervalSince(date)) } }
-        return points.first { date >= $0.from && date < $0.to } ?? points.last
+        guard isRaw else { return points.first { date >= $0.from && date < $0.to } ?? points.last }
+        // The points are in time order: the nearest recorded one is next to where the date would go.
+        var low = 0, high = points.count
+        while low < high {
+            let middle = (low + high) / 2
+            if points[middle].time < date { low = middle + 1 } else { high = middle }
+        }
+        let after = points[low...].first { !$0.isGap }
+        let before = points[..<low].last { !$0.isGap }
+        guard let before else { return after }
+        guard let after else { return before }
+        return date.timeIntervalSince(before.time) <= after.time.timeIntervalSince(date) ? before : after
     }
 
     static func make(
@@ -117,9 +146,7 @@ struct HistorySeries: Sendable, Equatable {
         let window = start.timeIntervalSince1970...now.timeIntervalSince1970
         let events = rings.events.filter { window.contains($0.time) }
         let sleeps = sleepSpans(rings.events, start: start, end: now)
-        func percent(at time: Double) -> Int? {
-            rings.events.last { $0.kind == .manualOn && $0.time <= time }.map { Int($0.arg) }
-        }
+        let percent = ManualPercents(rings.events).percent(at:)
 
         var points: [HistoryPoint] = []
         let records: [TempRecord]
@@ -132,7 +159,7 @@ struct HistorySeries: Sendable, Equatable {
             for record in records {
                 if let last, record.time - last > 20 { points.append(gap(from: last, to: record.time)) }
                 last = record.time
-                points.append(rawPoint(record, percent: percent(at: record.time)))
+                points.append(rawPoint(record, percent: percent(record.time)))
             }
             if records.isEmpty, range == .tenMinutes {
                 points = memory.samples.filter { $0.time >= start && $0.time <= now }.map { sample in

@@ -331,11 +331,35 @@ enum Preview {
                  "target_rpm": 0, "keep_awake": asleep], smc([1352, 1455], manual: false, top: 58.2, key: "TCMb"))),
             ("overview-not-running", model(nil, smc([1357, 1462], manual: false, top: 84.1))),
             ("overview-old-daemon", model([:], smc([4012, 3994], manual: true, top: 85.0), version: 1)),
+            ("overview-power-nap-manual-suspended", model(
+                ["dark": true, "profile": "apple", "profile_ac": "apple", "average": 83.4, "reading": 84.8, "level": 3, "curve_level": 3,
+                 "target_rpm": 4000, "manual": ["active": true, "percent": 60, "until": stamp + 3000]],
+                smc([4012, 3994], manual: true, top: 84.8), duration: .hour)),
+            ("overview-energy-error-not-applied", model(
+                with(none, ["profile": "high-power", "profile_ac": "high-power",
+                            "energy_mode": ["ac": 0, "battery": 0, "error": "powermode 2 not in effect on ac"]]),
+                smc([1357, 1462], manual: false, top: 85.0))),
+            ("overview-energy-error-missing", model(
+                with(none, ["profile": "low-power", "profile_ac": "low-power",
+                            "energy_mode": ["ac": -1, "battery": 0, "error": "no powermode for ac"]]),
+                smc([1357, 1462], manual: false, top: 85.0))),
+            ("overview-energy-error-pmset", model(
+                with(none, ["profile": "low-power", "profile_ac": "low-power",
+                            "energy_mode": ["ac": 0, "battery": 0, "error": "pmset timed out"]]),
+                smc([1357, 1462], manual: false, top: 85.0))),
+            ("overview-energy-error-unknown", model(
+                with(none, ["profile": "low-power", "profile_ac": "low-power",
+                            "energy_mode": ["ac": 0, "battery": 0, "error": "cannot save settings"]]),
+                smc([1357, 1462], manual: false, top: 85.0))),
         ]
         var shots = overview.map { Shot(name: $0.0, model: $0.1) }
         shots.append(Shot(name: "sensors", model: working, tab: .sensors))
         shots.append(Shot(name: "settings", model: working, settings: true))
         shots.append(Shot(name: "settings-not-running", model: overview[15].1, settings: true))
+        shots.append(Shot(name: "settings-energy-error-not-applied", model: overview[18].1, settings: true))
+        shots.append(Shot(name: "settings-energy-error-missing", model: overview[19].1, settings: true))
+        shots.append(Shot(name: "settings-energy-error-pmset", model: overview[20].1, settings: true))
+        shots.append(Shot(name: "settings-energy-error-save", model: overview[21].1, settings: true))
         for (name, range) in [("10min", HistoryRange.tenMinutes), ("1h", .hour), ("6h", .sixHours), ("24h", .day), ("7d", .week)] {
             shots.append(Shot(name: "history-\(name)", model: working, tab: .history, preset: PanelPreset(historyRange: range)))
             shots.append(Shot(name: "processes-time-\(name)", model: working, tab: .processes, preset: PanelPreset(processMode: .time, processRange: range)))

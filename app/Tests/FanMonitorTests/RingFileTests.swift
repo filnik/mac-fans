@@ -37,6 +37,20 @@ struct RingFileTests {
         #expect(RingFile.temps(data, magic: "FT5S").map(\.time) == [1000, 1010, 1015])
     }
 
+    @Test func `a full ring read between the record and the header keeps the older records`() {
+        var data = RingBuilder.temps((0..<4).map { RingBuilder.temp(1000 + Double($0) * 5) }, capacity: 4)
+        // The daemon has written the newest record over the oldest slot but not moved `next` yet.
+        data.replaceSubrange(32..<40, with: RingBuilder.bytes(1020.0))
+        #expect(RingFile.temps(data, magic: "FT5S").map(\.time) == [1005, 1010, 1015])
+    }
+
+    @Test func `one record a day ahead does not hide the ones after it`() {
+        let data = RingBuilder.temps([
+            RingBuilder.temp(1000), RingBuilder.temp(1005), RingBuilder.temp(1005 + 86_400), RingBuilder.temp(1010), RingBuilder.temp(1015),
+        ])
+        #expect(RingFile.temps(data, magic: "FT5S").map(\.time) == [1000, 1005, 1010, 1015])
+    }
+
     @Test func `a broken file means no data`() {
         let good = RingBuilder.temps([RingBuilder.temp(1000), RingBuilder.temp(1005)], capacity: 8)
         #expect(RingFile.temps(good, magic: "FT5S").count == 2)

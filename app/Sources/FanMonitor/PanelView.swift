@@ -14,7 +14,7 @@ struct PanelData: Sendable, Equatable {
 @MainActor
 struct PanelActions {
     var setProfile: (StatusV2.PowerSource, Profile) -> Void = { _, _ in }
-    var setManual: (Int, ManualDuration) -> Void = { _, _ in }
+    var setManual: (Int, ManualTimer) -> Void = { _, _ in }
     var backToProfile: () -> Void = {}
     var setKeepAwake: (Bool) -> Void = { _ in }
     var askQuit: (ProcessEntry, QuitSheet.Kind) -> Void = { _, _ in }

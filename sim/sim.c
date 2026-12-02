@@ -482,6 +482,19 @@ int main(int argc, char **argv) {
   CHECK(!strcmp(ask("profile ac moderate"), "ok\n"));
   wait_s(4);
   CHECK(has("\"energy_mode\":{\"ac\":0,\"battery\":0,\"error\":null}") && strlen(read_file(RUN_DIR "/pm_log")) == sets);
+  // 14c. impostazioni che non si salvano: la modalità non si cambia; quando il disco torna, il minuto dopo si riprova,
+  // e pmset parte solo con la modalità di prima già sul disco
+  chmod(SETTINGS_DIR, 0500);
+  CHECK(!strcmp(ask("profile ac low-power"), "ok\n"));
+  wait_s(4);
+  CHECK(has("\"error\":\"cannot save settings\"") && strlen(read_file(RUN_DIR "/pm_log")) == sets);
+  chmod(SETTINGS_DIR, 0755);
+  wait_s(65);
+  CHECK(has("\"energy_mode\":{\"ac\":1,\"battery\":0,\"error\":null}") && strstr(read_file(SETTINGS_DIR "/settings"), "saved_powermode_ac=0\n"));
+  CHECK(strstr(read_file(RUN_DIR "/pm_log") + sets, "-c powermode 1 saved:saved_powermode_ac=0 "));
+  CHECK(!strcmp(ask("profile ac moderate"), "ok\n"));
+  wait_s(4);
+  CHECK(has("\"energy_mode\":{\"ac\":0,\"battery\":0,\"error\":null}"));
 
   // 15. a batteria: il profilo della batteria (apple), ventole ad Apple, niente più Mac tenuto sveglio
   sim_battery = 1; wait_s(7);

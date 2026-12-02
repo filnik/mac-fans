@@ -99,7 +99,9 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
     }
     /// False with the three Apple profiles, which leave the fans to macOS.
     var profileRunsFans: Bool { v2 == nil || curve != nil }
-    var manual: StatusV2.Manual? { v2.flatMap { $0.manual.active ? $0.manual : nil } }
+    /// Manual mode as it is running: during Power Nap the daemon suspends it and the profile runs instead.
+    var manual: StatusV2.Manual? { v2.flatMap { $0.manual.active && !$0.isDark ? $0.manual : nil } }
+    var manualSuspended: Bool { v2.map { $0.manual.active && $0.isDark } ?? false }
 }
 
 /// The fields PROTOCOL.md adds to the status file in version 2.
@@ -137,6 +139,10 @@ struct StatusV2: Decodable, Sendable, Equatable {
     var manual: Manual
     var keepAwake: KeepAwake
     var event: Event?
+    /// Power Nap (DarkWake): absent in older version 2 daemons.
+    var dark: Bool?
+
+    var isDark: Bool { dark == true }
 
     func profile(for source: PowerSource) -> Profile { source == .ac ? profileAc : profileBattery }
 }

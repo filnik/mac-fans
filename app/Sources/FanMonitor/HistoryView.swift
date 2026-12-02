@@ -6,9 +6,22 @@ struct HistoryView: View {
     let history: History
     let rings: RingData
     let t: Theme
-    @State var range = HistoryRange.tenMinutes
-    /// Where the pointer is across the plots, 0...1.
-    @State var hover: Double?
+    @State private var range: HistoryRange
+    /// Where the pointer is across the plots; only the readout reads it.
+    @State private var hover: HoverState
+    @State private var cache = SeriesCache<HistoryKey, Built>()
+
+    init(model: PanelModel, history: History, rings: RingData, t: Theme, range: HistoryRange = .tenMinutes, hover: Double? = nil) {
+        (self.model, self.history, self.rings, self.t) = (model, history, rings, t)
+        _range = State(initialValue: range)
+        _hover = State(initialValue: HoverState(hover))
+    }
+
+    /// The series of a range with its scale, built when the data or the range changes.
+    private struct Built {
+        var series: HistorySeries
+        var scale: Scale
+    }
 
     private let plotX = 34.0, plotWidth = 284.0
     private let chipTop = 60.0, chipHeight = 180.0, laneTop = 246.0, fansTop = 294.0, fansHeight = 100.0
@@ -39,15 +52,17 @@ struct HistoryView: View {
     }
 
     var body: some View {
-        let series = HistorySeries.make(range: range, now: model.now, rings: rings, memory: history, fallbackCurve: model.curve)
-        let s = scale(series)
-        let selected = hover.flatMap { series.point(at: $0) }
+        let built = cache.value(for: HistoryKey(range: range, rings: rings, memory: history, curve: model.curve)) {
+            let series = HistorySeries.make(range: range, now: model.now, rings: rings, memory: history, fallbackCurve: model.curve)
+            return Built(series: series, scale: scale(series))
+        }
+        let (series, s) = (built.series, built.scale)
         ZStack(alignment: .topLeading) {
             SegmentedBar(
                 items: HistoryRange.allCases.map(\.rawValue), selected: HistoryRange.allCases.firstIndex(of: range) ?? 0, t: t
             ) {
                 range = HistoryRange.allCases[$0]
-                hover = nil
+                hover.fraction = nil
             }
             .frame(width: 348)
             header("Chip °C, " + range.title, chipLegend(series)).offset(y: 36)
@@ -65,14 +80,11 @@ struct HistoryView: View {
             }
             Color.clear.contentShape(Rectangle())
                 .frame(width: plotWidth, height: fansTop + fansHeight - chipTop)
-                .onContinuousHover { phase in
-                    switch phase {
-                    case .active(let location): hover = min(max(location.x / plotWidth, 0), 0.9999)
-                    case .ended: hover = nil
-                    }
-                }
+                .onContinuousHover { hover.move($0, width: plotWidth) }
                 .offset(x: plotX, y: chipTop)
-            if let selected { readout(selected, series, s) }
+            HoverReader(hover) { fraction in
+                if let selected = fraction.flatMap({ series.point(at: $0) }) { readout(selected, series, s) }
+            }
         }
         .frame(width: 348, height: 510, alignment: .topLeading)
     }

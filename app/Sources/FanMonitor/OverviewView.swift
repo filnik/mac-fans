@@ -73,14 +73,14 @@ struct OverviewView: View {
             }
             HandSlider(percent: percent, fill: fill, track: t.track, enabled: control.enabled) { pending = $0 } commit: {
                 pending = $0
-                actions.setManual($0, control.duration)
+                actions.setManual($0, control.timer(now: .now))
             }
             .accessibilityElement()
             .accessibilityLabel("By hand")
             .accessibilityValue(manual ? "\(percent) percent, both fans" : "Off, fans at \(percent) percent")
             .accessibilityAdjustableAction { direction in
                 guard control.enabled else { return }
-                actions.setManual(min(max(percent + (direction == .increment ? 5 : -5), 0), 100), control.duration)
+                actions.setManual(min(max(percent + (direction == .increment ? 5 : -5), 0), 100), control.timer(now: .now))
             }
             if control.isManual {
                 HStack(spacing: 6) {
@@ -89,7 +89,7 @@ struct OverviewView: View {
                         ForEach(ManualDuration.allCases, id: \.self) { duration in
                             if duration == .untilSwitchBack { Divider() }
                             Toggle(duration.label, isOn: Binding(get: { duration == control.duration }, set: { _ in
-                                actions.setManual(control.percent, duration)
+                                actions.setManual(control.percent, .choice(duration))
                             }))
                         }
                     } label: {
@@ -113,7 +113,7 @@ struct OverviewView: View {
                 Text(control.caption).font(.ui(12)).lineSpacing(1.5).foregroundStyle(t.fg2).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .onChange(of: control) { pending = nil }
+        .onChange(of: control) { if let value = pending, control.confirms(value) { pending = nil } }
         .task(id: pending) {
             // If fancurve never confirms (it refused, or isn't there), let go of the value.
             guard pending != nil else { return }

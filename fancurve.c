@@ -405,8 +405,9 @@ const char *command_refusal(const Command *c, const State *s) {
 }
 
 // Chi è amministratore, ricordato per ADMIN_TTL secondi per uid: la domanda vera va a opendirectoryd e può farsi
-// aspettare, e nessuno deve poterla far ripetere a ogni richiesta. Vale anche per i no.
-enum { ADMIN_SLOTS = 8, ADMIN_TTL = 300 };
+// aspettare, e nessuno deve poterla far ripetere a ogni richiesta. Vale anche per i no, e per le domande fallite
+// (opendirectoryd lento o fermo), che contano come no per ADMIN_FAIL_TTL secondi.
+enum { ADMIN_SLOTS = 8, ADMIN_TTL = 300, ADMIN_FAIL_TTL = 30 };
 typedef struct { unsigned uid; int member; double until; } AdminSlot;  // until = 0: posto libero
 typedef struct { AdminSlot e[ADMIN_SLOTS]; int next; } AdminCache;
 // 1 o 0 se la risposta per uid è ancora valida, -1 se va chiesta.
@@ -415,11 +416,11 @@ int admin_cached(const AdminCache *c, unsigned uid, double now) {
     if (c->e[i].until > now && c->e[i].uid == uid) return c->e[i].member;
   return -1;
 }
-void admin_remember(AdminCache *c, unsigned uid, int member, double now) {
+void admin_remember(AdminCache *c, unsigned uid, int member, double now, double ttl) {
   int at = -1;
   for (int i = 0; i < ADMIN_SLOTS; i++) if (c->e[i].until > 0 && c->e[i].uid == uid) at = i;
   if (at < 0) { at = c->next; c->next = (c->next + 1) % ADMIN_SLOTS; }
-  c->e[at] = (AdminSlot){uid, member, now + ADMIN_TTL};
+  c->e[at] = (AdminSlot){uid, member, now + ttl};
 }
 
 // 1 se è ora di un giro: alla scadenza (next), o prima se un comando lo chiede (kick), ma mai a meno di 1 s dal giro
@@ -996,13 +997,15 @@ static void test_commands(void) {
   // amministratori ricordati 5 minuti per uid, i no compresi; poi si richiede
   static AdminCache ac;
   assert(admin_cached(&ac, 501, 100) == -1 && admin_cached(&ac, 0, 100) == -1);
-  admin_remember(&ac, 501, 1, 100); admin_remember(&ac, 502, 0, 100);
+  admin_remember(&ac, 501, 1, 100, ADMIN_TTL); admin_remember(&ac, 502, 0, 100, ADMIN_TTL);
   assert(admin_cached(&ac, 501, 399) == 1 && admin_cached(&ac, 502, 399) == 0 && admin_cached(&ac, 503, 399) == -1);
   assert(admin_cached(&ac, 501, 400) == -1 && admin_cached(&ac, 502, 400) == -1);
-  admin_remember(&ac, 501, 0, 400);  // richiesto di nuovo: la risposta nuova prende il posto della vecchia
+  admin_remember(&ac, 501, 0, 400, ADMIN_TTL);  // richiesto di nuovo: la risposta nuova prende il posto della vecchia
   assert(admin_cached(&ac, 501, 401) == 0 && ac.next == 2);
-  for (unsigned u = 600; u < 600 + ADMIN_SLOTS; u++) admin_remember(&ac, u, 1, 401);  // più uid che posti: escono i più vecchi
+  for (unsigned u = 600; u < 600 + ADMIN_SLOTS; u++) admin_remember(&ac, u, 1, 401, ADMIN_TTL);  // più uid che posti: escono i più vecchi
   assert(admin_cached(&ac, 501, 402) == -1 && admin_cached(&ac, 607, 402) == 1 && admin_cached(&ac, 600, 402) == 1);
+  admin_remember(&ac, 700, 0, 500, ADMIN_FAIL_TTL);  // domanda fallita: no, ma solo per poco
+  assert(admin_cached(&ac, 700, 529) == 0 && admin_cached(&ac, 700, 530) == -1);
   // giro chiesto da un comando: subito, ma mai a meno di 1 s da quello prima; senza comandi alla scadenza
   assert(cycle_due(105, 105, 100, 0) && !cycle_due(104.9, 105, 100, 0) && cycle_due(101, 105, 100, 1));
   assert(!cycle_due(100.02, 105, 100, 1) && !cycle_due(100.99, 105, 100, 1) && cycle_due(100.5, 100.4, 100, 0));
@@ -1542,7 +1545,7 @@ static void events_resume(void) {
 }
 
 // --- Impostazioni ------------------------------------------------------------------------------------------------
-static Settings settings = {{P_MODERATE, P_APPLE}, 1, {-1, -1}};
+static Settings settings = {{P_MODERATE, P_MODERATE}, 1, {-1, -1}};  // = SETTINGS_DEFAULT (settings_load lo rimette)
 static void settings_load(void) {
   char buf[1024] = "";
   int fd = open(SETTINGS_DIR "/settings", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
@@ -1682,7 +1685,7 @@ static char which[5] = "----";
 static int cur_profile = -1, cur_battery, cur_act = ACT_APPLE, was_maxc;
 static float cur_t = -1, cur_target;
 static int last_err[FAN_MAX_COUNT], fan_apple[FAN_MAX_COUNT];  // ventole lasciate ad Apple perché più alte
-static int energy_cur[2] = {-1, -1}, energy_due = 1;
+static int energy_cur[2] = {-1, -1}, energy_due = 1, energy_retry;
 static char energy_error[64];
 static TempAcc acc_5s, acc_1m;
 static int asleep, dark;  // vedi "Stop del Mac"
@@ -1766,9 +1769,10 @@ static int energy_read(int cur[2], double end) {
 // si sa ancora cosa rimettere. Se non si riesce a salvarla, non si cambia.
 // Gira nel ciclo principale senza smc_lock (lo stop del Mac non deve aspettare pmset); il lock serve per il log e
 // per consegnare il risultato. Tutte le chiamate a pmset di un giro hanno 5 s in tutto: intanto il ciclo è fermo.
-static void energy_sync(int apply) {
+static int energy_sync(int apply) {
   static const char *const flag[2] = {"-c", "-b"}, *const name[2] = {"ac", "battery"};
   int cur[2], todo[2] = {-1, -1}, saved[2] = {settings.saved_powermode[0], settings.saved_powermode[1]}, did = 0;
+  int before[2] = {saved[0], saved[1]}, retry = 0;
   char err[sizeof energy_error] = "";
   double end = mono() + 5;
   int bad = energy_read(cur, end);
@@ -1776,7 +1780,12 @@ static void energy_sync(int apply) {
   if (saved[0] != settings.saved_powermode[0] || saved[1] != settings.saved_powermode[1]) {
     pthread_mutex_lock(&smc_lock);
     settings.saved_powermode[0] = saved[0]; settings.saved_powermode[1] = saved[1];
-    if (settings_save()) { todo[0] = todo[1] = -1; snprintf(err, sizeof err, "cannot save settings"); }
+    if (settings_save()) {
+      // Non è sul disco: in memoria si torna a prima, così il tentativo dopo prova di nuovo a salvarla prima di pmset.
+      settings.saved_powermode[0] = saved[0] = before[0]; settings.saved_powermode[1] = saved[1] = before[1];
+      todo[0] = todo[1] = -1; retry = 1;
+      snprintf(err, sizeof err, "cannot save settings");
+    }
     pthread_mutex_unlock(&smc_lock);
   }
   for (int i = 0; !bad && i < 2; i++) {
@@ -1790,7 +1799,7 @@ static void energy_sync(int apply) {
   }
   if (did && !bad) bad = energy_read(cur, end);
   if (bad) {
-    cur[0] = cur[1] = -1;
+    cur[0] = cur[1] = -1; retry = 1;
     snprintf(err, sizeof err, bad == -2 ? "pmset timed out" : "pmset -g custom failed");
   }
   for (int i = 0; i < 2 && !bad; i++) {
@@ -1804,11 +1813,16 @@ static void energy_sync(int apply) {
   energy_cur[0] = cur[0]; energy_cur[1] = cur[1];
   snprintf(energy_error, sizeof energy_error, "%s", err);
   if (saved[0] != settings.saved_powermode[0] || saved[1] != settings.saved_powermode[1]) {
+    int old[2] = {settings.saved_powermode[0], settings.saved_powermode[1]};
     settings.saved_powermode[0] = saved[0]; settings.saved_powermode[1] = saved[1];
-    settings_save();
+    if (settings_save()) {  // il disco dice ancora quella vecchia: in memoria resta lei, e si riprova
+      settings.saved_powermode[0] = old[0]; settings.saved_powermode[1] = old[1];
+      retry = 1;
+    }
   }
   if (apply && cur_profile >= 0) write_status(asleep ? "asleep" : "running");  // l'app vede subito l'esito, non al giro dopo
   pthread_mutex_unlock(&smc_lock);
+  return retry;
 }
 
 // --- Processi ----------------------------------------------------------------------------------------------------
@@ -1989,6 +2003,9 @@ static int cycle(void) {
   int prof = cur_profile;
   const Curve *c = running_curve(prof, dark);
   float t = max_temp(which);
+  // Un DarkWake che torna in stop non manda notifiche: qui si vede solo come un buco. I record da 5 s e da 1 minuto
+  // ripartono, così non mescolano le letture di prima con quelle di dopo.
+  if (now - s.last > GAP) { temp_acc_reset(&acc_5s, now); temp_acc_reset(&acc_1m, now); }
   step(&s, t, now);
   int ended = EV_NONE, act = decide(&manual, &s, c != NULL, dark, now, &ended);
   int maxc = act == ACT_MAX && s.emergency;
@@ -2038,7 +2055,7 @@ static int cycle(void) {
   TempRec x = {.avg = !warming(&s) ? s.avg : s.warm ? s.wsum / (float)s.warm : -1, .rmin = t, .rmax = t,
                .rpm = {ac[0], ac[1]}, .target = cur_target, .level = (uint8_t)(act == ACT_MAX ? LEVEL_MAX : c ? s.level : 0),
                .profile = (uint8_t)prof,
-               .flags = (uint8_t)((manual.active ? 1 : 0) | (maxc ? 2 : 0) | (awake_held ? 4 : 0) | (t < 0 ? 8 : 0))};
+               .flags = (uint8_t)((manual.active && !dark ? 1 : 0) | (maxc ? 2 : 0) | (awake_held ? 4 : 0) | (t < 0 ? 8 : 0))};
   TempRec out; uint8_t raw[TEMP_REC];
   temp_acc_add(&acc_5s, &x); temp_acc_add(&acc_1m, &x);
   if (temp_acc_close(&acc_5s, now, 5, wall(), &out)) { temp_pack(raw, &out); ring_append(&ring_5s, raw); }
@@ -2125,8 +2142,11 @@ static int peer_may_change(int fd) {
   if (uid == 0) return 1;
   int known = admin_cached(&cache, uid, mono());
   if (known >= 0) return known;
-  if (mbr_uid_to_uuid(uid, user) || mbr_gid_to_uuid(80, admin) || mbr_check_membership(user, admin, &member)) return 0;
-  admin_remember(&cache, uid, member == 1, mono());
+  if (mbr_uid_to_uuid(uid, user) || mbr_gid_to_uuid(80, admin) || mbr_check_membership(user, admin, &member)) {
+    admin_remember(&cache, uid, 0, mono(), ADMIN_FAIL_TTL);
+    return 0;
+  }
+  admin_remember(&cache, uid, member == 1, mono(), ADMIN_TTL);
   return member == 1;
 }
 
@@ -2315,9 +2335,11 @@ int main(int argc, char **argv) {
       // Dopo il giro, così un cambio di profilo muove prima le ventole. Ogni minuto si rilegge soltanto, per
       // mostrare nell'app la modalità vera anche se l'ha cambiata qualcun altro.
       if (!sleeping && (energy_due || mono() - energy_at >= 60)) {
-        int apply_it = energy_due;
+        // Un cambio fallito per pmset lento o per il disco si ritenta al minuto dopo. Gli altri errori no: se macOS
+        // non applica la modalità, o l'utente l'ha cambiata a mano, riprovare ogni minuto gli farebbe la guerra.
+        int apply_it = energy_due || energy_retry;
         energy_due = 0;
-        energy_sync(apply_it);
+        energy_retry = energy_sync(apply_it) && apply_it;
         energy_at = mono();
       }
     }
