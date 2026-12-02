@@ -279,6 +279,16 @@ struct ProfileAndManualModelTests {
         #expect(model.fans[0].dot == .blue)
     }
 
+    @Test func `a fan far below its new target is spinning up`() {
+        let fans = [FanReading(current: 0, target: 5349, minimum: 1350, maximum: 5349, isManual: true),
+                    FanReading(current: 5600, target: 5777, minimum: 1350, maximum: 5777, isManual: true)]
+        let model = model(
+            ["manual": ["active": true, "percent": 100, "until": NSNull()]],
+            smc: SMCSample(fans: fans, sensors: Samples.smc(manual: true).sensors))
+        #expect(model.fans.map(\.detail) == ["spinning up…", "target 5,777"])
+        #expect(!PanelModel.spinningUp(FanReading(current: 0, target: 0, minimum: 1350, maximum: 5349, isManual: false)))
+    }
+
     @Test func `manual without a timer is paused until switched back`() {
         let model = model(["manual": ["active": true, "percent": 45, "until": NSNull()]])
         #expect(model.card.detail == "Moderate is paused until you switch back. Max cooling at 105 °C turns manual mode off.")

@@ -372,6 +372,12 @@ struct PanelModel: Sendable, Equatable {
     /// "4,000 rpm", or "maximum" for the top of the curve.
     private static func speed(_ rpm: Double) -> String { rpm < 0 ? "maximum" : "\(Format.rpm(rpm)) rpm" }
 
+    /// The SMC accelerates a fan gradually (from standstill to full speed takes about 8 s), so right after a new
+    /// target the fan is still far below it: say so instead of looking as if nothing happened.
+    static func spinningUp(_ fan: FanReading) -> Bool {
+        fan.isManual && fan.target - fan.current > max(300, fan.target * 0.1)
+    }
+
     private static func fanRow(_ index: Int, _ fan: FanReading, status: FancurveStatus?, manual: Bool) -> FanRow {
         var row = FanRow(
             name: "Fan \(index + 1)", minimum: Format.rpm(fan.minimum), current: Format.rpm(fan.current),
@@ -379,12 +385,13 @@ struct PanelModel: Sendable, Equatable {
         let file = status.flatMap { $0.fans.indices.contains(index) ? $0.fans[index] : nil }
         if manual, fan.isManual {
             row.control = "Manual"
-            row.detail = file?.error == true ? "write failed" : "target \(Format.rpm(fan.target))"
+            row.detail = file?.error == true ? "write failed" : spinningUp(fan) ? "spinning up…" : "target \(Format.rpm(fan.target))"
             row.dot = .blue
         } else if let status, fan.isManual {
             let maximum = status.isSafetyMaximum || status.targetRpm < 0
             row.control = "fancurve"
-            row.detail = file?.error == true ? "write failed" : maximum ? "maximum" : "curve \(Format.rpm(status.targetRpm))"
+            row.detail = file?.error == true ? "write failed"
+                : spinningUp(fan) ? "spinning up…" : maximum ? "maximum" : "curve \(Format.rpm(status.targetRpm))"
             row.dot = status.isSafetyMaximum ? .red : .orange
         } else if fan.isManual {
             row.control = "Manual"
