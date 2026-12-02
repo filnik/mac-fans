@@ -23,7 +23,8 @@ struct HistoryView: View {
         var scale: Scale
     }
 
-    private let plotX = 34.0, plotWidth = 284.0
+    /// The panel inside its margins; the plots leave 34 pt for the labels on their left and 30 pt on their right.
+    private let width = PanelView.size.width - 32, plotX = 34.0, plotWidth = PanelView.size.width - 96
     private let chipTop = 60.0, chipHeight = 180.0, laneTop = 246.0, fansTop = 294.0, fansHeight = 100.0
 
     private struct Scale {
@@ -64,7 +65,7 @@ struct HistoryView: View {
                 range = HistoryRange.allCases[$0]
                 hover.fraction = nil
             }
-            .frame(width: 348)
+            .frame(width: width)
             header("Chip °C, " + range.title, chipLegend(series)).offset(y: 36)
             sleeps(series)
             chip(series, s)
@@ -86,7 +87,7 @@ struct HistoryView: View {
                 if let selected = fraction.flatMap({ series.point(at: $0) }) { readout(selected, series, s) }
             }
         }
-        .frame(width: 348, height: 510, alignment: .topLeading)
+        .frame(width: width, height: 510, alignment: .topLeading)
     }
 
     private func chipLegend(_ series: HistorySeries) -> [(String, Color, Double)] {
@@ -193,7 +194,7 @@ struct HistoryView: View {
                 .offset(y: chipTop + chipY((band(level, s).lowerBound + band(level, s).upperBound) / 2, s) - 6)
         }
         ForEach(model.curve.thresholds, id: \.self) { threshold in
-            tick(Format.degrees(threshold) + "°").offset(x: 324, y: chipTop + chipY(threshold, s) - 6)
+            tick(Format.degrees(threshold) + "°").offset(x: plotX + plotWidth + 6, y: chipTop + chipY(threshold, s) - 6)
         }
     }
 
@@ -244,7 +245,7 @@ struct HistoryView: View {
         .frame(width: plotWidth, height: fansHeight, alignment: .topLeading)
         .offset(x: plotX, y: fansTop)
         ForEach([0] + lines, id: \.self) { value in
-            tick(Format.rpm(value)).offset(x: 324, y: fansTop + fansY(value, s) - 6)
+            tick(Format.rpm(value)).offset(x: plotX + plotWidth + 6, y: fansTop + fansY(value, s) - 6)
         }
     }
 
@@ -291,7 +292,7 @@ struct HistoryView: View {
                 }
             }
         }
-        .frame(width: 348)
+        .frame(width: width)
     }
 
     /// A marker ringed with the panel's colour, so it stays readable over the lines.
@@ -315,7 +316,7 @@ struct HistoryView: View {
                 }
             }
         }
-        .frame(width: 348, height: 18)
+        .frame(width: width, height: 18)
     }
 
     private func title(_ point: HistoryPoint, _ series: HistorySeries) -> String {

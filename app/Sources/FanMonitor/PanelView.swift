@@ -29,13 +29,14 @@ struct PanelPreset {
     var processSort = ProcessSort.power
     var processRange = HistoryRange.hour
     var processHover: Double?
-    var selected: Int32?
+    var selected: ProcessEntry?
+    var details: ProcessDetails?
     var hovered: Int32?
 }
 
-/// The 380 × 640 panel under the menu bar item. Its size is fixed so switching tabs never resizes it.
+/// The 420 × 640 panel under the menu bar item. Its size is fixed so switching tabs never resizes it.
 struct PanelView: View {
-    static let size = CGSize(width: 380, height: 640)
+    static let size = CGSize(width: 420, height: 640)
 
     let model: PanelModel
     let history: History
@@ -64,7 +65,8 @@ struct PanelView: View {
                         HistoryView(
                             model: model, history: history, rings: data.rings, t: t, range: preset.historyRange,
                             hover: preset.historyHover)
-                    case .processes: ProcessesView(model: model, data: data, t: t, actions: actions, preset: preset)
+                    case .processes:
+                        ProcessesView(model: model, data: data, t: t, actions: actions, preset: preset, dialog: sheet != nil)
                     }
                 }
             }

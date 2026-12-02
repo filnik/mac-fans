@@ -252,6 +252,32 @@ enum Preview {
         ])
     }()
 
+    /// What the details pane would have read for some of the processes above.
+    static let gradle = ProcessDetails(
+        user: NSUserName(), started: now.addingTimeInterval(-11_545), parentPid: 1, parentName: "launchd",
+        arguments: [
+            "-XX:MaxMetaspaceSize=1g", "-XX:+HeapDumpOnOutOfMemoryError", "-Xmx4g", "-Dfile.encoding=UTF-8", "-Duser.country=US", "-cp",
+            NSHomeDirectory() + "/.gradle/wrapper/dists/gradle-8.14-bin/38aieal9i53h9rfe7vjup95b9/gradle-8.14/lib/gradle-daemon-main-8.14.jar",
+            "org.gradle.launcher.daemon.bootstrap.GradleDaemon", "8.14",
+        ])
+    static let xcode = ProcessDetails(
+        user: NSUserName(), started: now.addingTimeInterval(-189_000), parentPid: 1, parentName: "launchd", arguments: [],
+        app: ProcessDetails.App(name: "Xcode", version: "26.1", identifier: "com.apple.dt.Xcode"))
+    static let windowServer = ProcessDetails(user: "_windowserver", started: now.addingTimeInterval(-266_400), parentPid: 1, parentName: "launchd")
+    /// A process that has left the list since it was selected.
+    static let renderer = ProcessEntry(
+        pid: 5120, uid: getuid(), name: "Google Chrome Helper (Renderer)",
+        path: "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/131.0.6778.86/Helpers/"
+            + "Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)",
+        hint: "", watts: 0.1, cpu: 2, memory: 1)
+    static let rendererDetails = ProcessDetails(
+        user: NSUserName(), started: now.addingTimeInterval(-2_460), parentPid: 733, parentName: "Google Chrome",
+        arguments: [
+            "--type=renderer", "--lang=en-US", "--num-raster-threads=4", "--enable-main-frame-before-activation", "--renderer-client-id=7",
+            "--time-ticks-at-unix-epoch=-1764600000000000", "--launch-time-ticks=2460000000", "--field-trial-handle=1718379636,r,1",
+        ],
+        app: ProcessDetails.App(name: "Google Chrome", version: "131.0.6778.86", identifier: "com.google.Chrome"))
+
     static var history: History {
         var history = History()
         for index in 0...120 {
@@ -371,19 +397,25 @@ enum Preview {
         shots.append(Shot(name: "history-old-daemon-24h", model: overview[16].1, tab: .history, preset: PanelPreset(historyRange: .day), data: PanelData()))
         shots.append(Shot(name: "processes-now", model: working, tab: .processes))
         shots.append(Shot(name: "processes-now-by-memory", model: working, tab: .processes, preset: PanelPreset(processSort: .memory)))
-        shots.append(Shot(name: "processes-now-kinds", model: working, tab: .processes, preset: PanelPreset(selected: 812, hovered: 180)))
+        shots.append(Shot(name: "processes-now-kinds", model: working, tab: .processes, preset: PanelPreset(selected: processes.processes[0], details: gradle, hovered: 180)))
+        shots.append(Shot(name: "processes-now-details", model: working, tab: .processes, preset: PanelPreset(selected: processes.processes[0], details: gradle)))
+        shots.append(Shot(name: "processes-now-details-app", model: working, tab: .processes, preset: PanelPreset(selected: processes.processes[4], details: xcode)))
+        shots.append(Shot(
+            name: "processes-now-details-system", model: working, tab: .processes, preset: PanelPreset(selected: processes.processes[6], details: windowServer)))
+        shots.append(Shot(
+            name: "processes-now-details-gone", model: working, tab: .processes, preset: PanelPreset(selected: renderer, details: rendererDetails)))
         shots.append(Shot(name: "processes-old-daemon", model: overview[16].1, tab: .processes, data: PanelData()))
         shots.append(Shot(
-            name: "processes-quit-confirm", model: working, tab: .processes, preset: PanelPreset(selected: 812),
+            name: "processes-quit-confirm", model: working, tab: .processes, preset: PanelPreset(selected: processes.processes[0], details: gradle),
             sheet: QuitSheet(kind: .confirm, process: processes.processes[0])))
         shots.append(Shot(
-            name: "processes-quit-confirm-app", model: working, tab: .processes, preset: PanelPreset(selected: 640),
+            name: "processes-quit-confirm-app", model: working, tab: .processes, preset: PanelPreset(selected: processes.processes[4], details: xcode),
             sheet: QuitSheet(kind: .confirm, process: processes.processes[4])))
         shots.append(Shot(
-            name: "processes-force-quit", model: working, tab: .processes, preset: PanelPreset(selected: 812),
+            name: "processes-force-quit", model: working, tab: .processes, preset: PanelPreset(selected: processes.processes[0], details: gradle),
             sheet: QuitSheet(kind: .force, process: processes.processes[0])))
         shots.append(Shot(
-            name: "processes-quit-stuck", model: working, tab: .processes, preset: PanelPreset(selected: 812),
+            name: "processes-quit-stuck", model: working, tab: .processes, preset: PanelPreset(selected: processes.processes[0], details: gradle),
             sheet: QuitSheet(kind: .stuck, process: processes.processes[0])))
         shots.append(Shot(
             name: "processes-time-24h-hover", model: working, tab: .processes,

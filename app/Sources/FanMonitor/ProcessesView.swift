@@ -21,20 +21,27 @@ struct ProcessesView: View {
     let data: PanelData
     let t: Theme
     let actions: PanelActions
+    /// The Quit dialog is open: Esc is left to the panel.
+    let dialog: Bool
     @State private var mode: Mode
     @State private var sort: ProcessSort
     @State private var range: HistoryRange
     @State private var hover: HoverState
-    @State private var selected: Int32?
+    /// The process as it was when its row was selected: the pane keeps it after it leaves the list.
+    @State private var selected: ProcessEntry?
+    @State private var details: ProcessDetails?
     @State private var hovered: Int32?
 
-    init(model: PanelModel, data: PanelData, t: Theme, actions: PanelActions, preset: PanelPreset = PanelPreset()) {
-        (self.model, self.data, self.t, self.actions) = (model, data, t, actions)
+    init(
+        model: PanelModel, data: PanelData, t: Theme, actions: PanelActions, preset: PanelPreset = PanelPreset(), dialog: Bool = false
+    ) {
+        (self.model, self.data, self.t, self.actions, self.dialog) = (model, data, t, actions, dialog)
         _mode = State(initialValue: preset.processMode)
         _sort = State(initialValue: preset.processSort)
         _range = State(initialValue: preset.processRange)
         _hover = State(initialValue: HoverState(preset.processHover))
         _selected = State(initialValue: preset.selected)
+        _details = State(initialValue: preset.details)
         _hovered = State(initialValue: preset.hovered)
     }
 
@@ -61,9 +68,21 @@ struct ProcessesView: View {
 
     private let columns: [CGFloat] = [48, 46, 54]
 
+    /// A pid can be reused once its process has gone: the selection also needs the same owner and name.
+    private func isSelected(_ process: ProcessEntry) -> Bool {
+        guard let selected else { return false }
+        return selected.pid == process.pid && selected.uid == process.uid && selected.name == process.name
+    }
+
+    private func select(_ process: ProcessEntry?) {
+        selected = process
+        details = process.map { ProcessDetails.of($0) }
+    }
+
     private var now: some View {
         let list = (data.processes?.processes ?? []).sorted { sort.value($0) > sort.value($1) }
         let top = list.map(sort.value).max() ?? 0
+        let current = list.first { isSelected($0) }
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text("Process").frame(maxWidth: .infinity, alignment: .leading)
@@ -88,24 +107,34 @@ struct ProcessesView: View {
             if list.isEmpty {
                 Text(data.processes?.isMeasuring == true ? "Measuring…" : model.link.reason ?? "").font(.ui(12)).foregroundStyle(t.fg2).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(list.enumerated()), id: \.element.pid) { index, process in row(process, index: index, top: top) }
+                ScrollViewReader { scroller in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(list.enumerated()), id: \.element.pid) { index, process in row(process, index: index, top: top) }
+                        }
+                        .padding(.vertical, 4)
                     }
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, -8)
+                    // The pane takes room from the bottom of the list: keep the row just tapped in sight.
+                    .onChange(of: selected?.pid) { _, pid in if let pid { scroller.scrollTo(pid) } }
                 }
-                .padding(.horizontal, -8)
             }
-            Text("Power is the energy each process uses, as macOS measures it: the closest gauge of what heats the chip. "
-                + "You can quit your own processes; macOS and other users’ processes are protected.")
-                .font(.ui(11)).lineSpacing(2).foregroundStyle(t.fg2).fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 8).padding(.bottom, 10)
+            if let selected {
+                t.sep.frame(height: 0.5)
+                pane(current ?? selected, gone: current == nil)
+            } else {
+                Text("Power is the energy each process uses, as macOS measures it: the closest gauge of what heats the chip. "
+                    + "You can quit your own processes; macOS and other users’ processes are protected.")
+                    .font(.ui(11)).lineSpacing(2).foregroundStyle(t.fg2).fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 8).padding(.bottom, 10)
+            }
         }
+        .modifier(EscapeKey(active: selected != nil && !dialog) { select(nil) })
     }
 
     private func row(_ process: ProcessEntry, index: Int, top: Double) -> some View {
         let own = ProcessQuit.canQuit(uid: process.uid, pid: process.pid)
-        let isSelected = process.pid == selected, active = isSelected || process.pid == hovered
+        let isSelected = isSelected(process), active = isSelected || process.pid == hovered
         let caption = !own && active ? "System process" : process.caption
         return HStack(spacing: 8) {
             ProcessIcon(process: process, size: 20, t: t)
@@ -136,7 +165,7 @@ struct ProcessesView: View {
             isSelected ? t.menuHi : process.pid == hovered ? t.control : index % 2 == 1 ? t.zebra : .clear,
             in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         .contentShape(Rectangle())
-        .onTapGesture { selected = process.pid }
+        .onTapGesture { select(isSelected ? nil : process) }
         .onHover { inside in
             if inside { hovered = process.pid } else if hovered == process.pid { hovered = nil }
         }
@@ -148,6 +177,7 @@ struct ProcessesView: View {
                 Text("System process: only macOS can stop it.")
             }
         }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     /// The value, and under the sorted column a bar of its share of the largest.
@@ -157,6 +187,104 @@ struct ProcessesView: View {
             Capsule().fill(t.barGray)
                 .frame(width: column == sort && top > 0 ? max(2, column.value(process) / top * 40) : 0, height: 2)
         }
+    }
+
+    // MARK: Details
+
+    /// The selected process in place of the footnote: only the lines there is something for.
+    private func pane(_ process: ProcessEntry, gone: Bool) -> some View {
+        let own = ProcessQuit.canQuit(uid: process.uid, pid: process.pid)
+        let caption = process.caption, path = process.path ?? ""
+        let arguments = (details?.arguments ?? []).joined(separator: " ")
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .top, spacing: 10) {
+                ProcessIcon(process: process, size: 28, t: t)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(process.name).font(.ui(13, .semibold)).foregroundStyle(t.fg).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    if !caption.isEmpty { Text(caption).font(.ui(11)).foregroundStyle(t.fg2).lineLimit(1) }
+                }
+                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                HStack(spacing: 6) {
+                    if !path.isEmpty {
+                        paneButton("Show in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: process.isApp ? process.bundlePath ?? path : path)])
+                        }
+                    }
+                    paneButton("Quit…", enabled: own) { actions.askQuit(process, .confirm) }
+                        .help(own ? "Quit \(process.label)…" : "System process: only macOS can stop it")
+                }
+                .padding(.top, 2)
+            }
+            .padding(.bottom, 2)
+            Text(summary(process, gone: gone)).font(.ui(11)).monospacedDigit().foregroundStyle(t.fg2).lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            if !path.isEmpty { field("Path", path, lines: 1) }
+            if !arguments.isEmpty { field("Command", arguments, lines: 2) }
+            if let app = details?.app {
+                field("App", [app.name, app.version, app.identifier].compactMap(\.self).joined(separator: " · "), lines: 1)
+            }
+            if gone { Text("Not in the list any more").font(.ui(11)).foregroundStyle(t.fg3) }
+        }
+        .padding(.top, 10).padding(.bottom, 12)
+    }
+
+    /// "PID 812 · filippo · running for 3 h 12 min · started by launchd"
+    private func summary(_ process: ProcessEntry, gone: Bool) -> String {
+        var parts = ["PID \(process.pid)"] + [details?.user].compactMap(\.self)
+        let by = details?.parentName.map { " by " + $0 } ?? ""
+        if let started = details?.started {
+            // Off the list it may have ended: its start time stays true, a running time would not.
+            let day = Calendar.current.isDate(started, inSameDayAs: model.now)
+            if gone { parts.append("started at " + (day ? Format.time(started) : Format.dayTime(started)) + by) }
+            else { parts += [Format.runningFor(model.now.timeIntervalSince(started))] + (by.isEmpty ? [] : ["started" + by]) }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func field(_ label: String, _ value: String, lines: Int) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label).foregroundStyle(t.fg2).frame(width: 56, alignment: .leading)
+            Text(value).foregroundStyle(t.fg).lineLimit(lines).truncationMode(lines == 1 ? .middle : .tail)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled).help(value)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.ui(11))
+    }
+
+    private func paneButton(_ title: String, enabled: Bool = true, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.ui(12, .medium)).foregroundStyle(enabled ? t.fg : t.fg3)
+                .padding(.horizontal, 9)
+                .frame(height: 24)
+                .background(t.control, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .fixedSize()
+    }
+}
+
+/// Esc runs `action` instead of reaching the panel, which would close, while `active`.
+private struct EscapeKey: ViewModifier {
+    let active: Bool
+    let action: () -> Void
+    @State private var monitor: Any?
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: active, initial: true) { _, active in watch(active) }
+            .onDisappear { watch(false) }
+    }
+
+    private func watch(_ on: Bool) {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = on ? NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [action] event in
+            guard event.keyCode == 53 else { return event }
+            action()
+            return nil
+        } : nil
     }
 }
 
@@ -211,7 +339,8 @@ struct ProcessTimeView: View {
     let hover: HoverState
     @State private var cache = SeriesCache<ProcessKey, ProcessSeries>()
 
-    private let plotX = 34.0, plotWidth = 284.0, plotTop = 80.0, plotHeight = 140.0
+    private let width = PanelView.size.width - 32, plotX = 34.0, plotWidth = PanelView.size.width - 96
+    private let plotTop = 80.0, plotHeight = 140.0
 
     private func bin(at fraction: Double?, _ series: ProcessSeries) -> ProcessBin? {
         fraction.flatMap { fraction in series.bins.first { series.fraction($0.from) <= fraction && fraction < series.fraction($0.to) } }
@@ -229,13 +358,13 @@ struct ProcessTimeView: View {
                 range = HistoryRange.allCases[$0]
                 hover.fraction = nil
             }
-            .frame(width: 348)
+            .frame(width: width)
             HStack {
                 Text("Power by process, " + range.title).font(.ui(12, .semibold)).foregroundStyle(t.fg)
                 Spacer(minLength: 0)
                 if series.hasData { Text("Total " + Format.energy(series.totalWh)).font(.ui(11)).monospacedDigit().foregroundStyle(t.fg2) }
             }
-            .frame(width: 348, height: 18).offset(y: 34)
+            .frame(width: width, height: 18).offset(y: 34)
             sleeps(series)
             HoverReader(hover) { fraction in
                 if let bin = bin(at: fraction, series) {
@@ -266,7 +395,7 @@ struct ProcessTimeView: View {
                 }
             }
         }
-        .frame(width: 348, height: 472, alignment: .topLeading)
+        .frame(width: width, height: 472, alignment: .topLeading)
     }
 
     private func x(_ date: Date, _ series: ProcessSeries) -> Double { series.fraction(date) * plotWidth }
@@ -349,7 +478,7 @@ struct ProcessTimeView: View {
         .accessibilityHidden(true)
         ForEach([0] + lines, id: \.self) { value in
             Text(value == scale.top ? "\(Int(value)) W" : "\(Int(value))").font(.ui(10)).monospacedDigit().foregroundStyle(t.fg3).fixedSize()
-                .frame(height: 12).offset(x: 324, y: plotTop + plotHeight * (1 - value / scale.top) - 6)
+                .frame(height: 12).offset(x: plotX + plotWidth + 6, y: plotTop + plotHeight * (1 - value / scale.top) - 6)
         }
     }
 
@@ -408,7 +537,7 @@ struct ProcessTimeView: View {
                 .accessibilityElement(children: .combine)
             }
         }
-        .frame(width: 348)
+        .frame(width: width)
     }
 
     private func columns(

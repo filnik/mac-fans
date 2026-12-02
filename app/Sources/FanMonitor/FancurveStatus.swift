@@ -227,6 +227,12 @@ enum Format {
         return hours > 0 ? (rest > 0 ? "\(hours) h \(rest) min" : "\(hours) h") : "\(rest) min"
     }
 
+    /// 45 → "running for 45 s", 11_545 → "running for 3 h 12 min"
+    static func runningFor(_ seconds: Double) -> String {
+        let total = whole(seconds.rounded(.down), in: 0...1e9)
+        return "running for " + (total < 60 ? "\(total) s" : span(minutes: Double(total / 60)))
+    }
+
     static func watts(_ value: Double) -> String { temperature(value) + " W" }
 
     /// "—" below 0.05 Wh, "3.4 Wh", "42 Wh", "1.25 kWh"
