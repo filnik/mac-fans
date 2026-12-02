@@ -1,0 +1,7 @@
+# build output
+fancurve
+fans
+fancurve-test
+# logs
+*.log
+.DS_Store

@@ -1,0 +1,143 @@
+# mac-fans
+
+Fan control for Apple Silicon MacBook Pros, in plain C with no dependencies:
+
+- **`fancurve`**, a small root daemon that spins the fans up *earlier and in small steps* than macOS does, so the
+  chip runs cooler at low fan speeds; full speed only under heavy, sustained load.
+- **`fans`**, a command-line tool to read the fans or set them by hand.
+
+Code comments and log messages are in Italian.
+
+**Status: early.** Developed on a single MacBook Pro 16" M5 Pro. The control logic has unit tests and has been
+through several code reviews, but the service has not yet run for long on real hardware.
+
+## Why
+
+macOS's own fan curve is very defensive. On a MacBook Pro 16" M5 Pro under full load the fans stay at their
+minimum until the hottest chip sensor reaches about 99 °C, and the chip settles around 102-103 °C with the fans at
+~2,500 rpm out of 5,300-5,700.
+
+Worse, during Power Nap (DarkWake) macOS keeps the fans quiet. If a long build was running when the Mac went to
+idle sleep, it resumes in DarkWake at full load with silent fans, and within seconds the Mac falls into a
+*Thermal Emergency Sleep* loop: the screen keeps turning off and on. `pmset -g log` shows it.
+
+`fancurve` keeps Apple's automatic control while the chip is cool and takes over earlier when it heats up.
+
+## How it works
+
+Every 5 s it reads the hottest chip sensor from the SMC (CPU cores, GPU, SoC hot spots: 138 sensors on an M5 Pro)
+and smooths it over about 30 s:
+
+| Smoothed temperature | Fans                     |
+|----------------------|--------------------------|
+| below 68 °C          | Apple's automatic control |
+| 68-75 °C             | 2,500 rpm                |
+| 75-82 °C             | 3,200 rpm                |
+| 82-88 °C             | 4,000 rpm                |
+| 88-94 °C             | 4,800 rpm                |
+| 94 °C and above      | maximum                  |
+
+- It goes up at once and comes down only after the temperature has been at least 4 °C below the threshold for
+  3 minutes, so the fans don't keep changing speed.
+- **When in doubt, louder:**
+  - it never goes below Apple: if Apple already spins a fan at least as fast as the curve wants, the fan stays
+    with Apple;
+  - a reading of 105 °C or more twice in a row means full speed until the chip is below 100 °C;
+  - three failed sensor readings in a row also mean full speed.
+- **Sleep:** before the Mac sleeps it hands the fans back to Apple, so they don't keep spinning in a bag.
+- **Start and wake:** after starting or waking it takes 5 readings one second apart, so a short spike doesn't turn
+  the fans on.
+- **Stop:** when it stops (uninstall, `Ctrl-C`, `Ctrl-Z`, SIGTERM) it gives the fans back to Apple. If the SMC
+  refuses, it sets them to maximum rather than leaving them low.
+
+## Requirements
+
+- A Mac with Apple Silicon and fans. Tested on a MacBook Pro 16" M5 Pro (Mac17,8) with macOS 26.5. Other Apple
+  Silicon MacBook Pros, Mac mini and Mac Studio should work (same SMC keys), but they are untested. Intel Macs are
+  not supported.
+- The Xcode Command Line Tools, for the C compiler: `xcode-select --install`.
+- Administrator rights: writing to the SMC needs root.
+
+## Install
+
+```sh
+git clone https://github.com/filnik/mac-fans.git
+cd mac-fans
+cc -O2 -framework IOKit -o fancurve fancurve.c && ./fancurve   # optional: without sudo it only reads and says what it would do
+sudo ./install.sh
+```
+
+`install.sh` does four things, in order:
+
+1. Compiles the programs and runs the unit tests. If anything fails it stops before touching the running system.
+2. Stops the installed version, if there is one.
+3. Installs the programs in `/usr/local/libexec`, owned by root, and the service in
+   `/Library/LaunchDaemons/dev.neednerd.fancurve.plist`.
+4. Starts the service. From then on it starts at every boot.
+
+Check that it is running:
+
+```sh
+tail -f /var/log/fancurve.log
+```
+
+```
+02/12 14:03:11 avvio: 2 ventole, 138 sensori del chip
+02/12 14:03:12 media in calcolo, lettura 52.4 °C (TVD0) -> automatico, giri 0/0
+02/12 14:03:16 media 52.1 °C, lettura 51.9 °C (TCMb) -> automatico, giri 0/0
+02/12 14:20:41 media 71.3 °C, lettura 74.0 °C (TCMb) -> 2500 giri, giri 2498/2502 (scritto)
+```
+
+`media` is the smoothed temperature, `lettura` the current reading and its sensor, `giri` the actual fan speeds.
+
+To update, `git pull` and run `sudo ./install.sh` again.
+
+## Uninstall
+
+```sh
+sudo ./uninstall.sh
+```
+
+It stops the service, checks that the fans are back in automatic, and removes the programs and the service. The
+log stays in `/var/log/fancurve.log`.
+
+## Manual control
+
+```sh
+cc -O2 -framework IOKit -o fans fans.c
+./fans              # speed, target, maximum and mode of each fan
+sudo ./fans max     # all fans to maximum
+sudo ./fans 3000    # all fans to 3000 rpm (kept between each fan's minimum and maximum)
+sudo ./fans auto    # back to Apple's automatic control
+```
+
+While the service is running it takes the fans back within 5 seconds, so uninstall it before setting them by hand.
+
+## Tips
+
+- On AC power, `sudo pmset -c sleep 0` stops idle sleep during long builds, which is what triggers the DarkWake
+  overheating. The display still turns off.
+- High Power mode (`pmset powermode 2`) uses the fans for performance, not cooling: in tests the chip stayed
+  around 102 °C even with the fans at maximum. Because `fancurve` never goes below Apple, with High Power the fans
+  are as loud as Apple wants them.
+
+## Safety
+
+`fancurve` writes to the SMC, the chip that drives the fans. It hands the fans back to Apple whenever something
+fails, before sleep and when it stops. If anything is ever left in a strange state, `sudo ./fans auto` or a
+restart puts everything back. macOS's own thermal protection keeps working regardless. Use it at your own risk:
+see the license.
+
+## Development
+
+```sh
+cc -DTEST -Wall -Wextra -o fancurve-test fancurve.c && ./fancurve-test   # unit tests of the control logic
+```
+
+| File | What it is |
+|------|------------|
+| `smc.h` | SMC access over IOKit and fan helpers, shared by both programs |
+| `fancurve.c` | the daemon: control logic and its tests at the top, SMC, sleep and launchd handling below |
+| `fans.c` | the command-line tool |
+| `install.sh`, `uninstall.sh` | service installation |
+| `dev.neednerd.fancurve.plist` | the launchd service |
