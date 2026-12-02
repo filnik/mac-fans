@@ -17,6 +17,76 @@ struct FancurveStatusTests {
         #expect(status.fans == [.init(byApple: false, error: false), .init(byApple: false, error: false)])
     }
 
+    @Test func `version 1 has none of the new fields`() throws {
+        let status = try #require(Samples.status())
+        #expect(status.v2 == nil)
+        #expect(status.manual == nil)
+        #expect(status.profileRunsFans)
+    }
+
+    @Test func `parses version 2`() throws {
+        let until = Samples.now.timeIntervalSince1970 + 900
+        let status = try #require(Samples.status(Samples.v2([
+            "power_source": "battery", "profile": "aggressive", "profile_battery": "aggressive",
+            "manual": ["active": true, "percent": 60, "until": until], "keep_awake": ["enabled": true, "active": false],
+            "event": ["seq": 7, "type": "manual_on", "time": 1_764_679_000.5],
+        ])))
+        let v2 = try #require(status.v2)
+        #expect(v2.powerSource == .battery)
+        #expect(v2.profile == .aggressive && v2.profileAc == .moderate && v2.profileBattery == .aggressive)
+        #expect(v2.manual == .init(active: true, percent: 60, until: until))
+        #expect(status.manual?.percent == 60)
+        #expect(v2.keepAwake == .init(enabled: true, active: false))
+        #expect(v2.event == .init(seq: 7, type: "manual_on", time: 1_764_679_000.5))
+        #expect(v2.energyMode?.error == nil)
+        #expect(status.curve == .standard)
+    }
+
+    @Test func `a null curve means an Apple profile`() throws {
+        let status = try #require(Samples.status(Samples.v2(["profile": "low-power", "profile_ac": "low-power", "curve": NSNull()])))
+        #expect(status.curve == nil)
+        #expect(status.v2?.profile == .lowPower)
+        #expect(!status.profileRunsFans)
+        #expect(!status.isSafetyMaximum)
+    }
+
+    @Test func `an energy mode error is kept`() throws {
+        let status = try #require(Samples.status(Samples.v2(["energy_mode": ["ac": 2, "battery": 0, "error": "powermode refused"]])))
+        #expect(status.v2?.energyMode?.error == "powermode refused")
+    }
+
+    @Test func `version 2 fields the app cannot read fall back to version 1`() throws {
+        let status = try #require(Samples.status(Samples.v2(["profile": "turbo"])))
+        #expect(status.v2 == nil)
+        #expect(status.average == 84.1)
+    }
+
+    @Test func `a reason the app does not know still parses`() throws {
+        let status = try #require(Samples.status(Samples.v2(["reason": "turbo"])))
+        #expect(status.reason == .other)
+        #expect(!status.isSafetyMaximum)
+    }
+
+    @Test(arguments: [("curve", false), ("manual", false), ("apple", false), ("sensors", true), ("emergency", true)])
+    func `the five reasons of version 2 parse`(reason: String, maximum: Bool) throws {
+        let status = try #require(Samples.status(Samples.v2(["reason": reason, "level": maximum ? 6 : 3])))
+        #expect(status.reason.rawValue == reason)
+        #expect(status.isSafetyMaximum == maximum)
+    }
+
+    @Test func `the hold of a pending drop parses and is absent in version 1`() throws {
+        #expect(try #require(Samples.status(Samples.v2(["down_in": 40, "down_to_rpm": 0, "down_hold": 60]))).downHold == 60)
+        #expect(try #require(Samples.status(["down_in": 130, "down_to_rpm": 3200])).downHold == nil)
+    }
+
+    @Test func `an absent power source reads as energy mode minus one and no event as seq 0`() throws {
+        let status = try #require(Samples.status(Samples.v2([
+            "energy_mode": ["ac": 0, "battery": -1, "error": "no powermode for battery"], "event": ["seq": 0, "type": "", "time": 0.0],
+        ])))
+        #expect(status.v2?.energyMode?.error == "no powermode for battery")
+        #expect(status.v2?.event == .init(seq: 0, type: "", time: 0))
+    }
+
     @Test func `null average and reading parse while measuring`() throws {
         let status = try #require(Samples.status(["warming": true, "warm_readings": 3, "average": NSNull(), "reading": NSNull()]))
         #expect(status.warming)

@@ -10,9 +10,17 @@ while launchctl print system/$LABEL >/dev/null 2>&1; do
   i=$((i + 1)); [ $i -gt 30 ] && { echo "il servizio non si ferma: non ho tolto niente, riprova"; exit 1; }
   sleep 0.5
 done
+# Se un profilo aveva cambiato la modalità energetica, rimette quella trovata prima: tolte le impostazioni non lo
+# saprebbe più nessuno.
+SETTINGS="/Library/Application Support/fancurve"
+for pair in ac:-c battery:-b; do
+  mode=$(sed -n "s/^saved_powermode_${pair%%:*}=\([0-2]\)\$/\1/p" "$SETTINGS/settings" 2>/dev/null | head -1)
+  [ -n "$mode" ] && { pmset "${pair##*:}" powermode "$mode" || echo "non sono riuscito a rimettere la modalità energetica ($pair)"; }
+done
 # Il file di lock resta: toglierlo lascerebbe partire una seconda copia accanto a una lanciata a mano.
 if ! rm -f /Library/LaunchDaemons/$LABEL.plist /usr/local/libexec/fancurve /etc/newsyslog.d/$LABEL.conf \
-          /var/run/fancurve.json; then
+          /var/run/fancurve.json /var/run/fancurve.json.tmp /var/run/fancurve.sock ||
+   ! rm -rf "$SETTINGS" /var/db/fancurve; then
   echo "servizio fermato, ma non sono riuscito a togliere tutti i file: riprova"
   exit 1
 fi

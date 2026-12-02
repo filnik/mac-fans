@@ -3,13 +3,122 @@ import SwiftUI
 struct OverviewView: View {
     let model: PanelModel
     let t: Theme
+    var actions = PanelActions()
+    var openSettings: () -> Void = {}
+    /// The slider's value while the pointer holds it, and until fancurve confirms it.
+    @State private var pending: Int?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 16) {
             readings
-            card
-            curve
+            VStack(alignment: .leading, spacing: 8) {
+                card
+                if model.keepingAwake { awake }
+            }
+            profile
             fans
+            hand
+        }
+    }
+
+    private var awake: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "cup.and.saucer").font(.system(size: 12)).foregroundStyle(t.neutralIcon).frame(width: 18)
+                .accessibilityHidden(true)
+            Text("Keeping the Mac awake while it’s hot").font(.ui(12)).foregroundStyle(t.fg2)
+        }
+        .padding(.horizontal, 12)
+    }
+
+    private var profile: some View {
+        let row = model.profile
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("Profile").font(.ui(13, .semibold)).foregroundStyle(t.fg)
+                if let source = row.source {
+                    HStack(spacing: 4) {
+                        Image(systemName: row.onBattery ? "battery.50percent" : "powerplug").font(.system(size: 10))
+                            .accessibilityHidden(true)
+                        Text(source).font(.ui(11))
+                    }
+                    .foregroundStyle(t.fg2)
+                }
+                Spacer(minLength: 4)
+                if row.paused { Text("paused").font(.ui(11)).foregroundStyle(t.fg2) }
+                ProfileMenu(
+                    selected: row.selected, t: t, paused: row.paused, disabled: row.disabled,
+                    settings: (row.other, openSettings)
+                ) { actions.setProfile(model.source ?? .ac, $0) }
+            }
+            .frame(minHeight: 24)
+            if let text = row.text {
+                Text(text).font(.ui(12)).lineSpacing(1.5).foregroundStyle(t.fg2).fixedSize(horizontal: false, vertical: true)
+            } else {
+                curve
+            }
+        }
+    }
+
+    private var hand: some View {
+        let control = model.hand
+        let manual = control.isManual || pending != nil
+        let percent = pending ?? control.percent
+        let fill = manual ? t.manual : control.tone == .orange ? t.orange : control.tone == .red ? t.red : t.ladderGray
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("By hand").font(.ui(13, .semibold)).foregroundStyle(t.fg)
+                Spacer()
+                Text(manual ? "\(percent)%" : "Off").font(.ui(13, manual ? .semibold : .medium)).monospacedDigit()
+                    .foregroundStyle(manual ? t.fg : t.fg2)
+            }
+            HandSlider(percent: percent, fill: fill, track: t.track, enabled: control.enabled) { pending = $0 } commit: {
+                pending = $0
+                actions.setManual($0, control.duration)
+            }
+            .accessibilityElement()
+            .accessibilityLabel("By hand")
+            .accessibilityValue(manual ? "\(percent) percent, both fans" : "Off, fans at \(percent) percent")
+            .accessibilityAdjustableAction { direction in
+                guard control.enabled else { return }
+                actions.setManual(min(max(percent + (direction == .increment ? 5 : -5), 0), 100), control.duration)
+            }
+            if control.isManual {
+                HStack(spacing: 6) {
+                    Text("For").font(.ui(12)).foregroundStyle(t.fg2)
+                    Menu {
+                        ForEach(ManualDuration.allCases, id: \.self) { duration in
+                            if duration == .untilSwitchBack { Divider() }
+                            Toggle(duration.label, isOn: Binding(get: { duration == control.duration }, set: { _ in
+                                actions.setManual(control.percent, duration)
+                            }))
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(control.duration.label).font(.ui(12, .medium))
+                            Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold)).opacity(0.7)
+                        }
+                        .foregroundStyle(t.fg)
+                        .padding(.leading, 8).padding(.trailing, 6)
+                        .frame(height: 22)
+                        .background(t.control, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .contentShape(Rectangle())
+                    }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .accessibilityLabel("Manual for: \(control.duration.label)")
+                    Spacer(minLength: 0)
+                    Text(control.until).font(.ui(12)).monospacedDigit().foregroundStyle(t.fg2)
+                }
+                .frame(minHeight: 22)
+            } else {
+                Text(control.caption).font(.ui(12)).lineSpacing(1.5).foregroundStyle(t.fg2).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onChange(of: control) { pending = nil }
+        .task(id: pending) {
+            // If fancurve never confirms (it refused, or isn't there), let go of the value.
+            guard pending != nil else { return }
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { pending = nil }
         }
     }
 
@@ -49,12 +158,14 @@ struct OverviewView: View {
         case .neutral: (t.neutralTint, t.neutralIcon, t.fg)
         case .red: (t.redTint, t.red, t.redText)
         case .amber: (t.amberTint, t.amber, t.fg)
+        case .blue: (t.manualTint, t.manual, t.fg)
         }
         let symbol = switch model.card.icon {
         case .fan: "fan"
         case .timer: "timer"
         case .alert: "exclamationmark.triangle"
         case .wake: "hourglass"
+        case .hand: "hand.raised"
         }
         return HStack(alignment: .top, spacing: 10) {
             Image(systemName: symbol)
@@ -65,8 +176,19 @@ struct OverviewView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(model.card.title).font(.ui(13, .semibold)).monospacedDigit().foregroundStyle(tone.title)
                     .frame(minHeight: 18)
-                Text(model.card.detail).font(.ui(12)).lineSpacing(1.5).foregroundStyle(t.fg2)
+                Text(model.card.detail.replacingOccurrences(of: " °C", with: "\u{A0}°C")).font(.ui(12)).lineSpacing(1.5).monospacedDigit().foregroundStyle(t.fg2)
                     .fixedSize(horizontal: false, vertical: true)
+                if let button = model.card.button {
+                    Button { actions.backToProfile() } label: {
+                        Text(button).font(.ui(12, .semibold)).foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .frame(height: 26)
+                            .background(t.manualButton, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 8)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if let dots = model.card.dots {
@@ -95,13 +217,7 @@ struct OverviewView: View {
         case .neutral: t.ladderGray
         case .would: Color.clear
         }
-        return VStack(spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Fan curve").font(.ui(13, .semibold)).foregroundStyle(t.fg)
-                Spacer()
-                Text("rpm by 30 s average").font(.ui(11)).foregroundStyle(t.fg2)
-            }
-            VStack(spacing: 5) {
+        return VStack(spacing: 5) {
                 HStack(spacing: 2) {
                     ForEach(ladder.labels.indices, id: \.self) { index in
                         Text(ladder.labels[index])
@@ -138,9 +254,8 @@ struct OverviewView: View {
                     }
                 }
                 .frame(height: 14)
-            }
-            .accessibilityHidden(true)
         }
+        .accessibilityHidden(true)
     }
 
     private var fans: some View {
@@ -170,7 +285,7 @@ struct OverviewView: View {
                     .font(.ui(13)).monospacedDigit().lineLimit(1)
                 } control: {
                     HStack(spacing: 7) {
-                        Circle().fill(fan.dot == .orange ? t.orange : fan.dot == .red ? t.red : t.ladderGray)
+                        Circle().fill(fan.dot == .orange ? t.orange : fan.dot == .red ? t.red : fan.dot == .blue ? t.manual : t.ladderGray)
                             .frame(width: 8, height: 8)
                         VStack(alignment: .leading, spacing: 0) {
                             Text(fan.control).font(.ui(13)).foregroundStyle(t.fg)
@@ -195,5 +310,41 @@ struct OverviewView: View {
             control().frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(minHeight: height)
+    }
+}
+
+/// A Control Center–style slider in steps of 5: the fill ends under the middle of the knob.
+struct HandSlider: View {
+    let percent: Int
+    let fill: Color
+    let track: Color
+    let enabled: Bool
+    let change: (Int) -> Void
+    let commit: (Int) -> Void
+
+    var body: some View {
+        GeometryReader { geometry in
+            let travel = geometry.size.width - 22
+            let left = Double(percent) / 100 * travel
+            ZStack(alignment: .leading) {
+                track
+                fill.frame(width: left + 11)
+            }
+            .clipShape(Capsule())
+            .overlay(alignment: .leading) {
+                if enabled {
+                    Circle().fill(.white).frame(width: 22, height: 22)
+                        .shadow(color: .black.opacity(0.32), radius: 1.5, y: 1)
+                        .overlay(Circle().strokeBorder(.black.opacity(0.16), lineWidth: 0.5))
+                        .offset(x: left)
+                }
+            }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { change(ManualSpeed.snapped((Double($0.location.x) - 11) / travel)) }
+                .onEnded { commit(ManualSpeed.snapped((Double($0.location.x) - 11) / travel)) },
+                isEnabled: enabled)
+        }
+        .frame(height: 22)
     }
 }

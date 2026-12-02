@@ -27,6 +27,8 @@ while launchctl print system/$LABEL >/dev/null 2>&1; do
 done
 
 install -d -o root -g wheel -m 755 /usr/local/libexec
+# Storia (file ad anello di dimensione fissa) e impostazioni: solo root ci scrive, tutti leggono.
+install -d -o root -g wheel -m 755 /var/db/fancurve "/Library/Application Support/fancurve"
 install -o root -g wheel -m 755 "$BUILD/fancurve" /usr/local/libexec/fancurve
 install -o root -g wheel -m 755 "$BUILD/fans" /usr/local/libexec/fans
 install -o root -g wheel -m 644 "$DIR/$LABEL.plist" /Library/LaunchDaemons/$LABEL.plist

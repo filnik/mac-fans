@@ -3,7 +3,8 @@
 Fan control for Apple Silicon MacBook Pros, in plain C with no dependencies:
 
 - **`fancurve`**, a small root daemon that spins the fans up *earlier and in small steps* than macOS does, so the
-  chip runs cooler at low fan speeds; full speed only under heavy, sustained load.
+  chip runs cooler at low fan speeds; full speed only under heavy, sustained load. It has five profiles, a manual
+  mode with a timer, and keeps the Mac awake while the chip is hot.
 - **`fans`**, a command-line tool to read the fans or set them by hand.
 
 Code comments and log messages are in Italian.
@@ -26,7 +27,7 @@ idle sleep, it resumes in DarkWake at full load with silent fans, and within sec
 ## How it works
 
 Every 5 s it reads the hottest chip sensor from the SMC (CPU cores, GPU, SoC hot spots: 138 sensors on an M5 Pro)
-and smooths it over about 30 s:
+and smooths it over about 30 s. This is the default profile, `moderate`:
 
 | Smoothed temperature | Fans                     |
 |----------------------|--------------------------|
@@ -38,11 +39,12 @@ and smooths it over about 30 s:
 | 94 °C and above      | maximum                  |
 
 - It goes up at once and comes down only after the temperature has been at least 4 °C below the threshold for
-  3 minutes, so the fans don't keep changing speed.
+  3 minutes, or 1 minute when the temperature has dropped by two levels or more, so the fans don't keep changing
+  speed but don't stay loud after the load has ended either.
 - **When in doubt, louder:**
   - it never goes below Apple: if Apple already spins a fan at least as fast as the curve wants, the fan stays
     with Apple;
-  - a reading of 105 °C or more twice in a row means full speed until the chip is below 100 °C;
+  - **max cooling:** a reading of 105 °C or more twice in a row means full speed until the chip is below 100 °C;
   - three failed sensor readings in a row also mean full speed (a reading fails when more than a quarter of the
     sensors don't answer or give impossible values).
 - **Sleep:** before the Mac sleeps it hands the fans back to Apple, so they don't keep spinning in a bag.
@@ -55,6 +57,43 @@ and smooths it over about 30 s:
   goes below only as far as the highest of those readings allows, so a single low reading doesn't turn them off.
 - **Stop:** when it stops (uninstall, `Ctrl-C`, `Ctrl-Z`, SIGTERM) it gives the fans back to Apple. If the SMC
   refuses, it sets them to maximum rather than leaving them low.
+
+## Profiles
+
+One profile for the power adapter and one for the battery; the active one follows the power source. The default
+is `moderate` for both. The menu bar app sets them.
+
+| Profile | Fans | Energy mode |
+|---------|------|-------------|
+| `low-power` | Apple's automatic control | Low Power |
+| `apple` | Apple's automatic control | as you left it |
+| `high-power` | Apple's automatic control | High Power |
+| `moderate` | the curve above | as you left it |
+| `aggressive` | a faster, louder curve: 62-68 °C 2,800 rpm · 68-74 3,500 · 74-80 4,300 · 80-86 5,000 · maximum from 86 °C, smoothed over about 15 s | as you left it |
+
+- With the three Apple profiles `fancurve` does not touch the fans while the Mac is awake, and none of the rules
+  above apply. During Power Nap (DarkWake) they follow the `moderate` curve with all its rules, because that is
+  where macOS keeps the fans quiet under load.
+- `low-power` and `high-power` set macOS's energy mode for their power source (`pmset powermode`) and put back the
+  one they found when you pick another profile. If macOS refuses the mode, the app shows the error.
+
+**Manual mode:** the app can pin both fans at a percentage of their range (0 % = minimum, 100 % = maximum), for a
+set time or until you switch back. It ends on its own when the timer expires, when you pick a profile, or when max
+cooling starts: then the fans go to maximum, manual stays off and the app notifies you. If the sensors stop
+answering the fans go to maximum until they are back. Manual survives sleep, but not a restart of the service;
+during Power Nap it is suspended and the profile runs instead, so the fans are never left pinned in a closed Mac.
+
+**Keep awake while hot:** on the power adapter, while the smoothed temperature is 68 °C or more, `fancurve` keeps the
+Mac from going to idle sleep (the display still sleeps), which is what leads to the DarkWake overheating described
+above. It lets go once the temperature has been below 64 °C for 3 minutes, on battery, or when you turn the setting
+off in the app. Closing the lid still puts the Mac to sleep.
+
+**History:** `fancurve` keeps temperatures and fan speeds (every 5 s for the last hour, every minute for 7 days),
+events, and the processes that used the most power each minute, in fixed-size files in `/var/db/fancurve`, about
+4.6 MB in all. They never grow.
+
+The app talks to the daemon through `/var/run/fancurve.sock`; only administrators can change something. The details
+are in [PROTOCOL.md](PROTOCOL.md).
 
 ## Requirements
 
@@ -78,7 +117,8 @@ sudo ./install.sh
 1. Compiles the programs and runs the unit tests. If anything fails it stops before touching the running system.
 2. Stops the installed version, if there is one.
 3. Installs the programs in `/usr/local/libexec`, owned by root, the service in
-   `/Library/LaunchDaemons/dev.neednerd.fancurve.plist` and the log rotation in `/etc/newsyslog.d`.
+   `/Library/LaunchDaemons/dev.neednerd.fancurve.plist` and the log rotation in `/etc/newsyslog.d`, and creates
+   `/var/db/fancurve` (history) and `/Library/Application Support/fancurve` (settings).
 4. Starts the service. From then on it starts at every boot.
 
 Check that it is running:
@@ -100,12 +140,15 @@ macOS's `newsyslog` starts a new log file every day and keeps the last three wee
 (`/var/log/fancurve.log.0.bz2` … `.20.bz2`). `fancurve` also keeps its current state in `/var/run/fancurve.json`, a
 single ~1 KB file replaced at every cycle, for the menu bar app.
 
+Once installed, the settings and the history survive updates; the chosen profiles are in
+`/Library/Application Support/fancurve/settings`.
+
 To update, `git pull` and run `sudo ./install.sh` again.
 
 ## Menu bar app
 
 `app/` holds **Fan Monitor**, a small menu bar app (Swift, macOS 14 or later) that shows the chip temperature in the
-menu bar: orange while `fancurve` spins the fans above Apple, red in an emergency. Its panel has three tabs:
+menu bar: orange while `fancurve` spins the fans above Apple, red during max cooling. Its panel has three tabs:
 
 - **Overview**: average and current temperature, where it sits on the curve, and each fan's min, current and max
   speed with who controls it;
@@ -127,8 +170,9 @@ swift test                # unit tests
 sudo ./uninstall.sh
 ```
 
-It stops the service, checks that the fans are back in automatic, and removes the programs, the service and the log
-rotation. The logs stay in `/var/log/fancurve.log*`.
+It stops the service, checks that the fans are back in automatic, puts back the energy mode if a profile had changed
+it, and removes the programs, the service, the log rotation, the settings and the history. The logs stay in
+`/var/log/fancurve.log*`.
 
 ## Manual control
 
@@ -161,13 +205,20 @@ see the license.
 
 ```sh
 cc -DTEST -Wall -Wextra -o fancurve-test fancurve.c && ./fancurve-test   # unit tests of the control logic
+sim/run.sh                                                               # the whole daemon against a simulated Mac
 ```
+
+`sim/run.sh` builds the real `fancurve.c` around a fake SMC, clock, power source and `pmset`, and drives it through
+the socket: profiles, manual mode, max cooling, sleep and Power Nap, the history files, a restart. It needs no
+`sudo` and touches nothing outside a temporary folder; time is virtual, so a run takes a couple of seconds.
 
 | File | What it is |
 |------|------------|
 | `smc.h` | SMC access over IOKit and fan helpers, shared by both programs |
-| `fancurve.c` | the daemon: control logic and its tests at the top, SMC, sleep and launchd handling below |
+| `fancurve.c` | the daemon: control logic and its tests at the top, SMC, sleep, socket and history files below |
+| `PROTOCOL.md` | how the daemon and the app talk: profiles, socket commands, status and history file formats |
 | `fans.c` | the command-line tool |
+| `sim/` | the simulator: `sim.c` and `run.sh` |
 | `install.sh`, `uninstall.sh` | service installation |
 | `dev.neednerd.fancurve.plist` | the launchd service |
 | `dev.neednerd.fancurve.newsyslog.conf` | log rotation: one file a day, three weeks |

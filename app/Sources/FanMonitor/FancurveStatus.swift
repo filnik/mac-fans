@@ -9,6 +9,8 @@ struct Curve: Decodable, Sendable, Equatable {
     var hold: Double
     var emergencyOn: Double
     var emergencyOff: Double
+    /// The shorter wait when the temperature has dropped by two levels or more; nil with older daemons.
+    var holdFar: Double?
 
     static let standard = Curve(
         thresholds: [68, 75, 82, 88, 94], rpm: [0, 2500, 3200, 4000, 4800, -1],
@@ -33,7 +35,12 @@ struct Curve: Decodable, Sendable, Equatable {
 /// What the fancurve daemon writes to /var/run/fancurve.json after every control cycle.
 struct FancurveStatus: Decodable, Sendable, Equatable {
     enum State: String, Decodable, Sendable { case running, asleep, stopped }
-    enum Reason: String, Decodable, Sendable { case curve, emergency, sensors }
+    enum Reason: String, Decodable, Sendable {
+        case curve, manual, apple, emergency, sensors, other
+        init(from decoder: Decoder) throws {
+            self = Reason(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .other
+        }
+    }
     struct Fan: Decodable, Sendable, Equatable {
         var byApple: Bool
         var error: Bool
@@ -54,8 +61,13 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
     var reason: Reason
     var downIn: Double?
     var downToRpm: Double?
-    var curve: Curve
+    /// The hold the pending drop waits for: `hold`, or `hold_far` after a big drop. Absent in version 1.
+    var downHold: Double?
+    /// nil with the three Apple profiles (version 2).
+    var curve: Curve?
     var fans: [Fan]
+    /// What version 2 adds; nil with the daemon installed before profiles existed.
+    var v2: StatusV2?
 
     static let staleAfter: TimeInterval = 15
     static let warmTarget = 5
@@ -69,9 +81,10 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
         guard let data else { return nil }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        guard let status = try? decoder.decode(FancurveStatus.self, from: data),
-              status.state != .stopped, status.curve.isValid,
+        guard var status = try? decoder.decode(FancurveStatus.self, from: data),
+              status.state != .stopped, status.curve?.isValid ?? true,
               now.timeIntervalSince1970 - status.updated <= staleAfter else { return nil }
+        status.v2 = (try? decoder.decode(StatusV2.self, from: data)).flatMap { $0.version >= 2 ? $0 : nil }
         return status
     }
 
@@ -81,7 +94,51 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
 
     /// Every fan stays with Apple because Apple already spins it at least as fast as the curve.
     var appleIsHigher: Bool { !fans.isEmpty && fans.allSatisfy(\.byApple) }
-    var isSafetyMaximum: Bool { level > curve.topLevel || reason != .curve }
+    var isSafetyMaximum: Bool {
+        reason == .emergency || reason == .sensors || curve.map { level > $0.topLevel } ?? false
+    }
+    /// False with the three Apple profiles, which leave the fans to macOS.
+    var profileRunsFans: Bool { v2 == nil || curve != nil }
+    var manual: StatusV2.Manual? { v2.flatMap { $0.manual.active ? $0.manual : nil } }
+}
+
+/// The fields PROTOCOL.md adds to the status file in version 2.
+struct StatusV2: Decodable, Sendable, Equatable {
+    enum PowerSource: String, Decodable, Sendable { case ac, battery }
+    struct EnergyMode: Decodable, Sendable, Equatable {
+        var error: String?
+        private enum CodingKeys: String, CodingKey { case error }
+        init(from decoder: Decoder) throws {
+            error = try? decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .error)
+        }
+    }
+    struct Manual: Decodable, Sendable, Equatable {
+        var active: Bool
+        var percent: Int
+        var until: Double?
+    }
+    struct KeepAwake: Decodable, Sendable, Equatable {
+        var enabled: Bool
+        var active: Bool
+    }
+    struct Event: Decodable, Sendable, Equatable {
+        static let manualOffMaxCooling = "manual_off_max_cooling"
+        var seq: Int
+        var type: String
+        var time: Double
+    }
+
+    var version: Int
+    var powerSource: PowerSource
+    var profile: Profile
+    var profileAc: Profile
+    var profileBattery: Profile
+    var energyMode: EnergyMode?
+    var manual: Manual
+    var keepAwake: KeepAwake
+    var event: Event?
+
+    func profile(for source: PowerSource) -> Profile { source == .ac ? profileAc : profileBattery }
 }
 
 enum Format {
@@ -108,4 +165,67 @@ enum Format {
     }
 
     static func degrees(_ value: Double) -> String { "\(Int(value.rounded()))" }
+
+    /// "58:12", "1:00:00"
+    static func countdown(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        guard total >= 3600 else { return clock(Double(total)) }
+        return "\(total / 3600):" + String(format: "%02d:%02d", total % 3600 / 60, total % 60)
+    }
+
+    /// "14:20"
+    static func time(_ date: Date, _ calendar: Calendar = .current) -> String {
+        let parts = calendar.dateComponents([.hour, .minute], from: date)
+        return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+    }
+
+    static func weekday(_ date: Date, _ calendar: Calendar = .current) -> String {
+        ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][(calendar.component(.weekday, from: date) + 6) % 7]
+    }
+
+    /// "Tue 16:42"
+    static func dayTime(_ date: Date, _ calendar: Calendar = .current) -> String {
+        weekday(date, calendar) + " " + time(date, calendar)
+    }
+
+    /// "Tue 1 Dec"
+    static func day(_ date: Date, _ calendar: Calendar = .current) -> String {
+        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        let parts = calendar.dateComponents([.day, .month], from: date)
+        return "\(weekday(date, calendar)) \(parts.day ?? 1) \(months[((parts.month ?? 1) + 11) % 12])"
+    }
+
+    /// 95 → "1 h 35 min", 1500 → "1 d 1 h"
+    static func span(minutes: Double) -> String {
+        let total = max(1, Int(minutes.rounded()))
+        let days = total / 1440, hours = total % 1440 / 60, rest = total % 60
+        if days > 0 { return "\(days) d \(hours) h" }
+        return hours > 0 ? (rest > 0 ? "\(hours) h \(rest) min" : "\(hours) h") : "\(rest) min"
+    }
+
+    static func watts(_ value: Double) -> String { temperature(value) + " W" }
+
+    /// "—" below 0.05 Wh, "3.4 Wh", "42 Wh", "1.25 kWh"
+    static func energy(_ wattHours: Double) -> String {
+        if wattHours < 0.05 { return "—" }
+        if wattHours < 10 { return temperature(wattHours) + " Wh" }
+        if wattHours < 1000 { return "\(Int(wattHours.rounded())) Wh" }
+        return (wattHours / 1000).formatted(.number.precision(.fractionLength(2)).locale(english)) + " kWh"
+    }
+
+    /// "—", "42 min", "3.5 h", "1.2 d"
+    static func onTop(minutes: Int) -> String {
+        if minutes <= 0 { return "—" }
+        if minutes < 60 { return "\(minutes) min" }
+        return minutes < 1440 ? temperature(Double(minutes) / 60) + " h" : temperature(Double(minutes) / 1440) + " d"
+    }
+
+    static func memory(bytes: Double) -> String {
+        let megabytes = bytes / 1_048_576
+        return megabytes >= 1024 ? temperature(megabytes / 1024) + " GB" : "\(Int(megabytes.rounded())) MB"
+    }
+
+    static func cpu(_ percent: Double) -> String {
+        percent >= 100 ? "\(Int(percent.rounded()))%" : temperature(percent) + "%"
+    }
 }

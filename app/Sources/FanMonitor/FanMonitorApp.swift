@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UserNotifications
 
 @main
 struct FanMonitorApp: App {
@@ -10,7 +11,11 @@ struct FanMonitorApp: App {
 
 private struct PanelHost: View {
     let store: MonitorStore
-    var body: some View { PanelView(model: store.model, history: store.history) }
+    var body: some View {
+        PanelView(
+            model: store.model, history: store.history, data: store.data, sheet: store.sheet, notice: store.notice,
+            actions: store.actions)
+    }
 }
 
 /// A borderless window can only take the keyboard (⌘Q, Esc) if it says so.
@@ -21,7 +26,7 @@ private final class PanelWindow: NSPanel {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     private let store = MonitorStore()
     private var item: NSStatusItem!
     private var panel: PanelWindow?
@@ -39,6 +44,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.onChange = { [weak self] in self?.updateStatusItem() }
         updateStatusItem()
         store.start()
+        if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().delegate = self }
+        MaxCoolingNotice.requestPermission()
+    }
+
+    /// Show the banner even while the panel has the keyboard.
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
     }
 
     private func updateStatusItem() {

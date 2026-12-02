@@ -1,33 +1,78 @@
 import SwiftUI
 
 enum PanelTab: String, CaseIterable {
-    case overview = "Overview", sensors = "Sensors", history = "History"
+    case overview = "Overview", sensors = "Sensors", history = "History", processes = "Processes"
 }
 
-/// The 380 × 500 panel under the menu bar item. Its size is fixed so switching tabs never resizes it.
+/// What the panel shows besides the model: the ring files and the processes the daemon reports now.
+struct PanelData: Sendable, Equatable {
+    var rings = RingData()
+    var processes: ProcessSnapshot?
+}
+
+/// What the panel asks the app to do.
+@MainActor
+struct PanelActions {
+    var setProfile: (StatusV2.PowerSource, Profile) -> Void = { _, _ in }
+    var setManual: (Int, ManualDuration) -> Void = { _, _ in }
+    var backToProfile: () -> Void = {}
+    var setKeepAwake: (Bool) -> Void = { _ in }
+    var askQuit: (ProcessEntry, QuitSheet.Kind) -> Void = { _, _ in }
+    var answer: (QuitSheet, QuitSheet.Action) -> Void = { _, _ in }
+}
+
+/// Where each tab starts: the defaults for the app, anything else for the preview renders.
+struct PanelPreset {
+    var historyRange = HistoryRange.tenMinutes
+    var historyHover: Double?
+    var processMode = ProcessesView.Mode.now
+    var processSort = ProcessSort.power
+    var processRange = HistoryRange.hour
+    var processHover: Double?
+    var selected: Int32?
+    var hovered: Int32?
+}
+
+/// The 380 × 640 panel under the menu bar item. Its size is fixed so switching tabs never resizes it.
 struct PanelView: View {
-    static let size = CGSize(width: 380, height: 500)
+    static let size = CGSize(width: 380, height: 640)
 
     let model: PanelModel
     let history: History
+    var data = PanelData()
+    var sheet: QuitSheet?
+    /// A command the daemon refused, shown in the footer for a few seconds.
+    var notice: String?
+    var actions = PanelActions()
+    var preset = PanelPreset()
     @State var tab = PanelTab.overview
+    @State var settings = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let t = Theme.of(scheme)
         VStack(spacing: 0) {
-            tabs(t).padding(EdgeInsets(top: 12, leading: 12, bottom: 0, trailing: 12))
+            if settings { settingsBar(t) } else { tabs(t).padding(EdgeInsets(top: 12, leading: 12, bottom: 0, trailing: 12)) }
             Group {
-                switch tab {
-                case .overview: OverviewView(model: model, t: t)
-                case .sensors: SensorsView(model: model, t: t)
-                case .history: HistoryView(model: model, history: history, t: t)
+                if settings {
+                    SettingsView(model: model.settings, t: t, actions: actions)
+                } else {
+                    switch tab {
+                    case .overview: OverviewView(model: model, t: t, actions: actions) { settings = true }
+                    case .sensors: SensorsView(model: model, t: t)
+                    case .history:
+                        HistoryView(
+                            model: model, history: history, rings: data.rings, t: t, range: preset.historyRange,
+                            hover: preset.historyHover)
+                    case .processes: ProcessesView(model: model, data: data, t: t, actions: actions, preset: preset)
+                    }
                 }
             }
             .padding(EdgeInsets(top: 16, leading: 16, bottom: 0, trailing: 16))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             footer(t)
         }
+        .overlay { if let sheet, tab == .processes, !settings { QuitDialog(sheet: sheet, t: t, actions: actions) } }
         .frame(width: Self.size.width, height: Self.size.height)
         .background(t.panel)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -35,29 +80,32 @@ struct PanelView: View {
     }
 
     private func tabs(_ t: Theme) -> some View {
-        HStack(spacing: 2) {
-            ForEach(PanelTab.allCases, id: \.self) { item in
-                let selected = item == tab
-                Button { tab = item } label: {
-                    Text(item.rawValue)
-                        .font(.ui(13, selected ? .semibold : .medium))
-                        .foregroundStyle(t.fg)
-                        .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24)
-                        .background {
-                            if selected {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(t.segSel)
-                                    .shadow(color: t.segShadow, radius: 1, y: 1)
-                            }
-                        }
-                        .contentShape(Rectangle())
+        SegmentedBar(
+            items: PanelTab.allCases.map(\.rawValue), selected: PanelTab.allCases.firstIndex(of: tab) ?? 0, t: t,
+            height: 28, fontSize: 13, radius: 9
+        ) { tab = PanelTab.allCases[$0] }
+    }
+
+    private func settingsBar(_ t: Theme) -> some View {
+        ZStack {
+            Text("Settings").font(.ui(13, .semibold)).foregroundStyle(t.fg)
+            HStack {
+                Button { settings = false } label: {
+                    HStack(spacing: 2) {
+                        Image(systemName: "chevron.left").font(.system(size: 11, weight: .semibold)).frame(width: 16, height: 16)
+                        Text("Back").font(.ui(13, .medium))
+                    }
+                    .foregroundStyle(t.fg)
+                    .padding(.leading, 4).padding(.trailing, 10)
+                    .frame(height: 28)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
+                Spacer()
             }
         }
-        .padding(2)
-        .background(t.segTrack, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .frame(height: 28)
+        .padding(EdgeInsets(top: 12, leading: 12, bottom: 0, trailing: 12))
     }
 
     private func footer(_ t: Theme) -> some View {
@@ -65,23 +113,160 @@ struct PanelView: View {
             t.sep.frame(height: 0.5)
             HStack(spacing: 12) {
                 HStack(spacing: 7) {
-                    Circle().fill(model.footerIsWarning ? t.amber : t.green).frame(width: 7, height: 7)
-                    Text(model.footer).font(.ui(11)).foregroundStyle(t.fg2).monospacedDigit().lineLimit(1)
+                    Circle().fill(model.footerIsWarning || notice != nil ? t.amber : t.green).frame(width: 7, height: 7)
+                    Text(notice ?? model.footer).font(.ui(11)).foregroundStyle(t.fg2).monospacedDigit().lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                Button { NSApplication.shared.terminate(nil) } label: {
-                    HStack(spacing: 8) {
-                        Text("Quit").font(.ui(13, .medium)).foregroundStyle(t.fg)
-                        Text("⌘Q").font(.ui(13)).foregroundStyle(t.fg2)
+                HStack(spacing: 6) {
+                    Button { settings.toggle() } label: {
+                        Image(systemName: "gearshape").font(.system(size: 14, weight: .regular)).foregroundStyle(t.fg)
+                            .frame(width: 28, height: 28)
+                            .background(settings ? t.segTrack : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, 12)
-                    .frame(height: 28)
-                    .background(t.control, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Settings")
+                    .accessibilityAddTraits(settings ? .isSelected : [])
+                    Button { NSApplication.shared.terminate(nil) } label: {
+                        HStack(spacing: 8) {
+                            Text("Quit").font(.ui(13, .medium)).foregroundStyle(t.fg)
+                            Text("⌘Q").font(.ui(13)).foregroundStyle(t.fg2)
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(height: 28)
+                        .background(t.control, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut("q")
                 }
-                .buttonStyle(.plain)
-                .keyboardShortcut("q")
             }
             .padding(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 12))
         }
+    }
+}
+
+/// The segmented control the design draws by hand: the tabs, the ranges, Now / Over time.
+struct SegmentedBar: View {
+    let items: [String]
+    let selected: Int
+    let t: Theme
+    var height = 24.0
+    var fontSize = 11.0
+    var radius = 8.0
+    let pick: (Int) -> Void
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(items.indices, id: \.self) { index in
+                let on = index == selected
+                Button { pick(index) } label: {
+                    Text(items[index])
+                        .font(.ui(fontSize, on ? .semibold : .medium))
+                        .foregroundStyle(t.fg)
+                        .frame(maxWidth: .infinity, minHeight: height - 4, maxHeight: height - 4)
+                        .background {
+                            if on {
+                                RoundedRectangle(cornerRadius: radius - 2, style: .continuous)
+                                    .fill(t.segSel)
+                                    .shadow(color: t.segShadow, radius: 1, y: 1)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(t.segTrack, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+    }
+}
+
+/// The pill that opens a profile menu, in Overview and in Settings.
+struct ProfileMenu: View {
+    let selected: Profile
+    let t: Theme
+    var paused = false
+    var disabled = false
+    /// "Settings…" at the bottom, with what the other power source uses.
+    var settings: (detail: String, open: () -> Void)?
+    let pick: (Profile) -> Void
+
+    var body: some View {
+        Menu {
+            Section("Apple runs the fans") { ForEach(Profile.appleRun, id: \.self) { item($0) } }
+            Section("fancurve runs the fans") { ForEach(Profile.fancurveRun, id: \.self) { item($0) } }
+            if let settings {
+                Divider()
+                Button { settings.open() } label: {
+                    Text("Settings…")
+                    Text(settings.detail)
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Circle().fill(paused ? .clear : selected.curve == nil ? t.ladderGray : t.orange)
+                    .overlay { if paused { Circle().strokeBorder(t.fg3, lineWidth: 1.5) } }
+                    .frame(width: 7, height: 7)
+                Text(selected.name).font(.ui(12, .medium))
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold)).opacity(0.7)
+            }
+            .foregroundStyle(disabled ? t.fg3 : t.fg)
+            .padding(.leading, 9).padding(.trailing, 6)
+            .frame(height: 24)
+            .background(t.control, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .disabled(disabled)
+        .accessibilityLabel("Profile: \(selected.name)")
+    }
+
+    private func item(_ profile: Profile) -> some View {
+        Toggle(isOn: Binding(get: { profile == selected }, set: { _ in pick(profile) })) {
+            Text(profile.name)
+            Text(profile.line)
+        }
+    }
+}
+
+/// Quit, Force Quit or keep waiting: the dialog over the Processes tab.
+struct QuitDialog: View {
+    let sheet: QuitSheet
+    let t: Theme
+    let actions: PanelActions
+
+    var body: some View {
+        ZStack {
+            t.sheetDim.contentShape(Rectangle()).onTapGesture {}
+            VStack(spacing: 10) {
+                ProcessIcon(process: sheet.process, size: 40, t: t)
+                Text(sheet.title).font(.ui(13, .bold)).foregroundStyle(t.fg).multilineTextAlignment(.center)
+                Text(sheet.message).font(.ui(11)).lineSpacing(2).foregroundStyle(t.fg2).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                VStack(spacing: 6) {
+                    ForEach(sheet.buttons, id: \.title) { button in
+                        Button { actions.answer(sheet, button.action) } label: {
+                            Text(button.title)
+                                .font(.ui(13, button.style == .primary ? .semibold : .medium))
+                                .foregroundStyle(button.style == .primary ? .white : button.style == .destructive ? t.redText : t.fg)
+                                .frame(maxWidth: .infinity, minHeight: 26)
+                                .background(
+                                    button.style == .primary ? t.manualButton : t.control,
+                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.top, 4)
+            }
+            .padding(EdgeInsets(top: 18, leading: 16, bottom: 14, trailing: 16))
+            .frame(width: 260)
+            .background(t.menuBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(t.border, lineWidth: 0.5))
+            .shadow(color: t.menuShadow, radius: 16, y: 12)
+        }
+        .accessibilityAddTraits(.isModal)
     }
 }

@@ -25,6 +25,25 @@ enum Samples {
         FancurveStatus.current(from: json(changes), now: now)
     }
 
+    /// The version 2 fields of PROTOCOL.md on the power adapter with Moderate, replaced by `changes`.
+    static func v2(_ changes: [String: Any] = [:]) -> [String: Any] {
+        var object: [String: Any] = [
+            "version": 2, "power_source": "ac", "profile": "moderate", "profile_ac": "moderate", "profile_battery": "apple",
+            "energy_mode": ["ac": 0, "battery": 0, "error": NSNull()],
+            "manual": ["active": false, "percent": 0, "until": NSNull()],
+            "keep_awake": ["enabled": true, "active": true],
+            "event": ["seq": 3, "type": "profile", "time": 1_764_670_000.0],
+        ]
+        object.merge(changes) { $1 }
+        return object
+    }
+
+    static var utc: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        return calendar
+    }
+
     static let byApple = [["by_apple": true, "error": false], ["by_apple": true, "error": false]]
 
     static func smc(manual: Bool, rpm: Double = 4000, hottest: Double = 85) -> SMCSample {

@@ -1,23 +1,36 @@
 import AppKit
 import SwiftUI
 
-// Renders the panel's tabs, every Overview state and the menu bar item to PNG, light and dark, from sample data.
+// Renders every tab and state of the panel and the menu bar item to PNG, light and dark, from sample data.
 @main
 @MainActor
 enum Preview {
-    static let now = Date(timeIntervalSince1970: 1_764_680_002)
+    /// Wed 2 Dec 2026 14:20, as on the design's canvas.
+    static let now = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 14, minute: 20)) ?? .now
+    static var stamp: Double { now.timeIntervalSince1970 }
 
-    static func status(_ changes: [String: Any] = [:]) -> FancurveStatus? {
+    static func status(_ changes: [String: Any] = [:], version: Int = 2) -> FancurveStatus? {
         var object: [String: Any] = [
-            "version": 1, "pid": 4242, "updated": now.timeIntervalSince1970 - 2, "state": "running", "warming": false,
+            "version": version, "pid": 4242, "updated": stamp - 2, "state": "running", "warming": false,
             "warm_readings": 5, "average": 84.1, "reading": 85.0, "sensor": "TVD0", "failed_readings": 0,
             "level": 3, "curve_level": 3, "target_rpm": 4000, "reason": "curve", "down_in": NSNull(), "down_to_rpm": NSNull(),
-            "curve": ["thresholds": [68, 75, 82, 88, 94], "rpm": [0, 2500, 3200, 4000, 4800, -1],
-                      "hysteresis": 4, "hold": 180, "emergency_on": 105, "emergency_off": 100],
+            "curve": curve(.moderate),
             "fans": [["by_apple": false, "error": false], ["by_apple": false, "error": false]],
         ]
+        if version >= 2 {
+            object.merge([
+                "power_source": "ac", "profile": "moderate", "profile_ac": "moderate", "profile_battery": "apple",
+                "energy_mode": ["ac": 0, "battery": 0, "error": NSNull()], "manual": ["active": false, "percent": 0, "until": NSNull()],
+                "keep_awake": ["enabled": true, "active": true], "event": ["seq": 3, "type": "profile", "time": stamp - 9000],
+            ]) { $1 }
+        }
         object.merge(changes) { $1 }
         return FancurveStatus.current(from: try! JSONSerialization.data(withJSONObject: object), now: now)
+    }
+
+    static func curve(_ profile: Profile) -> [String: Any] {
+        let curve = profile.curve ?? .standard
+        return ["thresholds": curve.thresholds, "rpm": curve.rpm, "hysteresis": 4, "hold": 180, "emergency_on": 105, "emergency_off": 100]
     }
 
     static func smc(_ rpm: [Double], manual: Bool, top: Double, key: String = "TVD0") -> SMCSample {
@@ -37,65 +50,374 @@ enum Preview {
             sensors: SMCSample.sorted(sensors))
     }
 
-    static func model(_ changes: [String: Any]?, _ smc: SMCSample) -> PanelModel {
-        PanelModel.make(status: changes.flatMap { status($0) }, smc: smc, fallbackCurve: .standard, now: now)
+    static func model(_ changes: [String: Any]?, _ smc: SMCSample, version: Int = 2, duration: ManualDuration = .untilSwitchBack) -> PanelModel {
+        PanelModel.make(
+            status: changes.flatMap { status($0, version: version) }, smc: smc, fallbackCurve: .standard, now: now, lastDuration: duration)
     }
 
-    static var history: History {
-        var history = History()
-        var average = 70.2
+    // MARK: A week of samples, after the design's own generator
+
+    static func noise(_ n: Int) -> Double {
+        var x = (UInt32(truncatingIfNeeded: n) ^ 0x9E37_79B9) &* 0x85EB_CA6B
+        x ^= x >> 13
+        x = x &* 0xC2B2_AE35
+        x ^= x >> 16
+        return Double(x) / 4_294_967_296
+    }
+
+    /// Minutes since the start of the week shown: `week` is now, 860 = 14:20.
+    static let week = 10_080
+    static func at(_ day: Int, _ hour: Int, _ minute: Int) -> Int { day * 1440 + hour * 60 + minute - 860 }
+    static func time(_ minute: Double) -> Double { stamp - (Double(week) - minute) * 60 }
+
+    static let sleeps = [
+        (at(0, 23, 55), at(1, 7, 40)), (at(1, 23, 30), at(2, 7, 55)), (at(2, 19, 30), at(3, 9, 30)), (at(3, 13, 10), at(3, 16, 0)),
+        (at(3, 23, 40), at(4, 10, 15)), (at(4, 18, 0), at(5, 7, 50)), (at(5, 23, 20), at(6, 7, 45)), (at(6, 23, 50), at(7, 7, 45)),
+    ]
+    static let hot = [at(1, 15, 10), at(6, 16, 42)]
+    static let byHand = [(at(2, 11, 0), at(2, 12, 30), 40), (at(7, 10, 5), at(7, 11, 5), 60)]
+    static let changes = [(at(5, 9, 20), Profile.aggressive), (at(6, 18, 10), Profile.moderate)]
+    static func profile(_ minute: Int) -> Profile { minute >= changes[0].0 && minute < changes[1].0 ? .aggressive : .moderate }
+
+    /// The last ten minutes every 5 s: the climb to 84 °C of the Overview sample.
+    static let ten: (reading: [Double], average: [Double], level: [Int], fans: [[Double]]) = {
+        var reading: [Double] = [], average: [Double] = [], level: [Int] = [], fans: [[Double]] = []
         for index in 0...120 {
             let t = Double(index) * 5
             let s = min(1, max(0, (t - 40) / 440)), ease = s * s * (3 - 2 * s)
-            let reading = 69.6 + 15.6 * ease + 1.1 * sin(t / 23) + 0.7 * sin(t / 9.7 + 1.3) + 0.45 * sin(t / 4.1 + 0.5)
-            average += (reading - average) / 6
-            let level = max(1, Curve.standard.level(for: average))
-            let rpm = Curve.standard.rpm[level]
+            reading.append(69.4 + 15.6 * ease + 1.1 * sin(t / 23) + 0.7 * sin(t / 9.7 + 1.3) + 0.45 * sin(t / 4.1 + 0.5))
+        }
+        var mean = 70.2
+        for index in 0...120 {
+            if index > 0 { mean += (reading[index] - mean) / 6 }
+            average.append(mean)
+        }
+        let shift = 84.1 - average[120]
+        reading = reading.map { $0 + shift }
+        average = average.map { $0 + shift }
+        reading[120] = 85.0
+        var held = max(1, Curve.standard.level(for: average[0])), one = 2498.0, two = 2502.0
+        let target = [0.0, 2500, 3200, 4000, 4800, 5349]
+        for index in 0...120 {
+            held = max(held, Curve.standard.level(for: average[index]))
+            level.append(held)
+            one += (target[held] - one) * 0.7
+            two += (target[held] - two) * 0.7
+            fans.append([one + 7 * sin(Double(index) * 1.7), two - 6 + 6 * sin(Double(index) * 2.3 + 1)])
+        }
+        fans[120] = [4012, 3994]
+        return (reading, average, level, fans)
+    }()
+
+    static let rings: RingData = {
+        let shares: [String: [Double]] = [
+            "gradle": [0.55, 0.2, 0, 0, 0.06, 0.05, 0.14], "xcode": [0, 0, 0.45, 0.15, 0.05, 0.06, 0.29],
+            "mixed": [0.36, 0.14, 0.21, 0.07, 0.02, 0.035, 0.165], "browse": [0, 0, 0, 0, 0.5, 0.22, 0.28],
+            "base": [0, 0, 0, 0, 0.3, 0.22, 0.48],
+        ]
+        let names = ["java (Gradle daemon)", "java (Kotlin daemon)", "clang", "Xcode", "Google Chrome", "WindowServer"]
+        var temps: [TempRecord] = [], procs: [ProcRecord] = [], averages = [Double?](repeating: nil, count: week + 1)
+        var fans = [[Double]?](repeating: nil, count: week + 1)
+        var one: Double?, two: Double?
+        for minute in 1...week {
+            if sleeps.contains(where: { minute >= $0.0 && minute < $0.1 }) {
+                (one, two) = (nil, nil)
+                continue
+            }
+            let active = profile(minute), curve = active.curve ?? .standard
+            var temp: Double, low: Double, high: Double, flags: UInt8 = 4, kind = "base", level: Int
+            if minute >= week - 10 {
+                let index = min(120, (minute - (week - 10)) * 12)
+                let window = ten.reading[max(0, index - 11)...index]
+                (temp, low, high, level, kind) = (ten.average[index], window.min() ?? 0, window.max() ?? 0, ten.level[index], "mixed")
+                (one, two) = (ten.fans[index][0], ten.fans[index][1])
+            } else {
+                let clock = minute + 860, day = clock / 1440, tod = clock % 1440
+                let work = day != 3 && day != 4 && tod >= 510 && tod < 1170
+                let slot = minute / 23, r = noise(slot)
+                var burst = 0.0
+                if work, r > 0.42 { burst = 0.55 + 0.45 * noise(slot + 7777) } else if !work, r > 0.86 { burst = 0.3 + 0.2 * noise(slot + 999) }
+                let position = Double(minute - slot * 23)
+                let envelope = burst > 0 ? min(1, position / 4) * min(1, (23 - position) / 7) : 0
+                let load = (work ? 0.26 : tod >= 1170 || tod < 120 ? 0.13 : 0.18) + burst * envelope * 0.72 + 0.03 * sin(Double(minute) / 7)
+                    + 0.03 * (noise(minute + 31) - 0.5)
+                temp = 42 + 50 * load
+                if active == .aggressive, temp > 70 { temp -= (temp - 70) * 0.12 }
+                if minute >= week - 40 { temp = 69.6 + 1.1 * sin(Double(minute) / 3.1) + 0.5 * (noise(minute + 3) - 0.5) }
+                var maxCooling = false
+                for peak in hot {
+                    let d = Double(minute - peak)
+                    if d >= -28, d < -7 { temp = max(temp, 86 + 8 * (d + 28) / 21 + 0.8 * sin(Double(minute) / 2.3)) }
+                    if d >= -7, d <= 5 {
+                        temp = max(temp, d <= 0 ? 95 + 9 * (d + 7) / 7 : 104 - 1.8 * d)
+                        if d >= -1, d <= 4 { maxCooling = true }
+                    }
+                }
+                low = temp - (0.6 + 3.5 * load * noise(minute + 5))
+                high = min(106.8, max(temp + (0.8 + 6 * load * noise(minute + 9)), maxCooling ? temp + 2.3 : 0))
+                let percent = byHand.first { minute >= $0.0 && minute < $0.1 }?.2
+                level = curve.level(for: temp)
+                var targets: (Double, Double)
+                if maxCooling {
+                    (targets, flags, level) = ((5349, 5777), flags | 2, 5)
+                } else if let percent {
+                    targets = (ManualSpeed.rpm(percent: percent, minimum: 1350, maximum: 5349), ManualSpeed.rpm(percent: percent, minimum: 1350, maximum: 5777))
+                    flags |= 1
+                } else if level == 0 {
+                    let apple = temp < 64 ? 0 : 1350 + (temp - 64) * 40
+                    targets = (apple, apple * 1.06)
+                } else {
+                    targets = level == 5 ? (5349, 5777) : (curve.rpm[level], curve.rpm[level])
+                }
+                one = one == nil || targets.0 == 0 ? targets.0 : (one ?? 0) + (targets.0 - (one ?? 0)) * 0.6
+                two = two == nil || targets.1 == 0 ? targets.1 : (two ?? 0) + (targets.1 - (two ?? 0)) * 0.6
+                if minute >= week - 40 {
+                    kind = "gradle"
+                } else if hot.contains(where: { minute - $0 >= -28 && minute - $0 <= 6 }) {
+                    kind = "mixed"
+                } else if burst > 0, work {
+                    let q = noise(slot + 555)
+                    kind = q < 0.55 ? "gradle" : q < 0.8 ? "xcode" : "mixed"
+                } else if burst > 0 {
+                    kind = "browse"
+                }
+                if temp < 68 { flags &= ~4 }
+            }
+            averages[minute] = temp
+            fans[minute] = [one ?? 0, two ?? 0]
+            temps.append(TempRecord(
+                time: time(Double(minute)), average: temp, low: low, high: high, fans: [one ?? 0, two ?? 0],
+                targetRpm: level > 0 ? curve.rpm[min(level, 5)] : 0, level: level, profile: active.index, flags: flags))
+            let total = max(3, (temp - 45) * 0.68) * (0.94 + 0.12 * noise(minute + 777))
+            let raw = (shares[kind] ?? []).enumerated().map { $1 * (0.8 + 0.4 * noise(minute * 7 + $0 + 13)) }
+            let watts = raw.map { $0 / raw.reduce(0, +) * total }
+            procs.append(ProcRecord(
+                time: time(Double(minute)), otherWatts: watts[6], totalWatts: total,
+                entries: names.indices.filter { watts[$0] > 0 }.map {
+                    ProcRecord.Entry(name: names[$0], watts: watts[$0], cpu: 0, memoryMB: 0, count: $0 == 2 ? 8 + Int(watts[$0] * 9) : 1)
+                }))
+        }
+
+        // The last hour every 5 s: the minutes interpolated, then the ten-minute climb.
+        var short: [TempRecord] = []
+        for step in 0...720 {
+            let ago = (720 - step) * 5
+            if ago <= 600 {
+                let index = (600 - ago) / 5
+                short.append(TempRecord(
+                    time: stamp - Double(ago), average: ten.average[index], low: ten.reading[index], high: ten.reading[index],
+                    fans: ten.fans[index], targetRpm: Curve.standard.rpm[ten.level[index]], level: ten.level[index],
+                    profile: Profile.moderate.index, flags: 4))
+                continue
+            }
+            let position = Double(week) - Double(ago) / 60, minute = Int(position), fraction = position - Double(minute)
+            guard let a = averages[minute], let b = averages[minute + 1], let f = fans[minute], let g = fans[minute + 1] else { continue }
+            let value = a + (b - a) * fraction, reading = value + 1.1 * sin(Double(step) * 0.63) + 1.6 * (noise(step + 4242) - 0.5)
+            let byHand = byHand.contains { minute >= $0.0 && minute < $0.1 }
+            short.append(TempRecord(
+                time: stamp - Double(ago), average: value, low: reading, high: reading,
+                fans: [f[0] + (g[0] - f[0]) * fraction, f[1] + (g[1] - f[1]) * fraction], targetRpm: 0,
+                level: Curve.standard.level(for: value), profile: Profile.moderate.index, flags: byHand ? 1 : 0))
+        }
+
+        var events: [(Double, EventRecord.Kind, UInt16)] = []
+        for sleep in sleeps { events += [(time(Double(sleep.0)), .sleep, 0), (time(Double(sleep.1)), .wake, 0)] }
+        for peak in hot { events += [(time(Double(peak) - 1), .maxCoolingOn, 0), (time(Double(peak) + 5), .maxCoolingOff, 0)] }
+        for manual in byHand { events += [(time(Double(manual.0)), .manualOn, UInt16(manual.2)), (time(Double(manual.1)), .manualOff, 0)] }
+        for change in changes { events.append((time(Double(change.0)), .profile, UInt16(change.1.index))) }
+        events.sort { $0.0 < $1.0 }
+        return RingData(
+            temps5s: short, temps1m: temps,
+            events: events.enumerated().map { EventRecord(time: $1.0, seq: UInt32($0 + 1), type: $1.1.rawValue, arg: $1.2) }, procs: procs)
+    }()
+
+    static let processes: ProcessSnapshot = {
+        let me = getuid()
+        func entry(_ pid: Int32, _ name: String, _ hint: String, _ path: String, own: Bool, _ watts: Double, _ cpu: Double, _ megabytes: Double) -> ProcessEntry {
+            ProcessEntry(pid: pid, uid: own ? me : 0, name: name, path: path, hint: hint, watts: watts, cpu: cpu, memory: megabytes * 1_048_576)
+        }
+        return ProcessSnapshot(updated: stamp - 1, interval: 5, totalWatts: 26.4, processes: [
+            entry(812, "java", "Gradle daemon", "/Library/Java/JavaVirtualMachines/jdk/bin/java", own: true, 9.6, 612, 3994),
+            entry(815, "java", "Kotlin daemon", "/Library/Java/JavaVirtualMachines/jdk/bin/java", own: true, 3.8, 241, 2253),
+            entry(4411, "clang", "", "/usr/bin/clang", own: true, 2.9, 99.6, 410),
+            entry(4412, "clang", "", "/usr/bin/clang", own: true, 2.7, 98.9, 388),
+            entry(640, "Xcode", "", "/Applications/Xcode.app/Contents/MacOS/Xcode", own: true, 1.9, 61.3, 2662),
+            entry(4420, "swift-frontend", "", "/usr/bin/swift-frontend", own: true, 1.6, 97.2, 520),
+            entry(180, "WindowServer", "", "/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer", own: false, 0.9, 24.1, 410),
+            entry(0, "kernel_task", "", "", own: false, 0.8, 31.0, 96),
+            entry(702, "Android Studio", "", "/Applications/Android Studio.app/Contents/MacOS/studio", own: true, 0.7, 12.4, 4915),
+            entry(733, "Google Chrome", "", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", own: true, 0.4, 6.1, 1331),
+            entry(301, "mds_stores", "", "/System/Library/Frameworks/CoreServices.framework/mds_stores", own: false, 0.3, 9.8, 120),
+            entry(760, "Slack", "", "/Applications/Slack.app/Contents/MacOS/Slack", own: true, 0.2, 3.2, 640),
+        ])
+    }()
+
+    static var history: History {
+        var history = History()
+        for index in 0...120 {
             history.append(HistorySample(
-                time: now.addingTimeInterval(t - 600), average: average, reading: reading,
-                fans: [rpm + 7 * sin(Double(index) * 1.7), rpm - 6 + 6 * sin(Double(index) * 2.3 + 1)], level: level))
+                time: now.addingTimeInterval(Double(index) * 5 - 600), average: ten.average[index], reading: ten.reading[index],
+                fans: ten.fans[index], level: ten.level[index]))
         }
         return history
     }
 
+    @MainActor
+    struct Shot {
+        var name: String
+        var model: PanelModel
+        var tab = PanelTab.overview
+        var settings = false
+        var preset = PanelPreset()
+        var sheet: QuitSheet?
+        var data = PanelData(rings: Preview.rings, processes: Preview.processes)
+    }
+
     static func main() {
-        guard CommandLine.arguments.count == 2 else { fatalError("preview OUTPUT-FOLDER") }
+        guard (2...3).contains(CommandLine.arguments.count) else { fatalError("preview OUTPUT-FOLDER [--live]") }
         let folder = URL(fileURLWithPath: CommandLine.arguments[1])
         try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
+        if CommandLine.arguments.last == "--live" { return live(folder) }
 
         let byApple = [["by_apple": true, "error": false], ["by_apple": true, "error": false]]
+        let none: [String: Any] = ["curve": NSNull(), "level": 0, "curve_level": 0, "target_rpm": 0, "fans": byApple]
+        let asleep = ["enabled": true, "active": false]
+        func with(_ a: [String: Any], _ b: [String: Any]) -> [String: Any] { a.merging(b) { $1 } }
         let working = model([:], smc([4012, 3994], manual: true, top: 85.0))
-        let panels: [(String, PanelModel, PanelTab)] = [
-            ("overview-working", working, .overview),
-            ("overview-cool", model(["average": 52.1, "reading": 52.4, "level": 0, "curve_level": 0, "target_rpm": 0],
-                                    smc([0, 0], manual: false, top: 52.4)), .overview),
-            ("overview-coming-down", model(["average": 76.9, "reading": 74.2, "sensor": "TCMb", "down_in": 132, "down_to_rpm": 3200],
-                                           smc([4006, 3991], manual: true, top: 74.2, key: "TCMb")), .overview),
-            ("overview-apple-higher", model(["average": 70.8, "reading": 72.5, "sensor": "TCMb", "level": 1, "curve_level": 1, "target_rpm": 2500, "fans": byApple],
-                                            smc([2710, 2930], manual: false, top: 72.5, key: "TCMb")), .overview),
-            ("overview-emergency", model(["average": 101.2, "reading": 105.8, "level": 6, "curve_level": 5, "target_rpm": -1, "reason": "emergency"],
-                                         smc([5104, 5512], manual: true, top: 105.8)), .overview),
-            ("overview-measuring", model(["warming": true, "warm_readings": 3, "average": NSNull(), "reading": 58.2, "sensor": "TCMb", "level": 0, "curve_level": 0, "target_rpm": 0],
-                                         smc([1352, 1455], manual: false, top: 58.2, key: "TCMb")), .overview),
-            ("overview-not-running", model(nil, smc([1357, 1462], manual: false, top: 84.1)), .overview),
-            ("sensors", working, .sensors),
-            ("history", working, .history),
+        let overview: [(String, PanelModel)] = [
+            ("overview-working", working),
+            ("overview-aggressive", model(
+                ["profile": "aggressive", "profile_ac": "aggressive", "curve": curve(.aggressive), "average": 84.6, "reading": 85.3, "level": 4,
+                 "curve_level": 4, "target_rpm": 5000, "updated": stamp - 1], smc([4993, 5006], manual: true, top: 85.3))),
+            ("overview-apple", model(with(none, ["profile": "apple", "profile_ac": "apple"]), smc([1357, 1462], manual: false, top: 85.0))),
+            ("overview-high-power", model(
+                with(none, ["profile": "high-power", "profile_ac": "high-power", "average": 101.6, "reading": 103.4, "updated": stamp - 3]),
+                smc([5212, 5630], manual: false, top: 103.4))),
+            ("overview-low-power", model(
+                with(none, ["profile": "low-power", "profile_ac": "low-power", "average": 66.4, "reading": 67.9, "sensor": "TCMb", "keep_awake": asleep]),
+                smc([0, 0], manual: false, top: 67.9, key: "TCMb"))),
+            ("overview-battery", model(
+                with(none, ["power_source": "battery", "profile": "apple", "average": 63.2, "reading": 64.0, "sensor": "TCMb", "keep_awake": asleep,
+                            "updated": stamp - 4]), smc([0, 0], manual: false, top: 64.0, key: "TCMb"))),
+            ("overview-manual", model(
+                ["average": 79.8, "reading": 80.6, "level": 2, "curve_level": 2, "updated": stamp - 1,
+                 "manual": ["active": true, "percent": 60, "until": stamp + 3492]],
+                smc([3749, 4006], manual: true, top: 80.6), duration: .hour)),
+            ("overview-manual-until-switched-back", model(
+                ["average": 81.2, "reading": 82.0, "level": 2, "curve_level": 2, "manual": ["active": true, "percent": 45, "until": NSNull()]],
+                smc([3150, 3342], manual: true, top: 82.0))),
+            ("overview-manual-ended", model(
+                ["average": 103.9, "reading": 106.2, "level": 6, "curve_level": 5, "target_rpm": -1, "reason": "emergency", "updated": stamp - 1,
+                 "event": ["seq": 9, "type": "manual_off_max_cooling", "time": stamp - 20]], smc([5180, 5590], manual: true, top: 106.2))),
+            ("overview-cool", model(
+                ["average": 52.1, "reading": 52.4, "level": 0, "curve_level": 0, "target_rpm": 0, "keep_awake": asleep, "updated": stamp - 4],
+                smc([0, 0], manual: false, top: 52.4))),
+            ("overview-coming-down", model(
+                ["average": 76.9, "reading": 74.2, "sensor": "TCMb", "down_in": 131, "down_to_rpm": 3200, "updated": stamp - 1],
+                smc([4006, 3991], manual: true, top: 74.2, key: "TCMb"))),
+            ("overview-apple-higher", model(
+                ["average": 70.8, "reading": 72.5, "sensor": "TCMb", "level": 1, "curve_level": 1, "target_rpm": 2500, "fans": byApple,
+                 "updated": stamp - 3], smc([2710, 2930], manual: false, top: 72.5, key: "TCMb"))),
+            ("overview-max-cooling", model(
+                ["average": 101.2, "reading": 105.8, "level": 6, "curve_level": 5, "target_rpm": -1, "reason": "emergency", "updated": stamp - 3],
+                smc([5104, 5512], manual: true, top: 105.8))),
+            ("overview-sensors-failed", model(
+                ["average": NSNull(), "reading": NSNull(), "level": 6, "curve_level": 5, "target_rpm": -1, "reason": "sensors",
+                 "failed_readings": 3, "keep_awake": asleep], SMCSample(fans: smc([5349, 5777], manual: true, top: 0).fans, sensors: []))),
+            ("overview-measuring", model(
+                ["warming": true, "warm_readings": 3, "average": NSNull(), "reading": 58.2, "sensor": "TCMb", "level": 0, "curve_level": 0,
+                 "target_rpm": 0, "keep_awake": asleep], smc([1352, 1455], manual: false, top: 58.2, key: "TCMb"))),
+            ("overview-not-running", model(nil, smc([1357, 1462], manual: false, top: 84.1))),
+            ("overview-old-daemon", model([:], smc([4012, 3994], manual: true, top: 85.0), version: 1)),
         ]
+        var shots = overview.map { Shot(name: $0.0, model: $0.1) }
+        shots.append(Shot(name: "sensors", model: working, tab: .sensors))
+        shots.append(Shot(name: "settings", model: working, settings: true))
+        shots.append(Shot(name: "settings-not-running", model: overview[15].1, settings: true))
+        for (name, range) in [("10min", HistoryRange.tenMinutes), ("1h", .hour), ("6h", .sixHours), ("24h", .day), ("7d", .week)] {
+            shots.append(Shot(name: "history-\(name)", model: working, tab: .history, preset: PanelPreset(historyRange: range)))
+            shots.append(Shot(name: "processes-time-\(name)", model: working, tab: .processes, preset: PanelPreset(processMode: .time, processRange: range)))
+        }
+        shots.append(Shot(name: "history-10min-hover", model: working, tab: .history, preset: PanelPreset(historyHover: 0.62)))
+        shots.append(Shot(name: "history-7d-hover", model: working, tab: .history, preset: PanelPreset(historyRange: .week, historyHover: 0.874)))
+        shots.append(Shot(name: "history-7d-hover-asleep", model: working, tab: .history, preset: PanelPreset(historyRange: .week, historyHover: 0.66)))
+        shots.append(Shot(name: "history-old-daemon-10min", model: overview[16].1, tab: .history, data: PanelData()))
+        shots.append(Shot(name: "history-old-daemon-24h", model: overview[16].1, tab: .history, preset: PanelPreset(historyRange: .day), data: PanelData()))
+        shots.append(Shot(name: "processes-now", model: working, tab: .processes))
+        shots.append(Shot(name: "processes-now-by-memory", model: working, tab: .processes, preset: PanelPreset(processSort: .memory)))
+        shots.append(Shot(name: "processes-now-kinds", model: working, tab: .processes, preset: PanelPreset(selected: 812, hovered: 180)))
+        shots.append(Shot(name: "processes-old-daemon", model: overview[16].1, tab: .processes, data: PanelData()))
+        shots.append(Shot(
+            name: "processes-quit-confirm", model: working, tab: .processes, preset: PanelPreset(selected: 812),
+            sheet: QuitSheet(kind: .confirm, process: processes.processes[0])))
+        shots.append(Shot(
+            name: "processes-quit-confirm-app", model: working, tab: .processes, preset: PanelPreset(selected: 640),
+            sheet: QuitSheet(kind: .confirm, process: processes.processes[4])))
+        shots.append(Shot(
+            name: "processes-force-quit", model: working, tab: .processes, preset: PanelPreset(selected: 812),
+            sheet: QuitSheet(kind: .force, process: processes.processes[0])))
+        shots.append(Shot(
+            name: "processes-quit-stuck", model: working, tab: .processes, preset: PanelPreset(selected: 812),
+            sheet: QuitSheet(kind: .stuck, process: processes.processes[0])))
+        shots.append(Shot(
+            name: "processes-time-24h-hover", model: working, tab: .processes,
+            preset: PanelPreset(processMode: .time, processRange: .day, processHover: 0.09)))
+
         for scheme in [ColorScheme.light, .dark] {
             let suffix = scheme == .dark ? "dark" : "light"
-            for (name, model, tab) in panels {
-                let view = PanelView(model: model, history: history, tab: tab).padding(20)
-                    .background(scheme == .dark ? Color(white: 0.07) : Color(white: 0.86))
-                write(render(view, scheme), to: folder.appendingPathComponent("\(name)-\(suffix).png"))
+            for shot in shots {
+                let view = PanelView(
+                    model: shot.model, history: history, data: shot.data, sheet: shot.sheet, preset: shot.preset, tab: shot.tab,
+                    settings: shot.settings
+                )
+                .padding(20)
+                .background(scheme == .dark ? Color(white: 0.07) : Color(white: 0.86))
+                write(render(view, scheme), to: folder.appendingPathComponent("\(shot.name)-\(suffix).png"))
             }
-            let theme = Theme.of(scheme)
-            let hover = HistoryView(model: working, history: history, t: theme, hover: 0.62).padding(16).background(theme.panel)
-            write(render(hover, scheme), to: folder.appendingPathComponent("history-hover-\(suffix).png"))
         }
-        write(menuBar(panels.map(\.1.menu)), to: folder.appendingPathComponent("menu-bar.png"))
-        print("Rendered to \(folder.path)")
+        write(menuBar(overview.map(\.1.menu)), to: folder.appendingPathComponent("menu-bar.png"))
+        print("Rendered \(shots.count * 2 + 1) images to \(folder.path)")
+    }
+
+    /// Overview, History and Processes from a running daemon: FANCURVE_STATUS, FANCURVE_SOCKET and FANCURVE_DB say where.
+    /// The daemon's clock may not be this Mac's (the simulator's runs ahead), so "now" is the status file's time.
+    static func live(_ folder: URL) {
+        guard let data = FileManager.default.contents(atPath: FancurveStatus.path),
+              let updated = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["updated"] as? Double else {
+            fatalError("no status file at \(FancurveStatus.path)")
+        }
+        let now = Date(timeIntervalSince1970: updated + 1)
+        let status = FancurveStatus.current(from: data, now: now)
+        let rings = RingData(temps5s: RingFile.temps5s(), temps1m: RingFile.temps1m(), events: RingFile.events(), procs: RingFile.procs())
+        let processes = try? DaemonClient.exchange(path: DaemonClient().path, line: "procs")
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let snapshot = processes.flatMap { try? decoder.decode(ProcessSnapshot.self, from: Data($0.utf8)) }
+        // The fans come from the last record: only the daemon talks to the (simulated) SMC.
+        let last = rings.temps5s.last
+        let fans = zip(last?.fans ?? [0, 0], [(1200.0, 5700.0), (1300, 6100)]).map {
+            FanReading(current: $0, target: $0, minimum: $1.0, maximum: $1.1, isManual: (last?.targetRpm ?? 0) != 0)
+        }
+        let reading = status?.reading ?? 0
+        let smc = SMCSample(fans: fans, sensors: [SensorReading(key: status?.sensor ?? "TVD0", value: reading)])
+        let model = PanelModel.make(status: status, smc: smc, fallbackCurve: .standard, now: now)
+        let panelData = PanelData(rings: rings, processes: snapshot)
+        let shots: [(String, PanelTab, PanelPreset)] = [
+            ("overview", .overview, PanelPreset()), ("history-10min", .history, PanelPreset()),
+            ("history-1h", .history, PanelPreset(historyRange: .hour)), ("processes-now", .processes, PanelPreset()),
+            ("processes-time-1h", .processes, PanelPreset(processMode: .time)),
+        ]
+        for scheme in [ColorScheme.light, .dark] {
+            for (name, tab, preset) in shots {
+                let view = PanelView(model: model, history: History(), data: panelData, preset: preset, tab: tab).padding(20)
+                    .background(scheme == .dark ? Color(white: 0.07) : Color(white: 0.86))
+                write(render(view, scheme), to: folder.appendingPathComponent("\(name)-\(scheme == .dark ? "dark" : "light").png"))
+            }
+        }
+        print("Rendered \(shots.count * 2) live images to \(folder.path): status \(status == nil ? "missing" : "ok"), "
+            + "\(snapshot?.processes.count ?? -1) processes, \(rings.temps5s.count)/\(rings.temps1m.count)/\(rings.events.count)/\(rings.procs.count) ring records")
     }
 
     static func render(_ view: some View, _ scheme: ColorScheme) -> NSBitmapImageRep {
@@ -105,7 +427,7 @@ enum Preview {
         let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
         let bitmap = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: Int(host.bounds.width) * 2, pixelsHigh: Int(host.bounds.height) * 2,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
@@ -132,13 +454,12 @@ enum Preview {
             NSRect(x: 0, y: y, width: size.width, height: cell.height).fill()
             for (column, state) in states.enumerated() {
                 let title = MenuBarLabel.title(state, dark: dark, plain: text)
-                let width = title.size().width + (state.warning ? 17 : 0)
+                var image = state.hand ? MenuBarLabel.handImage(title) : nil
+                if state.warning { image = MenuBarLabel.warningImage?.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [text])) }
+                let width = title.size().width + (image == nil ? 0 : 17)
                 let x = cell.width * Double(column) + (cell.width - width) / 2
                 title.draw(at: NSPoint(x: x, y: y + (cell.height - title.size().height) / 2))
-                if state.warning, let image = MenuBarLabel.warningImage {
-                    let tinted = image.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [text])) ?? image
-                    tinted.draw(in: NSRect(x: x + title.size().width + 4, y: y + (cell.height - 13) / 2, width: 13, height: 13))
-                }
+                image?.draw(in: NSRect(x: x + title.size().width + 4, y: y + (cell.height - 13) / 2, width: 13, height: 13))
             }
         }
         NSGraphicsContext.restoreGraphicsState()

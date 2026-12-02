@@ -28,7 +28,7 @@ struct MenuBarStateTests {
         #expect(menu(["average": 70.8, "level": 1, "target_rpm": 2500, "fans": Samples.byApple]).tone == .plain)
     }
 
-    @Test func `red in an emergency`() {
+    @Test func `red at max cooling`() {
         let state = menu(["average": 101.2, "level": 6, "target_rpm": -1, "reason": "emergency"])
         #expect(state.text == "101°")
         #expect(state.tone == .red)
@@ -101,11 +101,12 @@ struct PanelModelTests {
         #expect(model.fans[0].detail == "automatic")
     }
 
-    @Test func `emergency`() {
+    @Test func `max cooling never says emergency`() {
         let model = model(["average": 101.2, "reading": 105.8, "level": 6, "target_rpm": -1, "reason": "emergency"])
         #expect(model.card.tone == .red)
-        #expect(model.card.title == "Emergency: fans at maximum")
-        #expect(model.card.detail == "The chip read 105 °C or more twice in a row. Maximum until it reads below 100 °C.")
+        #expect(model.card.title == "Max cooling: fans at full speed")
+        #expect(model.card.detail == "The chip read 105 °C or more twice in a row. Full speed until it reads below 100 °C.")
+        #expect(!(model.card.title + model.card.detail + model.hand.caption + model.menu.accessibilityLabel).lowercased().contains("emergency"))
         #expect(model.ladder.level == 5)
         #expect(model.ladder.style == .red)
         #expect(model.fans[0].detail == "maximum")
@@ -145,5 +146,157 @@ struct PanelModelTests {
     func `the marker sits inside the band of its temperature`(temperature: Double, band: Double) {
         let position = Ladder.position(of: temperature, on: .standard) * 6
         #expect(position > band && position < band + 1)
+    }
+}
+
+struct ProfileAndManualModelTests {
+    private static var utc: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        return calendar
+    }
+
+    private func model(_ changes: [String: Any] = [:], smc: SMCSample = Samples.smc(manual: true), ended: Date? = nil) -> PanelModel {
+        PanelModel.make(
+            status: Samples.status(Samples.v2(changes)), smc: smc, fallbackCurve: .standard, now: Samples.now, manualEnded: ended,
+            calendar: Self.utc)
+    }
+
+    @Test func `the old daemon keeps today's panel and disables the new controls`() {
+        let model = PanelModel.make(status: Samples.status(), smc: Samples.smc(manual: true), fallbackCurve: .standard, now: Samples.now)
+        #expect(model.card.title == "fancurve holds the fans at 4,000 rpm")
+        #expect(model.link == .outdated)
+        #expect(model.profile.disabled)
+        #expect(model.profile.selected == .moderate)
+        #expect(!model.hand.enabled)
+        #expect(model.hand.caption == "Needs a newer fancurve.")
+        #expect(model.settings.link == .outdated)
+    }
+
+    @Test func `not running disables the controls with its reason`() {
+        let model = PanelModel.make(status: nil, smc: Samples.smc(manual: false, rpm: 1357), fallbackCurve: .standard, now: Samples.now)
+        #expect(model.link == .notRunning)
+        #expect(model.hand.caption == "Needs fancurve running.")
+        #expect(model.profile.disabled)
+    }
+
+    @Test func `a curve profile on the power adapter`() {
+        let model = model()
+        #expect(model.link == .ready)
+        #expect(model.profile == ProfileRow(selected: .moderate, source: "Power adapter", other: "On battery: Apple"))
+        #expect(model.hand.enabled && !model.hand.isManual)
+        #expect(model.hand.percent == 63)
+        #expect(model.hand.tone == .orange)
+        #expect(model.hand.caption == "Drag to set both fans yourself. Moderate pauses until you switch back.")
+        #expect(model.keepingAwake)
+        #expect(model.settings == SettingsModel(ac: .moderate, battery: .apple, keepAwake: true, link: .ready))
+    }
+
+    @Test func `manual on low power says the energy mode stays`() {
+        let model = model(
+            ["profile": "low-power", "profile_ac": "low-power", "curve": NSNull(), "reason": "apple", "level": 0, "curve_level": 0,
+             "target_rpm": 0])
+        #expect(model.hand.caption
+            == "Drag to set both fans yourself. Apple's fan control pauses until you switch back. Low Power Mode stays on.")
+    }
+
+    @Test func `aggressive averages over 15 s and shows its own curve`() {
+        let curve: [String: Any] = [
+            "thresholds": [62, 68, 74, 80, 86], "rpm": [0, 2800, 3500, 4300, 5000, -1], "hysteresis": 4, "hold": 180,
+            "emergency_on": 105, "emergency_off": 100,
+        ]
+        let model = model(["profile": "aggressive", "profile_ac": "aggressive", "curve": curve, "level": 4, "target_rpm": 5000])
+        #expect(model.hero.label == "Average, last 15 s")
+        #expect(model.ladder.labels == ["Apple", "2,800", "3,500", "4,300", "5,000", "Max"])
+        #expect(model.card.title == "fancurve holds the fans at 5,000 rpm")
+        #expect(model.card.detail == "Band 80–86 °C. The fans slow down after 3 min below 76 °C.")
+    }
+
+    @Test func `the shorter wait after a big drop is explained when the daemon has it`() {
+        let curve: [String: Any] = [
+            "thresholds": [68, 75, 82, 88, 94], "rpm": [0, 2500, 3200, 4000, 4800, -1], "hysteresis": 4, "hold": 180, "hold_far": 60,
+            "emergency_on": 105, "emergency_off": 100,
+        ]
+        #expect(model(["curve": curve]).card.detail == "Band 82–88 °C. The fans slow down after 3 min below 78 °C, or 1 min after a big drop.")
+        #expect(model().card.detail == "Band 82–88 °C. The fans slow down after 3 min below 78 °C.")
+    }
+
+    @Test func `after a big drop the countdown counts from the shorter hold`() {
+        let model = model(["average": 60, "down_in": 40.5, "down_to_rpm": 0, "down_hold": 60])
+        #expect(model.card.title == "Back to Apple in 0:39")
+        #expect(model.card.detail == "The average has been below 78 °C for 0:21. If it stays there, the fans slow down.")
+    }
+
+    @Test func `max cooling under an Apple profile still locks the slider`() {
+        let model = model(["profile": "apple", "profile_ac": "apple", "curve": NSNull(), "reason": "emergency", "level": 6, "target_rpm": -1])
+        #expect(model.card.title == "Max cooling: fans at full speed")
+        #expect(!model.hand.enabled)
+        #expect(model.menu.tone == .red)
+    }
+
+    @Test func `the Apple profile leaves the fans to macOS and says what Moderate would do`() {
+        let model = model(
+            ["profile": "apple", "profile_ac": "apple", "curve": NSNull(), "reason": "apple", "level": 0, "curve_level": 0, "target_rpm": 0],
+            smc: Samples.smc(manual: false, rpm: 1357))
+        #expect(model.card.tone == .neutral)
+        #expect(model.card.title == "Apple controls the fans.")
+        #expect(model.card.detail == "This profile leaves them to macOS. Moderate would run them at 4,000 rpm.")
+        #expect(model.profile.text == Profile.apple.body)
+        #expect(model.menu.tone == .plain)
+        #expect(model.level == nil)
+        #expect(model.fans.map(\.control) == ["Apple", "Apple"])
+    }
+
+    @Test func `on battery the card names the profile that comes back`() {
+        let model = model(
+            ["power_source": "battery", "profile": "apple", "curve": NSNull(), "level": 0, "target_rpm": 0, "average": 63.2],
+            smc: Samples.smc(manual: false, rpm: 0))
+        #expect(model.profile.source == "Battery")
+        #expect(model.profile.other == "On power adapter: Moderate")
+        #expect(model.card.title == "Apple controls the fans. They are stopped.")
+        #expect(model.card.detail == "On battery the profile is Apple. Moderate comes back when you plug in.")
+        #expect(model.profile.text == "macOS runs the fans as it would without fancurve. On power adapter the profile is Moderate.")
+    }
+
+    @Test func `manual mode is blue with a hand and a way back`() {
+        let until = Samples.now.timeIntervalSince1970 + 3492
+        let model = model(
+            ["manual": ["active": true, "percent": 60, "until": until], "average": 79.8, "level": 2, "curve_level": 2, "reason": "manual",
+             "target_rpm": 3749],
+            smc: Samples.smc(manual: true, rpm: 3749))
+        #expect(model.menu.tone == .blue && model.menu.hand)
+        #expect(model.card.tone == .blue && model.card.icon == .hand)
+        #expect(model.card.title == "Manual: both fans at 60%")
+        #expect(model.card.detail == "Moderate comes back in 58:12. Max cooling at 105 °C turns manual mode off.")
+        #expect(model.card.button == "Back to Moderate")
+        #expect(model.profile.paused)
+        #expect(model.ladder.style == .would && model.ladder.level == 2)
+        #expect(model.hand.isManual && model.hand.percent == 60 && model.hand.tone == .blue)
+        #expect(model.hand.duration == .hour)
+        #expect(model.hand.until == "Back at 13:51")
+        #expect(model.fans.map(\.control) == ["Manual", "Manual"])
+        #expect(model.fans[0].detail == "target 3,749")
+        #expect(model.fans[0].dot == .blue)
+    }
+
+    @Test func `manual without a timer is paused until switched back`() {
+        let model = model(["manual": ["active": true, "percent": 45, "until": NSNull()]])
+        #expect(model.card.detail == "Moderate is paused until you switch back. Max cooling at 105 °C turns manual mode off.")
+        #expect(model.hand.duration == .untilSwitchBack)
+        #expect(model.hand.until.isEmpty)
+    }
+
+    @Test func `max cooling that ended manual mode says so and locks the slider`() {
+        let event: [String: Any] = ["seq": 4, "type": "manual_off_max_cooling", "time": Samples.now.timeIntervalSince1970 - 60]
+        let model = model(["average": 103.9, "level": 6, "target_rpm": -1, "reason": "emergency", "event": event])
+        #expect(model.card.detail == "The chip read 105 °C or more twice in a row, so manual mode is off. Full speed until it reads below 100 °C, then Moderate.")
+        #expect(!model.hand.enabled)
+        #expect(model.hand.caption == "Turned off at 12:52 by max cooling. You can take over again once the chip reads below 100 °C.")
+        #expect(model.menu.tone == .red && !model.menu.hand)
+    }
+
+    @Test func `max cooling without manual mode only locks the slider`() {
+        let model = model(["average": 101.2, "level": 6, "target_rpm": -1, "reason": "emergency"])
+        #expect(model.hand.caption == "Not available during max cooling. Back once the chip reads below 100 °C.")
     }
 }
