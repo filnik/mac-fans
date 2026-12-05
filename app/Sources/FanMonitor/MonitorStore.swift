@@ -14,7 +14,7 @@ final class MonitorStore {
     private(set) var notice: String?
     @ObservationIgnored var onChange: (() -> Void)?
 
-    @ObservationIgnored private let reader = SMCReader()
+    @ObservationIgnored private let reader = SMCReader.shared
     @ObservationIgnored private let client = DaemonClient()
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var panelOpen = false

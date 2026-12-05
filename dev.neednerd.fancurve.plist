@@ -12,8 +12,8 @@
   <key>RunAtLoad</key><true/>
   <!-- senza limiti di CPU: deve reagire proprio quando il Mac è sotto carico -->
   <key>ProcessType</key><string>Interactive</string>
-  <!-- tempo per rimettere le ventole in automatico prima che launchd lo uccida -->
-  <key>ExitTimeOut</key><integer>20</integer>
+  <!-- tempo per rimettere le ventole in automatico prima che launchd lo uccida (gliene servono al più 12) -->
+  <key>ExitTimeOut</key><integer>30</integer>
   <!-- riparte solo se esce per errore o va in crash, non quando lo si ferma -->
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <!-- il log normale lo scrive fancurve; qui finisce solo un eventuale crash. Li ruota newsyslog -->

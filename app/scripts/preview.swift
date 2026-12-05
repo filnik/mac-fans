@@ -296,6 +296,8 @@ enum Preview {
         var settings = false
         var preset = PanelPreset()
         var sheet: QuitSheet?
+        var donation = false
+        var service = ServiceModel.hidden
         var data = PanelData(rings: Preview.rings, processes: Preview.processes)
     }
 
@@ -386,6 +388,22 @@ enum Preview {
         shots.append(Shot(name: "settings-energy-error-missing", model: overview[19].1, settings: true))
         shots.append(Shot(name: "settings-energy-error-pmset", model: overview[20].1, settings: true))
         shots.append(Shot(name: "settings-energy-error-save", model: overview[21].1, settings: true))
+        let services: [(String, PanelModel, ServiceModel)] = [
+            ("not-installed", overview[15].1, .make(state: .notInstalled, running: false)),
+            ("approval", overview[15].1, .make(state: .needsApproval, running: false)),
+            ("running", working, .make(state: .enabled, running: true)),
+            ("stopped", overview[15].1, .make(state: .enabled, running: false)),
+            ("legacy", working, .make(state: .legacy, running: true)),
+            ("removing", working, .make(state: .enabled, running: true, activity: .removing)),
+            ("problem", overview[15].1, .make(
+                state: .notInstalled, running: false,
+                problem: "Move Fan Monitor to the Applications folder and open it from there: macOS starts the service from where the app is.")),
+        ]
+        for (name, model, service) in services {
+            shots.append(Shot(name: "settings-service-\(name)", model: model, settings: true, service: service))
+        }
+        shots.append(Shot(name: "overview-service-not-installed", model: overview[15].1, service: services[0].2))
+        shots.append(Shot(name: "overview-service-approval", model: overview[15].1, service: services[1].2))
         for (name, range) in [("10min", HistoryRange.tenMinutes), ("1h", .hour), ("6h", .sixHours), ("24h", .day), ("7d", .week)] {
             shots.append(Shot(name: "history-\(name)", model: working, tab: .history, preset: PanelPreset(historyRange: range)))
             shots.append(Shot(name: "processes-time-\(name)", model: working, tab: .processes, preset: PanelPreset(processMode: .time, processRange: range)))
@@ -420,12 +438,16 @@ enum Preview {
         shots.append(Shot(
             name: "processes-time-24h-hover", model: working, tab: .processes,
             preset: PanelPreset(processMode: .time, processRange: .day, processHover: 0.09)))
+        shots.append(Shot(name: "donation", model: working, donation: true))
+        shots.append(Shot(
+            name: "donation-processes", model: working, tab: .processes, preset: PanelPreset(selected: processes.processes[0], details: gradle),
+            donation: true))
 
         for scheme in [ColorScheme.light, .dark] {
             let suffix = scheme == .dark ? "dark" : "light"
             for shot in shots {
                 let view = PanelView(
-                    model: shot.model, history: history, data: shot.data, sheet: shot.sheet, preset: shot.preset, tab: shot.tab,
+                    model: shot.model, history: history, data: shot.data, sheet: shot.sheet, donation: shot.donation, service: shot.service, preset: shot.preset, tab: shot.tab,
                     settings: shot.settings
                 )
                 .padding(20)

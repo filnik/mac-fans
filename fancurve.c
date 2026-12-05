@@ -164,25 +164,65 @@ int step(State *s, float t, double now) {
 // Cosa fare di una ventola in modalità mode (0 auto, 1 manuale, -1 non letta) con target tg, se la curva vuole want:
 // 0 = è già a posto, 2 = resta ad Apple, che in automatico la fa già girare almeno quanto la curva (nel dubbio,
 // più rumoroso), 1 = va scritto. Un target non leggibile (NaN, infinito) non prova niente: si scrive.
-int fan_decision(int mode, float tg, float want) {
+// unlocked: Ftst è a 1 (vedi take_step), macOS ha lasciato le ventole e in automatico non resta nessuna.
+int fan_decision(int mode, float tg, float want, int unlocked) {
   if (!isfinite(tg)) return 1;
   if (mode < 0 && tg >= want - 50) return 0;  // Apple o noi, gira già almeno così: non la si abbassa alla cieca
   if (mode == 1 && fabsf(tg - want) <= 50) return 0;
-  if (mode == 0 && tg >= want - 50) return 2;
+  if (mode == 0 && tg >= want - 50 && !unlocked) return 2;
   return 1;
 }
 
-// Lettura dei sensori, un valore alla volta: tiene il più caldo tra quelli plausibili (10-130 °C). Un sensore che
-// non risponde o dà un valore assurdo conta come guasto; con più di un quarto di guasti la lettura fallisce (-1):
-// i più caldi potrebbero essere proprio quelli.
-typedef struct { float max; int idx, bad, n; } Reading;
-static const Reading READING_START = {-1, -1, 0, 0};
+// --- Ventole che macOS non cede ----------------------------------------------------------------------------------
+// Sui portatili M3 e M4 macOS (thermalmonitord) tiene le ventole: il manuale si scrive solo dopo aver messo la chiave
+// Ftst a 1 e atteso qualche secondo che le lasci. Se entro UNLOCK_MAX secondi non le lascia (sotto carico pesante può
+// non farlo), o se si riprende più di LOST_MAX volte in LOST_WINDOW secondi una ventola che comandavamo, per YIELD_FOR
+// secondi le ventole restano ad Apple: non ci si contende le ventole con macOS. Tranne quando servono al massimo
+// (top): lì la pausa non si prende mai, si ridà tutto e si riprova dal giro dopo.
+// Una ventola rifiutata risulta in errore nello stato: subito se Ftst non c'è, dopo UNLOCK_GRACE secondi se c'è (lo
+// sblocco normale ne dura circa 4).
+enum { UNLOCK_MAX = 30, UNLOCK_GRACE = 10, YIELD_FOR = 600, LOST_MAX = 3, LOST_WINDOW = 300 };
+enum { TAKE_NONE, TAKE_UNLOCK, TAKE_WAIT, TAKE_YIELD };
+// fast: c'è Ftst, si riprova ogni secondo (macOS cede in pochi secondi); senza, ogni giro normale.
+typedef struct { int waiting, lost, fast; double since, until, first; } Take;
+// Dopo aver provato a comandare le ventole. refused: almeno una non ha accettato il manuale; ftst: valore della chiave
+// (-1 se non c'è). TAKE_UNLOCK: mettere Ftst a 1; TAKE_WAIT: riprovare al giro dopo; TAKE_YIELD: ridare tutto ad Apple.
+int take_step(Take *t, int refused, int ftst, int top, double now) {
+  if (!refused) { t->waiting = 0; return TAKE_NONE; }
+  if (!t->waiting) { t->waiting = 1; t->fast = ftst >= 0; t->since = now; return ftst == 0 ? TAKE_UNLOCK : TAKE_WAIT; }
+  if (now - t->since < UNLOCK_MAX) return TAKE_WAIT;
+  t->waiting = 0; t->until = top ? 0 : now + YIELD_FOR;
+  return TAKE_YIELD;
+}
+// Una ventola che comandavamo è tornata in automatico da sola. 1 se è successo troppe volte: ridare tutto ad Apple.
+int take_lost(Take *t, double now) {
+  if (t->lost == 0 || now - t->first > LOST_WINDOW) { t->first = now; t->lost = 0; }
+  if (++t->lost <= LOST_MAX) return 0;
+  t->lost = 0; t->waiting = 0; t->until = now + YIELD_FOR;
+  return 1;
+}
+
+// Lettura dei sensori, un valore alla volta: tiene il più caldo tra quelli plausibili (10-130 °C). Un sensore che non
+// risponde, o che dà 130 °C o più o un non-numero (NaN, più o meno infinito), conta come guasto. Uno a 10 °C o meno è
+// spento: su M2 Pro/Max, M3 e M4 i sensori dei core fermi stanno a 0 o a pochi gradi sopra o sotto, anche un terzo di
+// tutti insieme. La lettura fallisce (-1) con più di un quarto di guasti, perché i più caldi potrebbero essere proprio
+// quelli, o con meno di un terzo di sensori vivi.
+typedef struct { float max; int idx, bad, off, n; } Reading;
+static const Reading READING_START = {-1, -1, 0, 0, 0};
 void reading_add(Reading *r, int ok, float x, int i) {
   r->n++;
-  if (!ok || !(x > 10 && x < 130)) { r->bad++; return; }
+  if (!ok || !isfinite(x) || !(x < 130)) { r->bad++; return; }
+  if (!(x > 10)) { r->off++; return; }
   if (x > r->max) { r->max = x; r->idx = i; }
 }
-float reading_result(const Reading *r) { return r->n == 0 || r->bad * 4 > r->n ? -1 : r->max; }
+int reading_live(const Reading *r) { return r->n - r->bad - r->off; }
+float reading_result(const Reading *r) {
+  int live = reading_live(r);
+  return live == 0 || r->bad * 4 > r->n || live * 3 < r->n ? -1 : r->max;
+}
+// I sensori spenti di un Mac sono sempre quelli. base = i vivi alla prima lettura buona: se poi scendono sotto la metà,
+// l'SMC sta dando 0 su sensori che prima rispondevano, forse proprio i più caldi, e la lettura non vale.
+int reading_lost(const Reading *r, int base) { return reading_live(r) * 2 < base; }
 
 // Lista dei sensori dopo una scansione: quelli trovati ora e, se la scansione ha avuto errori, anche quelli della
 // lista vecchia che questa volta mancano, così un errore di passaggio non toglie un sensore. out: nnew + nold posti.
@@ -400,9 +440,11 @@ const char *parse_command(const char *line, size_t len, Command *c) {
 }
 
 // Un comando valido che in questo momento va rifiutato: il motivo, o NULL. Il manuale non si accende mentre il chip
-// è in emergenza (≥105 °C due volte, non ancora sotto 100): finirebbe al primo giro, con il massimo.
-const char *command_refusal(const Command *c, const State *s) {
-  return c->kind == CMD_MANUAL && s->emergency ? "max-cooling" : NULL;
+// è in emergenza (≥105 °C due volte, non ancora sotto 100): finirebbe al primo giro, con il massimo. E nemmeno su un
+// Mac senza ventole.
+const char *command_refusal(const Command *c, const State *s, int nfans) {
+  if (c->kind != CMD_MANUAL) return NULL;
+  return nfans == 0 ? "no fans" : s->emergency ? "max-cooling" : NULL;
 }
 
 // Chi è amministratore, ricordato per ADMIN_TTL secondi per uid: la domanda vera va a opendirectoryd e può farsi
@@ -733,10 +775,11 @@ typedef struct {
   unsigned ev_seq; int ev_type; double ev_time;
 } Status;
 
-// Ritorna la lunghezza, -1 se buf è troppo piccolo (ne bastano 2 KB).
+// Ritorna la lunghezza, -1 se buf è troppo piccolo (ne bastano 2 KB). Su un Mac senza ventole (nfans = 0) nessuna
+// curva comanda: "curve" null, "reason" "apple", "fans" vuoto.
 int status_json(char *buf, size_t n, const Status *st) {
   const State *s = st->s;
-  const Curve *c = running_curve(st->profile, st->dark);
+  const Curve *c = st->nfans ? running_curve(st->profile, st->dark) : NULL;
   size_t len = 0;
   char key[5] = "";
   for (int i = 0; st->t >= 0 && st->sensor && i < 4 && st->sensor[i]; i++) {  // chiave SMC: solo lettere e cifre nel JSON
@@ -1004,8 +1047,9 @@ static void test_commands(void) {
   assert(!strcmp(parse_command(big, 256, &c), "too long") && !strcmp(parse_command(big, 255, &c), "unknown command"));
   // manuale chiesto in emergenza: rifiutato; gli altri comandi passano
   State hot = {.emergency = 1}, cool = {0};
-  assert(!cmd_err("manual 50 0", &c) && !strcmp(command_refusal(&c, &hot), "max-cooling") && !command_refusal(&c, &cool));
-  assert(!cmd_err("auto", &c) && !command_refusal(&c, &hot) && !cmd_err("profile ac apple", &c) && !command_refusal(&c, &hot));
+  assert(!cmd_err("manual 50 0", &c) && !strcmp(command_refusal(&c, &hot, 2), "max-cooling") && !command_refusal(&c, &cool, 2));
+  assert(!strcmp(command_refusal(&c, &cool, 0), "no fans"));  // Mac senza ventole
+  assert(!cmd_err("auto", &c) && !command_refusal(&c, &hot, 2) && !cmd_err("profile ac apple", &c) && !command_refusal(&c, &hot, 0));
   // amministratori ricordati 5 minuti per uid, i no compresi; poi si richiede
   static AdminCache ac;
   assert(admin_cached(&ac, 501, 100) == -1 && admin_cached(&ac, 0, 100) == -1);
@@ -1211,6 +1255,10 @@ int main(void) {
   // sensori
   assert(is_chip_sensor("Tp00") && is_chip_sensor("TPD0") && is_chip_sensor("TCMb") && is_chip_sensor("TVD0"));
   assert(!is_chip_sensor("TVMX") && !is_chip_sensor("TVmS") && !is_chip_sensor("TVS1") && !is_chip_sensor("TaLP"));
+  // gli altri chip: core E (M1-M4), le quadruple di M1 base, TCMz; i minimi e massimi dall'avvio di Tf no
+  assert(is_chip_sensor("Te05") && is_chip_sensor("Tp2z") && is_chip_sensor("Te3z") && is_chip_sensor("TCMz"));
+  assert(is_chip_sensor("Tf04") && is_chip_sensor("Tf0E") && is_chip_sensor("TfC5") && is_chip_sensor("TfCD"));
+  assert(!is_chip_sensor("Tf06") && !is_chip_sensor("Tf16") && !is_chip_sensor("Tf45") && !is_chip_sensor("Th1z"));
 
   // curva e isteresi; il livello più alto è il massimo
   assert(m->rpm[0] == 0 && m->rpm[NLEVELS - 1] < 0);
@@ -1319,20 +1367,68 @@ int main(void) {
   assert(strstr(fjs, "\"target_rpm\":-1,\"reason\":\"curve\",\"down_in\":40,\"down_to_rpm\":") && strstr(fjs, ",\"down_hold\":60,"));
 
   // ventola: resta ad Apple solo se in automatico gira già almeno quanto la curva
-  assert(fan_decision(0, 4800, 2500) == 2 && fan_decision(0, 2460, 2500) == 2);
-  assert(fan_decision(0, 0, 2500) == 1 && fan_decision(-1, 4800, 2500) == 0 && fan_decision(-1, 1200, 2500) == 1);
-  assert(fan_decision(0, NAN, 2500) == 1 && fan_decision(0, INFINITY, 2500) == 1);
-  assert(fan_decision(1, 2550, 2500) == 0 && fan_decision(1, 3200, 2500) == 1);
-  // lettura dei sensori: valori assurdi e sensori muti contano come guasti; oltre un quarto, lettura fallita
+  assert(fan_decision(0, 4800, 2500, 0) == 2 && fan_decision(0, 2460, 2500, 0) == 2);
+  assert(fan_decision(0, 0, 2500, 0) == 1 && fan_decision(-1, 4800, 2500, 0) == 0 && fan_decision(-1, 1200, 2500, 0) == 1);
+  assert(fan_decision(0, NAN, 2500, 0) == 1 && fan_decision(0, INFINITY, 2500, 0) == 1);
+  assert(fan_decision(1, 2550, 2500, 0) == 0 && fan_decision(1, 3200, 2500, 0) == 1);
+  // con Ftst a 1 nessuna ventola resta in automatico; quelle già nostre non si riscrivono
+  assert(fan_decision(0, 4800, 2500, 1) == 1 && fan_decision(1, 2550, 2500, 1) == 0);
+  // macOS che non cede le ventole: sblocco con Ftst, attesa, poi 10 minuti ad Apple
+  Take tk = {0};
+  assert(take_step(&tk, 0, 0, 0, 100) == TAKE_NONE && !tk.waiting);
+  assert(take_step(&tk, 1, 0, 0, 105) == TAKE_UNLOCK && tk.waiting && tk.fast);
+  assert(take_step(&tk, 1, 1, 0, 106) == TAKE_WAIT && take_step(&tk, 1, 1, 0, 134) == TAKE_WAIT);
+  assert(take_step(&tk, 0, 1, 0, 135) == TAKE_NONE && !tk.waiting && tk.until == 0);  // ha ceduto in tempo
+  assert(take_step(&tk, 1, 0, 0, 200) == TAKE_UNLOCK && take_step(&tk, 1, 1, 0, 229) == TAKE_WAIT);
+  assert(take_step(&tk, 1, 1, 0, 230) == TAKE_YIELD && !tk.waiting && tk.until == 230 + YIELD_FOR);
+  // al massimo (top) la pausa non si prende: dopo l'attesa si ridà tutto e il giro dopo si ricomincia
+  tk = (Take){0};
+  assert(take_step(&tk, 1, -1, 1, 0) == TAKE_WAIT && !tk.fast && take_step(&tk, 1, -1, 1, 29) == TAKE_WAIT);
+  assert(take_step(&tk, 1, -1, 1, 30) == TAKE_YIELD && tk.until == 0 && take_step(&tk, 1, -1, 1, 35) == TAKE_WAIT);
+  tk = (Take){0};  // senza la chiave Ftst (-1), o con Ftst già a 1: si aspetta soltanto
+  assert(take_step(&tk, 1, -1, 0, 0) == TAKE_WAIT && take_step(&tk, 1, -1, 0, 30) == TAKE_YIELD && tk.until == 30 + YIELD_FOR);
+  tk = (Take){0};
+  assert(take_step(&tk, 1, 1, 0, 0) == TAKE_WAIT);
+  // ventole riprese da macOS: tre volte in 5 minuti si riprendono, alla quarta si cede; quelle vecchie non contano
+  tk = (Take){0};
+  assert(!take_lost(&tk, 1000) && !take_lost(&tk, 1100) && !take_lost(&tk, 1200) && take_lost(&tk, 1290));
+  assert(tk.until == 1290 + YIELD_FOR && tk.lost == 0);
+  assert(!take_lost(&tk, 2000) && !take_lost(&tk, 2100) && !take_lost(&tk, 2200) && !take_lost(&tk, 2301) && tk.lost == 1);
+  // lettura dei sensori: sensori muti e valori troppo alti contano come guasti; oltre un quarto, lettura fallita
   Reading r = READING_START;
   for (int i = 0; i < 137; i++) reading_add(&r, 1, 50 + i % 7, i);
-  reading_add(&r, 1, 0, 137);  // TfCB su questo Mac sta fisso a 0
-  assert(reading_result(&r) == 56 && r.bad == 1);
+  reading_add(&r, 1, 0, 137);  // TfCB su questo Mac sta fisso a 0: spento, non guasto
+  assert(reading_result(&r) == 56 && r.bad == 0 && r.off == 1 && reading_live(&r) == 137);
   r = READING_START;
   reading_add(&r, 1, 80, 0); reading_add(&r, 1, 90, 1); reading_add(&r, 0, 0, 2); reading_add(&r, 1, NAN, 3);
-  assert(reading_result(&r) == -1);
+  assert(reading_result(&r) == -1 && r.bad == 2);
   r = READING_START;
   assert(reading_result(&r) == -1);
+  // M4 Pro a riposo: 51 sensori su 160 spenti (0, -4, 3,4 °C) e gli altri vivi, la lettura vale
+  r = READING_START;
+  for (int i = 0; i < 109; i++) reading_add(&r, 1, 40 + i % 9, i);
+  for (int i = 0; i < 51; i++) reading_add(&r, 1, (float[]){0, -4, 3.4f}[i % 3], 109 + i);
+  assert(reading_result(&r) == 48 && r.off == 51 && r.bad == 0);
+  // ...ma con meno di un terzo di sensori vivi no, e nemmeno con 130 °C o più su oltre un quarto
+  r = READING_START;
+  for (int i = 0; i < 9; i++) reading_add(&r, 1, i < 3 ? 60 : 0, i);
+  assert(reading_result(&r) == 60);
+  reading_add(&r, 1, 5, 9);
+  assert(reading_result(&r) == -1);
+  r = READING_START;
+  for (int i = 0; i < 4; i++) reading_add(&r, 1, i < 2 ? 131 : 70, i);
+  assert(reading_result(&r) == -1 && r.bad == 2);
+  // un non-numero è un guasto, mai un sensore spento
+  r = READING_START;
+  reading_add(&r, 1, -INFINITY, 0); reading_add(&r, 1, INFINITY, 1); reading_add(&r, 1, NAN, 2); reading_add(&r, 1, 70, 3);
+  assert(r.bad == 3 && r.off == 0 && reading_result(&r) == -1);
+  // guardia: 160 sensori di cui 109 vivi alla prima lettura (M4 Max); se ne spengono altri, sotto la metà di 109 non vale
+  r = READING_START;
+  for (int i = 0; i < 160; i++) reading_add(&r, 1, i < 55 ? 60 : 0, i);
+  assert(reading_result(&r) == 60 && !reading_lost(&r, 109) && !reading_lost(&r, 0));
+  r = READING_START;
+  for (int i = 0; i < 160; i++) reading_add(&r, 1, i < 54 ? 60 : 0, i);
+  assert(reading_result(&r) == 60 && reading_lost(&r, 109));
   // scansione dei sensori: con errori tiene anche quelli che mancano, senza errori vale la lista nuova
   uint32_t old_keys[] = {1, 2, 3}, found[] = {2, 4}, merged[5];
   assert(merge_keys(old_keys, 3, found, 2, 1, merged) == 4 && merged[2] == 1 && merged[3] == 3);
@@ -1356,6 +1452,10 @@ int main(void) {
                     "\"manual\":{\"active\":false,\"percent\":0,\"until\":null},"
                     "\"keep_awake\":{\"enabled\":true,\"active\":false},\"dark\":false,"
                     "\"event\":{\"seq\":0,\"type\":\"\",\"time\":0.0}}\n"));
+  // Mac senza ventole: nessuna curva comanda, anche con il profilo moderate
+  st.nfans = 0;
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"reason\":\"apple\"") && strstr(js, "\"curve\":null,\"fans\":[],"));
+  st.nfans = 2;
   // in attesa di scendere: quanto manca e dove scenderà (media 77 a 4000 giri -> 3200 tra 130 s)
   warm_up(&s, 85, &now); run(&s, 60, 2, &now);
   st.act = ACT_CURVE; st.t = 60; st.now = now + 50;
@@ -1600,6 +1700,7 @@ static int settings_save(void) {
 // chiave non risponde la scansione è incompleta (scan_complete = 0) e il ciclo la ripete ogni minuto; intanto la
 // lista tiene anche i sensori della scansione prima che questa volta mancano (merge_keys).
 static uint32_t *tkeys; static int ntkeys, scan_complete;
+static int live_base, live_lost;  // reading_lost: i vivi alla prima lettura buona, e se ora sono sotto la metà
 static void collect_tkeys(void) {
   int n = smc_key_count();
   if (n <= 0 || n > 100000) return;  // #KEY assurdo: meglio riprovare che scorrere milioni di chiavi
@@ -1615,23 +1716,94 @@ static void collect_tkeys(void) {
     if (ki.dataType == smc_key("flt ")) keys[found++] = key;
   }
   int total = merge_keys(tkeys, ntkeys, keys, found, errors, merged);
+  if (total != ntkeys && !live_lost) live_base = 0;  // lista cambiata: il riferimento si riprende alla lettura dopo
   free(keys); free(tkeys); tkeys = merged; ntkeys = total;
   scan_complete = !errors;
 }
-// Temperatura più alta dei sensori del chip (reading_add): -1 se più di un quarto non risponde o dà valori assurdi.
+// Temperatura più alta dei sensori del chip (reading_add): -1 se la lettura fallisce (reading_result, reading_lost).
+// Il riferimento dei vivi non si rifà al risveglio: resta quello dell'avvio, così vale anche in DarkWake.
+static Reading last_reading;
 static float max_temp(char which[5]) {
   Reading r = READING_START;
   for (int i = 0; i < ntkeys; i++) { float x = 0; reading_add(&r, !smc_float_key(tkeys[i], &x), x, i); }
   if (r.idx >= 0) smc_name(tkeys[r.idx], which);
-  return reading_result(&r);
+  last_reading = r;
+  float t = reading_result(&r);
+  if (t < 0) return -1;
+  if (!live_base) live_base = reading_live(&r);
+  int lost = reading_lost(&r, live_base);
+  if (lost && !live_lost) logf_("sensori vivi scesi a %d (erano %d): l'SMC dà 0 su sensori che rispondevano, lettura non valida",
+                               reading_live(&r), live_base);
+  if (!lost && live_lost) logf_("sensori vivi di nuovo %d (riferimento %d)", reading_live(&r), live_base);
+  live_lost = lost;
+  return lost ? -1 : t;
 }
 
 static int nfans;
+static Take take;
+static int held[FAN_MAX_COUNT], fan_lost;  // held: in manuale per noi alla fine del giro scorso; fan_lost: una non lo è più
+
+// Cosa si è trovato sull'SMC, per il log dell'avvio e per la prova senza sudo: è la prima cosa da guardare su un Mac
+// mai provato.
+static void smc_summary(char *buf, size_t n) {
+  char k[5] = "";
+  int ftst = fan_ftst(), live = reading_live(&last_reading);
+  if (nfans == 0) snprintf(buf, n, "nessuna ventola (FNum manca o vale 0): solo sensori, storia e processi");
+  else if (fan_md_key(0, k)) snprintf(buf, n, "modalità delle ventole non trovata (né F0md né F0Md): restano ad Apple");
+  else snprintf(buf, n, "modalità in %s (ora %d), %s", k, fan_mode_raw(0),
+                ftst < 0 ? "senza Ftst: manuale diretto" : "con Ftst: macOS tiene le ventole, si sbloccano con Ftst");
+  size_t len = strlen(buf);
+  snprintf(buf + len, n - len, "; sensori vivi %d su %d (spenti %d, guasti %d)", live, last_reading.n, last_reading.off,
+           last_reading.bad);
+}
+
+// Con Ftst a 1 e le ventole da ridare: tutte in manuale al massimo, senza riscrivere quelle che ci sono già.
+static void hold_max(void) {
+  for (int f = 0; f < nfans; f++) {
+    float mx, tg;
+    held[f] = 0;
+    if (fan_clamp(f, 1e9f, &mx)) continue;
+    if (fan_mode(f) == 1 && !fan_value(f, "Tg", &tg) && fabsf(tg - mx) <= 50) continue;
+    fan_manual_unlocked(f, mx);
+  }
+}
+
+// Ridà tutte le ventole ad Apple: ognuna in automatico e subito dopo Ftst a 0. 0 se sono tutte in automatico.
+// Se Ftst non torna a 0 macOS non se le riprende, e in automatico non le comanderebbe nessuno: tornano in manuale al
+// massimo (ftst_stuck). Da lì ogni chiamata riprova prima Ftst, con le ventole ancora al massimo, e le ridà solo se
+// passa; il ciclo richiama a ogni giro finché le ventole sono da ridare.
+static int ftst_stuck;
+static int give_back(void) {
+  int bad = 0;
+  if (ftst_stuck && fan_ftst_clear()) { hold_max(); return -1; }
+  for (int f = 0; f < nfans; f++) { held[f] = 0; if (fan_release(f)) bad = 1; }
+  if (fan_ftst_clear()) {
+    if (!ftst_stuck) logf_("Ftst NON torna a 0: macOS non riprende le ventole. Le tengo in manuale al massimo e riprovo Ftst a ogni giro");
+    ftst_stuck = 1;
+    hold_max();
+    return -1;
+  }
+  if (ftst_stuck) logf_("Ftst di nuovo a 0: ventole ad Apple");
+  ftst_stuck = 0;
+  return bad ? -1 : 0;
+}
+// Come give_back, e l'attesa che macOS ceda le ventole (take_step) riparte da capo.
+static int release_all(void) { take.waiting = 0; return give_back(); }
+
+// La ventola è in manuale con un target almeno pari a want (meno il margine della rilettura).
+static int fan_holds(int f, float want) {
+  float tg;
+  return fan_mode(f) == 1 && !fan_value(f, "Tg", &tg) && tg >= want - 50;
+}
+
 // Porta la ventola a quanto deciso (act: ACT_*; value: i giri della curva, -1 per il massimo, o la percentuale in
-// manuale); 1 se ha scritto, 0 se era già a posto, -1 se non ci è riuscita. *target = i giri chiesti.
+// manuale); 1 se ha scritto, 0 se era già a posto, -1 se non ci è riuscita, -2 se l'SMC non accetta il manuale e la
+// ventola è rimasta ad Apple (take_step). *target = i giri chiesti.
 // *by_apple = 1 se la ventola resta ad Apple perché in automatico gira già almeno quanto la curva. In manuale no:
 // lì l'utente ha chiesto quel valore, non "almeno".
 static int apply(int f, int act, float value, int *by_apple, float *target) {
+  int was_held = held[f];
+  held[f] = 0;
   if (act == ACT_APPLE) {
     if (fan_mode(f) == 0) return 0;
     return fan_release(f) ? -1 : 1;
@@ -1655,10 +1827,34 @@ static int apply(int f, int act, float value, int *by_apple, float *target) {
     if (fan_value(f, "Tg", &tg)) tg = NAN;
     if (mode >= 0 && isfinite(tg)) break;
   }
-  int d = fan_decision(mode, tg, want);
+  if (was_held && mode == 0) fan_lost = 1;
+  int unlocked = fan_ftst() == 1;
+  int d = fan_decision(mode, tg, want, unlocked);
   if (d == 2 && act != ACT_MANUAL) { *by_apple = 1; return 0; }
-  if (d == 0) return 0;
-  return fan_manual(f, want) ? -1 : 1;
+  if (d == 0) { held[f] = mode == 1; return 0; }
+  int r = unlocked ? fan_manual_unlocked(f, want) : fan_manual(f, want);
+  held[f] = r == 0;
+  return r == 0 ? 1 : r;
+}
+
+// Con smc_lock, dopo aver provato a comandare le ventole (take_step). refused: almeno una non ha accettato il manuale.
+// Al massimo (ACT_MAX) la pausa di 10 minuti non si prende: si ridà tutto e si riprova dal giro dopo, con una riga
+// sola nel log finché dura (top_said).
+static void take_after(int act, int refused, double now) {
+  static int top_said;
+  int ftst = fan_ftst(), top = act == ACT_MAX;
+  if (!refused) top_said = 0;
+  int todo = fan_lost && !top && take_lost(&take, now) ? TAKE_YIELD : take_step(&take, refused, ftst, top, now);
+  if (todo == TAKE_UNLOCK) {
+    if (!top_said) logf_("macOS tiene le ventole: chiedo lo sblocco (Ftst a 1) e riprovo per %d s", UNLOCK_MAX);
+    if (fan_ftst_set(1) && !top_said) logf_("Ftst non si scrive");
+  } else if (todo == TAKE_YIELD) {
+    int bad = release_all();
+    if (!top) logf_("macOS non cede le ventole: restano ad Apple, riprovo tra %d minuti%s", YIELD_FOR / 60,
+                    bad ? " (NON sono riuscito a ridarle tutte)" : "");
+    else if (!top_said) logf_("macOS non cede le ventole e servono al massimo: niente pausa, riprovo a ogni giro");
+    if (top) top_said = 1;
+  }
 }
 
 static void describe(char *buf, size_t n, int act, const State *s, int profile, int dark, int percent) {
@@ -1984,8 +2180,7 @@ static void on_power(void *ref, io_service_t svc, uint32_t msg, void *arg) {
   } else if (msg == kIOMessageSystemWillSleep) {
     pthread_mutex_lock(&smc_lock);
     asleep = 1; asleep_mono = mono(); asleep_up = uptime();
-    int ok = 1;
-    for (int f = 0; f < nfans; f++) if (fan_release(f)) ok = 0;
+    int ok = !release_all();
     logf_(ok ? "il Mac va in stop: ventole ad Apple" : "il Mac va in stop: NON sono riuscito a ridare tutte le ventole ad Apple");
     awake_set(0); awake = (Awake){0, 0};
     event(EV_SLEEP, 0);
@@ -2023,7 +2218,7 @@ static void follow_profile(void) {
 }
 
 static int last_key = -1, dead, was_warming = 1;
-static double last_log, last_scan, last_cycle;
+static double last_log, last_scan, last_cycle, last_fans;
 
 // Un giro: legge, decide, comanda le ventole, scrive storia, stato e log. -1 se la connessione all'SMC non si riapre.
 static int cycle(void) {
@@ -2033,10 +2228,16 @@ static int cycle(void) {
     collect_tkeys(); last_scan = now;
     if (ntkeys != before) logf_("sensori del chip: %d%s", ntkeys, scan_complete ? "" : " (scansione ancora incompleta)");
   }
+  // Senza ventole si riguarda ogni minuto: se all'avvio l'SMC non era pronto, le trova qui.
+  if (nfans == 0 && now - last_fans >= 60) {
+    last_fans = now;
+    if ((nfans = fan_count()) > 0) logf_("ventole trovate: %d", nfans);
+    if (nfans < 0) nfans = 0;
+  }
   cur_battery = on_battery();
   follow_profile();
   int prof = cur_profile;
-  const Curve *c = running_curve(prof, dark);
+  const Curve *c = nfans ? running_curve(prof, dark) : NULL;  // senza ventole nessuna curva comanda
   float t = max_temp(which);
   // Un DarkWake che torna in stop non manda notifiche: qui si vede solo come un buco. I record da 5 s e da 1 minuto
   // ripartono, così non mescolano le letture di prima con quelle di dopo.
@@ -2054,13 +2255,36 @@ static int cycle(void) {
 
   float value = act == ACT_MANUAL ? (float)manual.percent : act == ACT_CURVE ? c->rpm[s.level] : act == ACT_MAX ? -1 : 0;
   float target0 = 0;
-  int changed = 0, all_bad = t < 0, by_apple = 0;
+  int changed = 0, all_bad = t < 0, by_apple = 0, refused = 0;
+  // macOS non cede le ventole (take_step): fino a take.until restano sue e risultano in errore. Al massimo no: la
+  // pausa non vale, nemmeno una già presa.
+  if (act == ACT_MAX) take.until = 0;
+  int yielded = act != ACT_APPLE && now < take.until;
+  // Con Ftst a 1 le ventole si ridanno tutte insieme e Ftst torna a 0 nello stesso momento (release_all): se non ci
+  // torna restano in manuale al massimo, in errore, e si riprova a ogni giro.
+  int giving = nfans && (yielded || act == ACT_APPLE) && (ftst_stuck || fan_ftst() == 1), was_stuck = ftst_stuck;
+  int gave = giving ? release_all() : 0;
+  if (giving && !gave && !was_stuck) logf_("ventole ad Apple: tolto lo sblocco (Ftst a 0)");
+  fan_lost = 0;
+  int low = 0;
+  static int low_said;
   for (int f = 0; f < nfans; f++) {
     float target = 0;
     fan_apple[f] = 0;
-    int r = apply(f, act, value, &fan_apple[f], &target);
+    int r = giving ? (gave ? -1 : 1) : apply(f, yielded ? ACT_APPLE : act, value, &fan_apple[f], &target);
+    int ftst = fan_ftst();
+    // Rifiutata (-2): si aspetta che macOS la lasci. Con Ftst a 1 anche una ventola in errore fa partire l'attesa:
+    // lì resta in manuale con il massimo scritto o, se nemmeno quello passa, si ridanno tutte subito (low, sotto).
+    if (!giving && (r == -2 || (r < 0 && ftst == 1))) refused = 1;
+    // Con Ftst a 1 una ventola che non ha preso il target, nemmeno il massimo, resta in manuale con quello di prima (da
+    // M1 a M4 di solito lo 0 lasciato da fan_auto) o in automatico: non la comanda nessuno. Finito il giro si ridà
+    // tutto subito (give_back), senza aspettare la fine dello sblocco.
+    if (!giving && r == -1 && ftst == 1 && !fan_holds(f, target)) low = 1;
     by_apple |= fan_apple[f];
-    int err = r < 0;
+    // Una rifiutata è in errore subito se non c'è Ftst da provare, altrimenti passato il tempo di uno sblocco normale;
+    // e lo resta finché non la si comanda davvero.
+    int late = take.waiting && now - take.since >= UNLOCK_GRACE;
+    int err = r == -1 || yielded || (r == -2 && (ftst < 0 || last_err[f] || late));
     if (err && !last_err[f]) logf_("ventola %d: scrittura non riuscita, ora è %s", f, mode_name(f));
     if (!err && last_err[f]) logf_("ventola %d: di nuovo comandata", f);
     last_err[f] = err;
@@ -2071,8 +2295,14 @@ static int cycle(void) {
   // Un minuto (12 giri a 5 s: con letture fallite il ciclo non va a 1 s) senza riuscire né a leggere né a scrivere:
   // se l'SMC non dà nemmeno il numero di ventole la connessione potrebbe essere morta. La riapre; se non si riapre
   // esce con errore e launchd lo rilancia.
+  if (low) {
+    if (!low_said) logf_("con Ftst a 1 una ventola non prende il target: le ridò tutte ad Apple (Ftst a 0) e riprovo");
+    give_back();
+  }
+  low_said = low;
+  if (nfans && !yielded) take_after(act, refused, now);
   if (!all_bad) dead = 0;
-  else if (++dead >= 12 && fan_count() > 0) dead = 0;  // l'SMC risponde: non è la connessione
+  else if (++dead >= 12 && fan_count() >= 0) dead = 0;  // l'SMC risponde: non è la connessione
   else if (dead >= 12) {
     logf_("l'SMC non risponde da un minuto: riapro la connessione");
     IOServiceClose(smc_conn);
@@ -2108,8 +2338,9 @@ static int cycle(void) {
     if (t < 0) snprintf(reading, sizeof reading, "sensori non leggibili");
     else snprintf(reading, sizeof reading, "lettura %.1f °C (%s)", t, which);
     describe(desc, sizeof desc, act, &s, prof, dark, manual.percent);
-    logf_("%s, %s -> %s, giri %.0f/%.0f%s%s%s", avg, reading, desc, ac[0], ac[1],
+    logf_("%s, %s -> %s, giri %.0f/%.0f%s%s%s%s", avg, reading, desc, ac[0], ac[1],
           by_apple ? " (Apple le tiene più alte: restano a lui)" : "", changed ? " (scritto)" : "",
+          yielded ? " (macOS non le cede: restano ad Apple)" : take.waiting ? " (aspetto che macOS le ceda)" : "",
           !dark ? "" : manual.active ? " (Power Nap: manuale sospeso)" : c && !profile_curve(prof) ? " (Power Nap: curva di moderate)" : "");
     last_key = key; last_log = now;
   }
@@ -2219,8 +2450,8 @@ static const char *command(const Command *c) {
     break;
   }
   // Un comando accettato arriva dall'app, cioè da qualcuno davanti al Mac: se la notifica del risveglio completo si
-  // fosse persa, il manuale non resta sospeso per sempre.
-  dark = 0;
+  // fosse persa, il manuale non resta sospeso per sempre. E se macOS non cedeva le ventole, si riprova adesso.
+  dark = 0; take.until = 0;
   return NULL;
 }
 
@@ -2232,7 +2463,7 @@ static int client_request(Client *c, size_t len) {
   if (cmd.kind == CMD_PROCS) { client_reply(c, procs_reply()); return 0; }
   if (!peer_may_change(c->fd)) { client_say(c, "error ", "permission denied"); return 0; }
   pthread_mutex_lock(&smc_lock);
-  err = command_refusal(&cmd, &s);
+  err = command_refusal(&cmd, &s, nfans);
   if (!err) err = command(&cmd);
   pthread_mutex_unlock(&smc_lock);
   if (err) { client_say(c, "error ", err); return 0; }
@@ -2306,10 +2537,12 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[i], "--log") && i + 1 < argc) log_path = argv[++i];
   if (smc_open()) { logf_("AppleSMC non apribile"); return 1; }
   nfans = fan_count();
-  // Uscendo con errore launchd lo rilancia: se l'SMC all'avvio non era pronto, riprova da solo.
-  if (nfans <= 0) { logf_(nfans < 0 ? "numero di ventole non leggibile" : "nessuna ventola trovata (FNum = 0)"); return 1; }
+  // Uscendo con errore launchd lo rilancia: se l'SMC all'avvio non era pronto, riprova da solo. Senza ventole (MacBook
+  // Air) invece resta in funzione per sensori, storia e processi: uscire farebbe ripartire launchd all'infinito.
+  if (nfans < 0) { logf_("numero di ventole non leggibile"); return 1; }
   collect_tkeys();
   settings_load();
+  char found[200];
 
   if (geteuid() != 0) {  // prova senza privilegi: stessa partenza del servizio, nessuna scrittura
     int prof = settings.profile[on_battery()], ended = EV_NONE;
@@ -2320,7 +2553,10 @@ int main(int argc, char **argv) {
     if (warming(&s)) snprintf(avg, sizeof avg, "sensori non leggibili");
     else snprintf(avg, sizeof avg, "media di %d letture %.1f °C", WARM, s.avg);
     printf("senza sudo: %d ventole, %d sensori del chip%s, %s (più caldo: %s), profilo %s -> partirei da: %s\n",
-           nfans, ntkeys, scan_complete ? "" : " (scansione incompleta)", avg, which, PROFILE_ID[prof], desc);
+           nfans, ntkeys, scan_complete ? "" : " (scansione incompleta)", avg, which, PROFILE_ID[prof],
+           nfans ? desc : "niente, non ci sono ventole");
+    smc_summary(found, sizeof found);
+    printf("SMC: %s\n", found);
     return 0;
   }
 
@@ -2350,6 +2586,9 @@ int main(int argc, char **argv) {
   logf_("avvio: %d ventole, %d sensori del chip%s%s", nfans, ntkeys,
         scan_complete ? "" : " (scansione incompleta, riprovo ogni minuto)",
         pm_root ? "" : "; notifiche di stop NON disponibili: durante lo stop le ventole restano come sono");
+  max_temp(which);
+  smc_summary(found, sizeof found);
+  logf_("SMC: %s", found);
   pthread_mutex_unlock(&smc_lock);
 
   double next = 0, last = 0, energy_at = 0;
@@ -2368,7 +2607,7 @@ int main(int argc, char **argv) {
       if (asleep) write_status("asleep");  // resta fresco anche se lo stop annunciato tarda
       // Una lettura al secondo durante la ripartenza (se i sensori rispondono) e in attesa del risveglio, così lo vede
       // subito; altrimenti ogni 5 s.
-      int pause = asleep || (warming(&s) && !s.fails) ? 1 : 5;
+      int pause = asleep || (warming(&s) && !s.fails) || (take.waiting && take.fast) ? 1 : 5;
       int sleeping = asleep;
       pthread_mutex_unlock(&smc_lock);
       if (rc) return 1;
@@ -2390,9 +2629,11 @@ int main(int argc, char **argv) {
 
   // Fermato: l'automatico di Apple funziona (provato il 2 dic), quindi gli ridà il controllo.
   pthread_mutex_lock(&smc_lock);
-  int ok = 1;
-  for (int f = 0; f < nfans; f++)
-    if (fan_release(f)) { ok = 0; logf_("ventola %d: NON sono riuscito a rimetterla in automatico, ora è %s", f, mode_name(f)); }
+  int ok = !release_all();
+  for (int f = 0; f < nfans && !ok; f++)
+    if (fan_mode(f) != 0) logf_("ventola %d: NON sono riuscito a rimetterla in automatico, ora è %s", f, mode_name(f));
+  // Ftst rimasto a 1: uscendo le ventole restano in manuale al massimo, non in automatico dove non le comanda nessuno.
+  if (ftst_stuck) logf_("Ftst è rimasto a 1: ventole lasciate in manuale al massimo. Se non riparto, riavvia il Mac");
   logf_(ok ? "fermato: ventole in automatico" : "fermato con errori: controlla con 'fans'");
   awake_set(0);
   manual_off(&manual); cur_act = ACT_APPLE;

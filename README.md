@@ -47,7 +47,10 @@ and smooths it over about 30 s. This is the default profile, `moderate`:
     then on the curve decides until it gives the fan back;
   - **max cooling:** a reading of 105 °C or more twice in a row means full speed until the chip is below 100 °C;
   - three failed sensor readings in a row also mean full speed (a reading fails when more than a quarter of the
-    sensors don't answer or give impossible values).
+    sensors don't answer or give impossibly high values, or when fewer than a third give a value at all; a sensor
+    at 10 °C or less is one that is switched off, as idle cores are on some chips). The switched-off ones are always
+    the same, so a reading also fails when the sensors that give a value drop below half of those `fancurve` found
+    when it started: an SMC that answers 0 for part of the sensors doesn't go unnoticed.
 - **Sleep:** before the Mac sleeps it hands the fans back to Apple, so they don't keep spinning in a bag.
 - **Wake, including Power Nap:** macOS sends no notification when it wakes for Power Nap (DarkWake), and none when
   it goes back to sleep from one. `fancurve` notices any wake within a second from the system clocks and takes
@@ -100,13 +103,79 @@ are in [PROTOCOL.md](PROTOCOL.md).
 
 ## Requirements
 
-- A Mac with Apple Silicon and fans. Tested on a MacBook Pro 16" M5 Pro (Mac17,8) with macOS 26.5. Other Apple
-  Silicon MacBook Pros, Mac mini and Mac Studio should work (same SMC keys), but they are untested. Intel Macs are
-  not supported.
-- The Xcode Command Line Tools, for the C compiler: `xcode-select --install`.
+- A Mac with Apple Silicon. Tested on a MacBook Pro 16" M5 Pro (Mac17,8) with macOS 26.5; for the others see
+  [Compatibility](#compatibility). Intel Macs are not supported: the code does not compile for them.
+- macOS 14 or later for the disk image and the menu bar app.
+- To build from source, the Xcode Command Line Tools, for the C compiler: `xcode-select --install`.
 - Administrator rights: writing to the SMC needs root.
 
+## Compatibility
+
+Only the MacBook Pro 16" M5 Pro has been tested. The rest comes from SMC dumps of other Macs
+([iSMC](https://github.com/dkorunic/iSMC)) and from the code of tools that drive their fans
+([Stats](https://github.com/exelban/stats), [macos-smc-fan](https://github.com/agoodkind/macos-smc-fan), the Asahi
+Linux `macsmc-hwmon` driver), read in December 2026. `fancurve` asks the SMC what the Mac has instead of assuming
+it, and when the SMC refuses it leaves the fans to Apple and says so.
+
+| Mac | Status | Notes |
+|-----|--------|-------|
+| MacBook Pro 14"/16" M5 Pro, M5 Max | tested (16" M5 Pro) | mode key `F0md`, written directly |
+| MacBook Pro 14" M5, Mac Studio M4 Max, Mac mini M6 | by research | same keys as the tested Mac |
+| MacBook Pro M1, M1 Pro, M1 Max, M2 Pro | by research | mode key `F0Md`, written directly (others do it on M1 Pro) |
+| MacBook Pro M3 Pro/Max, M4, M4 Pro/Max | by research | macOS holds the fans: unlocked with the key `Ftst`, about 5 s each time `fancurve` takes them. Others do it on M4 Pro/Max; on M3 nobody has confirmed it |
+| Mac mini M4, M4 Pro | by research | `F0Md`, no `Ftst`: a direct write is expected to work |
+| Mac mini M1/M2, Mac Studio M1/M2/M3, MacBook Pro M2 and M3 (base), iMac, Mac Pro | unknown | no dump of their fan keys; the sensors of their chips are covered, except M2 Ultra and M3 Ultra |
+| MacBook Air | by research | no fans: `fancurve` only records temperatures and processes, the app says "This Mac has no fans" |
+| Intel | not supported | other value formats (`fpe2`), mode keys (`FS! `) and sensors |
+
+What is known not to be perfect:
+
+- On M3 and M4 laptops macOS may refuse to let go under heavy load, and with macOS 27 on an M4 Pro it was seen
+  taking the fans back after a few seconds. `fancurve` then stops for 10 minutes and the fans stay with Apple;
+  during max cooling it doesn't stop and keeps trying.
+- On those laptops, while `Ftst` is 1 macOS drives no fan, so `fancurve` keeps every fan in manual. If `Ftst` won't
+  go back to 0 when the fans should return to Apple, they stay in manual at full speed (`Ftst NON torna a 0` in the
+  log) until it does or the Mac restarts.
+- The curves are in rpm of the 16" MacBook Pro. Each speed is kept within the fan's own range, so on a Mac mini
+  (maximum 4,900 rpm) the upper levels are simply the maximum, and on a 14" (minimum 2,317) the first level is
+  close to the minimum.
+- The app's texts say "both fans" also on a Mac with one.
+
+On a Mac that has never been tried, look first at `./fans` (fans, limits, mode key, `Ftst`) and at `./fancurve`
+without `sudo`, which reads everything and writes nothing: it prints the fans, how many chip sensors it found and
+how many give a value, the hottest one and what it would do. After installing, the same facts are in the second
+line of the log (`SMC: …`); `macOS non cede le ventole` and `scrittura non riuscita` are the lines that say the fans
+stayed with Apple.
+
 ## Install
+
+### From the disk image
+
+1. Download `Fan-Monitor-<version>.dmg` from the [releases](https://github.com/filnik/mac-fans/releases), open it
+   and drag **Fan Monitor** to Applications. It is signed with a Developer ID and notarized by Apple.
+2. Open Fan Monitor from Applications: the chip temperature appears in the menu bar. Click it, then **Set up…** in
+   the footer (or the gear) and **Install…** under *Fan service*.
+3. macOS asks to allow the background item: turn Fan Monitor on in System Settings › General › Login Items &
+   Extensions (**Login Items…** in the app opens it). It takes an administrator. The section then says *Running*.
+
+`fancurve` lives inside the app (`Contents/MacOS/fancurve`) and macOS starts it from there at every boot, as root, so
+keep the app in Applications. To update, replace the app with the new one: the service already running is the old
+one until the Mac restarts, or until you press **Remove** and **Install…** again. Do the same if you move the app.
+
+**Remove** stops the service: `fancurve` hands the fans back to macOS and, if a profile had changed the energy mode,
+first puts back the one it found (that power source's profile becomes Apple). If it cannot, the service stays: try
+again. The app then reads the fans: if macOS stopped `fancurve` before it could hand them back (launchd gives it
+30 s), it says the fans may stay at a fixed speed until the Mac restarts. Restart it then. The settings, the history
+and the logs stay on disk; to delete them:
+
+```sh
+sudo rm -rf "/Library/Application Support/fancurve" /var/db/fancurve /var/log/fancurve.log* /var/log/fancurve.err
+```
+
+Installed this way there is no `fans` tool and no `newsyslog` rule: the log grows by a few tens of KB a day, and
+`fancurve` itself starts a new file at 50 MB (the old one becomes `fancurve.log.old`).
+
+### From source
 
 ```sh
 git clone https://github.com/filnik/mac-fans.git
@@ -148,6 +217,11 @@ Once installed, the settings and the history survive updates; the chosen profile
 
 To update, `git pull` and run `sudo ./install.sh` again.
 
+Use one way or the other, not both: the two services share the label `dev.neednerd.fancurve`, and a second
+`fancurve` refuses to start. With the `install.sh` service in place, Fan Monitor from the disk image shows *Installed
+with install.sh* and leaves it alone; to let the app install its own, run `sudo ./uninstall.sh` first. The other
+way round, `install.sh` refuses to replace a service installed by the app: remove it from the app's Settings first.
+
 ## Menu bar app
 
 `app/` holds **Fan Monitor**, a small menu bar app (Swift, macOS 14 or later) that shows the chip temperature in the
@@ -166,11 +240,14 @@ administrators only (see [PROTOCOL.md](PROTOCOL.md)). Without `fancurve` it stil
 
 ```sh
 cd app
-scripts/run.sh --open     # builds dist/Fan Monitor.app, signs it for this Mac and starts it
+scripts/run.sh --open     # builds dist/Fan Monitor.app (without fancurve inside), signs it for this Mac and starts it
 swift test                # unit tests
 ```
 
 ## Uninstall
+
+A service installed from the app goes with **Remove** in the app's Settings (see Install). One installed with
+`install.sh`:
 
 ```sh
 sudo ./uninstall.sh
@@ -186,7 +263,7 @@ hand).
 
 ```sh
 cc -O2 -framework IOKit -o fans fans.c
-./fans              # speed, target, maximum and mode of each fan
+./fans              # speed, target, limits and mode of each fan, and which SMC keys this Mac uses
 sudo ./fans max     # all fans to maximum
 sudo ./fans 3000    # all fans to 3000 rpm (kept between each fan's minimum and maximum)
 sudo ./fans auto    # back to Apple's automatic control
@@ -217,8 +294,11 @@ sim/run.sh                                                               # the w
 ```
 
 `sim/run.sh` builds the real `fancurve.c` around a fake SMC, clock, power source and `pmset`, and drives it through
-the socket: profiles, manual mode, max cooling, sleep and Power Nap, the history files, a restart. It needs no
-`sudo` and touches nothing outside a temporary folder; time is virtual, so a run takes a couple of seconds.
+the socket: profiles, manual mode, max cooling, sleep and Power Nap, the history files, a restart. Then it runs
+it against the SMC of other Macs: an M4 laptop that needs `Ftst` (and one whose `Ftst` won't go back to 0), a
+one-fan M1, a MacBook Air without fans, a Mac without the mode key, one that refuses manual mode and one whose
+sensors start answering 0. It needs no `sudo` and touches nothing outside a temporary
+folder; time is virtual, so a run takes a couple of seconds.
 
 | File | What it is |
 |------|------------|
@@ -231,3 +311,51 @@ the socket: profiles, manual mode, max cooling, sleep and Power Nap, the history
 | `dev.neednerd.fancurve.plist` | the launchd service |
 | `dev.neednerd.fancurve.newsyslog.conf` | log rotation: one file a day, three weeks |
 | `app/` | Fan Monitor, the menu bar app |
+| `app/scripts/` | `run.sh` (local build), `release.sh` (the signed disk image), `bundle.sh` (the version), `preview.sh` (renders) |
+| `app/LaunchDaemons/` | the launchd service inside the released app, for `SMAppService` |
+
+## Release
+
+For the maintainer. `app/scripts/release.sh` builds `app/dist/release/Fan Monitor.app` with `fancurve` inside and
+`Fan-Monitor-<version>.dmg`, for Apple Silicon and macOS 14 or later.
+
+Once per Mac:
+
+1. A **Developer ID Application** certificate of the team, which only the Account Holder can create: Xcode › Settings ›
+   Accounts › Manage Certificates… › + › Developer ID Application. `security find-identity -v -p codesigning` then
+   lists `Developer ID Application: <name> (V82MZ523W9)`.
+2. The notary credentials in the keychain, with an app-specific password from account.apple.com (or an App Store
+   Connect API key: `--key AuthKey_<id>.p8 --key-id <id> --issuer <uuid>`):
+
+   ```sh
+   xcrun notarytool store-credentials fan-monitor-notary --apple-id <Apple ID> --team-id V82MZ523W9
+   ```
+
+For each release:
+
+1. Set `VERSION` and raise `BUILD` in `app/scripts/bundle.sh`, the one place they live.
+2. `cd app && swift test && scripts/release.sh`
+3. Try the disk image on another Mac or another user: drag to Applications, Install…, approve, Remove.
+4. Publish `app/dist/release/Fan-Monitor-<version>.dmg`.
+
+What the script does, in order:
+
+1. Checks the signing identity and the notary profile, and stops with instructions if one is missing. It only takes a
+   Developer ID Application identity of `TEAM_ID` (default `V82MZ523W9`) and refuses any other team's;
+   `SIGN_IDENTITY` picks one when there are several, `NOTARY_PROFILE` names another profile.
+2. Builds the app (release, arm64), runs `fancurve`'s unit tests and compiles it with `install.sh`'s flags plus
+   `-arch arm64 -mmacosx-version-min=14.0`.
+3. Puts `fancurve` in `Contents/MacOS` and `app/LaunchDaemons/dev.neednerd.fancurve.plist` in
+   `Contents/Library/LaunchDaemons`, where `SMAppService` looks for it.
+4. Signs `fancurve`, then the app around it, with the hardened runtime and a secure timestamp. No entitlements.
+5. Sends the app to Apple's notary service (`notarytool submit --wait`) and staples the ticket to it.
+6. Builds the disk image with `hdiutil` (the app and a link to /Applications) in a temporary folder, signs it,
+   notarizes it and staples it, then asks `spctl` what Gatekeeper will say. Only then does it move the image to
+   `dist/release/Fan-Monitor-<version>.dmg`: a file with that name is always signed and notarized.
+
+`scripts/release.sh --adhoc` does the same with ad-hoc signatures and without Apple, to try the bundle and the disk
+image on the Mac that built them; its image is `Fan-Monitor-<version>-adhoc-UNSIGNED.dmg`, never the release name. Gatekeeper rejects them anywhere else, and macOS registers a launch daemon only
+from a notarized app (`SMAppService.h`), so **Install…** needs the real build.
+
+Not on the Mac App Store: an App Store app must be sandboxed and may not ask for root (App Review Guideline 2.4.5),
+and the sandbox refuses AppleSMC, so even a read-only edition would have no sensors and no fans to show.

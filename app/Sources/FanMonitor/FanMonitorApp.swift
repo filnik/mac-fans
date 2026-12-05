@@ -11,10 +11,15 @@ struct FanMonitorApp: App {
 
 private struct PanelHost: View {
     let store: MonitorStore
+    let donation: DonationAsker
+    let service: ServiceController
     var body: some View {
-        PanelView(
-            model: store.model, history: store.history, data: store.data, sheet: store.sheet, notice: store.notice,
-            actions: store.actions)
+        var actions = store.actions
+        actions.donate = { donation.answer($0) }
+        actions.service = { service.perform($0) }
+        return PanelView(
+            model: store.model, history: store.history, data: store.data, sheet: store.sheet, donation: donation.showing,
+            notice: store.notice, service: service.model(running: store.model.link != .notRunning), actions: actions)
     }
 }
 
@@ -28,6 +33,8 @@ private final class PanelWindow: NSPanel {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     private let store = MonitorStore()
+    private let donation = DonationAsker()
+    private let service = ServiceController()
     private var item: NSStatusItem!
     private var panel: PanelWindow?
     private var outsideClicks: Any?
@@ -79,9 +86,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let screen = (anchor.screen ?? NSScreen.main)?.visibleFrame ?? anchor.frame
         let x = min(max(anchor.frame.midX - size.width / 2, screen.minX + 8), screen.maxX - size.width - 8)
         panel.setFrame(NSRect(x: x, y: anchor.frame.minY - 8 - size.height, width: size.width, height: size.height), display: true)
+        donation.panelOpened(sheetOpen: store.sheet != nil, menu: store.model.menu)
         panel.makeKeyAndOrderFront(nil)
         panel.invalidateShadow()
         store.setPanelOpen(true)
+        service.panelOpened()
         outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             Task { @MainActor in self?.closePanel() }
         }
@@ -95,6 +104,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         panel?.orderOut(nil)
         item.button?.highlight(false)
         store.setPanelOpen(false)
+        donation.panelClosed()
+        service.panelClosed()
         if let outsideClicks { NSEvent.removeMonitor(outsideClicks) }
         outsideClicks = nil
     }
@@ -110,7 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         panel.isReleasedWhenClosed = false
         panel.onCancel = { [weak self] in self?.closePanel() }
-        let host = NSHostingView(rootView: PanelHost(store: store))
+        let host = NSHostingView(rootView: PanelHost(store: store, donation: donation, service: service))
         host.sizingOptions = []
         panel.contentView = host
         return panel

@@ -247,6 +247,16 @@ struct ProfileAndManualModelTests {
         #expect(model.fans.map(\.control) == ["Apple", "Apple"])
     }
 
+    @Test func `a Mac without fans says so and shows no fan rows`() {
+        let model = model(
+            ["fans": [], "curve": NSNull(), "reason": "apple", "level": 0, "curve_level": 0, "target_rpm": 0],
+            smc: SMCSample(sensors: [SensorReading(key: "TCMb", value: 85)]))
+        #expect(model.card.title == "This Mac has no fans")
+        #expect(model.card.detail == "fancurve records temperatures and processes. The profiles only change the energy mode.")
+        #expect(model.fans.isEmpty)
+        #expect(model.level == nil)
+    }
+
     @Test func `on battery the card names the profile that comes back`() {
         let model = model(
             ["power_source": "battery", "profile": "apple", "curve": NSNull(), "level": 0, "target_rpm": 0, "average": 63.2],

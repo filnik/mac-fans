@@ -1,7 +1,12 @@
-// smc.h: lettura e scrittura dell'SMC (il chip che comanda ventole e sensori) sui Mac Apple Silicon.
+// smc.h: lettura e scrittura dell'SMC (il chip che comanda ventole e sensori) sui Mac Apple Silicon. Non sui Mac Intel:
+// lì i giri sono in un altro formato (fpe2) e le chiavi di modalità e sensori sono altre.
 // Usato da fans.c e fancurve.c. Leggere non richiede privilegi, scrivere sì (sudo).
 #ifndef SMC_H
 #define SMC_H
+
+#if !defined(__arm64__) && !defined(__aarch64__)
+#error "mac-fans funziona solo sui Mac Apple Silicon (arm64): sui Mac Intel chiavi e formati dell'SMC sono altri"
+#endif
 
 #include <IOKit/IOKitLib.h>
 #include <math.h>
@@ -19,8 +24,10 @@ typedef struct {
 } SMCKeyData;
 
 enum { SMC_READ = 5, SMC_WRITE = 6, SMC_KEY_AT = 8, SMC_INFO = 9 };
+enum { SMC_NOT_FOUND = 0x84 };
 
 static io_connect_t smc_conn;
+static uint8_t smc_result;  // esito dell'ultima chiamata: 0 ok, SMC_NOT_FOUND se la chiave non esiste, 0xFF se non è partita
 
 static inline int smc_open(void) {
   io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"));
@@ -36,7 +43,8 @@ static inline void smc_name(uint32_t k, char out[5]) { out[0] = k >> 24; out[1] 
 static inline int smc_call(SMCKeyData *in, SMCKeyData *out) {
   size_t sz = sizeof(SMCKeyData);
   kern_return_t r = IOConnectCallStructMethod(smc_conn, 2, in, sizeof(SMCKeyData), out, &sz);
-  return (r != KERN_SUCCESS || out->result) ? -1 : 0;
+  smc_result = r != KERN_SUCCESS ? 0xFF : out->result;
+  return smc_result ? -1 : 0;
 }
 
 static inline int smc_info(uint32_t key, SMCKeyInfo *ki) {
@@ -96,11 +104,14 @@ static inline int smc_key_at(uint32_t i, uint32_t *key) {
   return 0;
 }
 
-// Sensori del chip: core CPU (Tp), GPU (Tg), memoria e fabric del SoC (Tm, Tf), punti caldi (TPD, TCM, TVD, TVV).
-// Restano fuori le chiavi TVM*, TVm*, TVS* e simili: non sono sensori, a riposo stanno ferme su valori tondi (40, 61 °C).
+// Sensori del chip: core CPU (Tp, e Te per i core E da M1 a M4), GPU (Tg), memoria e fabric del SoC (Tm, Tf), punti
+// caldi (TPD, TCM, TVD, TVV). Restano fuori le chiavi TVM*, TVm*, TVS* e simili: non sono sensori, a riposo stanno
+// ferme su valori tondi (40, 61 °C). Fuori anche Tf<cifra>5 e Tf<cifra>6 (M2 Pro/Max, M3, M4, M5 Max): sono il minimo
+// e il massimo toccati dall'avvio, fermi anche a 96 °C con il chip freddo.
 // Usata da fancurve e dall'app Fan Monitor, così contano gli stessi sensori.
 static inline int is_chip_sensor(const char *k) {
-  static const char *prefixes[] = {"Tp", "Tg", "Tm", "Tf", "TPD", "TCM", "TVD", "TVV"};
+  static const char *prefixes[] = {"Tp", "Te", "Tg", "Tm", "Tf", "TPD", "TCM", "TVD", "TVV"};
+  if (k[0] == 'T' && k[1] == 'f' && k[2] >= '0' && k[2] <= '9' && (k[3] == '5' || k[3] == '6')) return 0;
   for (size_t i = 0; i < sizeof prefixes / sizeof *prefixes; i++)
     if (!strncmp(k, prefixes[i], strlen(prefixes[i]))) return 1;
   return 0;
@@ -110,10 +121,11 @@ static inline int is_chip_sensor(const char *k) {
 
 enum { FAN_MAX_COUNT = 4 };
 
-// Numero di ventole (FNum), al massimo FAN_MAX_COUNT; 0 se non ce ne sono, -1 se non leggibile.
+// Numero di ventole (FNum), al massimo FAN_MAX_COUNT; -1 se non leggibile. 0 se non ce ne sono: sui Mac senza ventole
+// (MacBook Air) la chiave FNum non esiste proprio.
 static inline int fan_count(void) {
   int n;
-  if (smc_u8("FNum", &n)) return -1;
+  if (smc_u8("FNum", &n)) return smc_result == SMC_NOT_FOUND ? 0 : -1;
   return n > FAN_MAX_COUNT ? FAN_MAX_COUNT : n;
 }
 
@@ -123,19 +135,47 @@ static inline int fan_value(int f, const char *what, float *out) {
   return smc_float(k, out);
 }
 
-// 0 automatico, 1 manuale, -1 non leggibile.
-static inline int fan_mode(int f) {
-  char k[5]; snprintf(k, sizeof k, "F%dmd", f);
+// La chiave della modalità cambia nome con il Mac: "F0md" (M5, Mac Studio M4) o "F0Md" (da M1 a M4). Si prova sulla
+// ventola 0 e si tiene la lettera ('m' o 'M'); 0 finché nessuna delle due risponde.
+static char fan_md_letter;
+static inline int fan_md_key(int f, char k[5]) {
   int m;
-  return smc_u8(k, &m) ? -1 : m;
+  if (!fan_md_letter) fan_md_letter = !smc_u8("F0md", &m) ? 'm' : !smc_u8("F0Md", &m) ? 'M' : 0;
+  if (!fan_md_letter) return -1;
+  snprintf(k, 5, "F%d%cd", f, fan_md_letter);
+  return 0;
 }
+
+// Il valore della chiave: 0 automatico, 1 manuale, 3 automatico tenuto da macOS (portatili M3 e M4); -1 non leggibile.
+static inline int fan_mode_raw(int f) {
+  char k[5]; int m;
+  return fan_md_key(f, k) || smc_u8(k, &m) ? -1 : m;
+}
+
+// 0 automatico (la comanda Apple: valori 0 e 3), 1 manuale, -1 non leggibile o valore sconosciuto.
+static inline int fan_mode(int f) {
+  int m = fan_mode_raw(f);
+  return m == 3 ? 0 : m == 0 || m == 1 ? m : -1;
+}
+
+// Ftst, sui portatili M3 e M4: a 1 macOS (thermalmonitord) lascia le ventole e il manuale si può scrivere; a 0 se le
+// riprende in pochi secondi. Vale per tutte le ventole insieme: con Ftst a 1 nessuna va lasciata in automatico, perché
+// lì non è provato che qualcuno la comandi. -1 se la chiave non c'è (M1, M2, M5, i fissi) o non si legge.
+static inline int fan_ftst(void) { int v; return smc_u8("Ftst", &v) ? -1 : v; }
+static inline int fan_ftst_set(int on) { uint8_t v = (uint8_t)on; return smc_write("Ftst", "ui8 ", &v, 1); }
 
 // Rimette la ventola in automatico e aspetta fino a mezzo secondo che l'SMC lo confermi. Se la scrittura
 // fallisce ma la ventola risulta già in automatico, va bene lo stesso.
 static inline int fan_auto(int f) {
-  char k[5]; snprintf(k, sizeof k, "F%dmd", f);
-  uint8_t zero = 0;
-  int failed = smc_write(k, "ui8 ", &zero, 1);
+  char k[5], tg[5]; snprintf(tg, sizeof tg, "F%dTg", f);
+  uint8_t zero = 0; float none = 0;
+  int failed = fan_md_key(f, k);
+  // Da M1 a M4 su una ventola già di Apple non si scrive niente (in modalità 3 la tiene macOS). Su M5 sì, come sempre:
+  // lì scrivere 0 azzera anche un target nostro rimasto dal tentativo di prenderla.
+  if (!failed && fan_md_letter == 'M' && fan_mode(f) == 0) return 0;
+  if (!failed) failed = smc_write(k, "ui8 ", &zero, 1);
+  // Da M1 a M4 il target non si azzera da solo: se restasse il nostro, sembrerebbe che Apple la faccia girare così.
+  if (!failed && fan_md_letter == 'M') smc_write(tg, "flt ", &none, 4);
   for (int i = 0;; i++) {
     if (fan_mode(f) == 0) return 0;
     if (failed || i == 5) return -1;
@@ -163,7 +203,10 @@ static inline int fan_clamp(int f, float rpm, float *out) {
 
 // Ridà la ventola ad Apple, con qualche tentativo. Se l'SMC non lo accetta, prova almeno a metterne il
 // target al massimo: meglio rumorosa che ferma in manuale bassa con il chip caldo. 0 se è in automatico.
+// Senza la chiave della modalità non si scrive niente: la ventola non l'abbiamo mai potuta prendere.
 static inline int fan_release(int f) {
+  char md[5];
+  if (fan_md_key(f, md)) return -1;
   for (int i = 0; i < 3; i++) {
     if (!fan_auto(f)) return 0;
     if (i < 2) usleep(200000);
@@ -173,23 +216,56 @@ static inline int fan_release(int f) {
   return -1;
 }
 
-// Ventola in manuale a rpm (limitato tra minimo e massimo). Se qualcosa non va la ridà ad Apple,
-// così non resta mai in manuale con un target sbagliato. 0 ok, -1 errore.
+// Toglie Ftst, se è a 1: macOS si riprende le ventole. Va fatto subito dopo averle rimesse tutte in automatico. 0 se
+// ora non è a 1; se resta a 1 le ventole non vanno lasciate in automatico (fancurve: release_all).
+static inline int fan_ftst_clear(void) {
+  for (int i = 0; i < 3 && fan_ftst() == 1; i++) {
+    if (i) usleep(100000);
+    fan_ftst_set(0);
+  }
+  return fan_ftst() == 1 ? -1 : 0;
+}
+
+// Scrive manuale e target g (già dentro i limiti) e rilegge. 0 ok, -2 se l'SMC non accetta il manuale, -1 se la
+// rilettura non conferma. Non ridà la ventola: lo decide chi chiama.
+static inline int fan_manual_try(int f, float g) {
+  char md[5], tg[5]; snprintf(tg, sizeof tg, "F%dTg", f);
+  if (fan_md_key(f, md)) return -1;
+  // Prima il target: su M5 l'SMC lo accetta già in automatico e il manuale non parte da 0. Da M1 a M4 no: in automatico
+  // quel target lo scrive Apple, e il nostro rimasto lì sembrerebbe suo.
+  if (fan_md_letter == 'm') smc_write(tg, "flt ", &g, 4);
+  uint8_t one = 1;
+  if (smc_write(md, "ui8 ", &one, 1)) return -2;
+  smc_write(tg, "flt ", &g, 4);  // l'esito non conta (su M4 a volte dà errore e il valore passa): decide la rilettura
+  for (int i = 0;; i++) {  // l'SMC può confermare con qualche decimo di ritardo (fino a 0,5 s)
+    float back;
+    if (fan_mode(f) == 1 && !fan_value(f, "Tg", &back) && fabsf(back - g) <= 50) return 0;
+    if (i == 5) return -1;
+    usleep(100000);
+  }
+}
+
+// Ventola in manuale a rpm (limitato tra minimo e massimo). Se qualcosa non va la ridà ad Apple, così non resta mai
+// in manuale con un target sbagliato. 0 ok, -1 errore, -2 se l'SMC non accetta il manuale e la ventola è rimasta ad
+// Apple: sui portatili M3 e M4 macOS la tiene finché Ftst è a 0.
 static inline int fan_manual(int f, float rpm) {
   float g;
-  if (fan_clamp(f, rpm, &g)) { fan_release(f); return -1; }
-  char md[5], tg[5]; snprintf(md, sizeof md, "F%dmd", f); snprintf(tg, sizeof tg, "F%dTg", f);
-  smc_write(tg, "flt ", &g, 4);  // prima il target: se l'SMC lo accetta già in automatico, il manuale non parte da 0
-  uint8_t one = 1;
-  if (!smc_write(md, "ui8 ", &one, 1) && !smc_write(tg, "flt ", &g, 4))
-    for (int i = 0;; i++) {  // rilettura: l'SMC può confermare con qualche decimo di ritardo (fino a 0,5 s)
-      float back;
-      if (fan_mode(f) == 1 && !fan_value(f, "Tg", &back) && fabsf(back - g) <= 50) return 0;
-      if (i == 5) break;
-      usleep(100000);
-    }
-  fan_release(f);
-  return -1;
+  char md[5];
+  if (fan_clamp(f, rpm, &g) || fan_md_key(f, md)) { fan_release(f); return -1; }
+  int r = fan_manual_try(f, g);
+  if (r == -2) return fan_release(f) ? -1 : -2;
+  if (r) fan_release(f);
+  return r;
+}
+
+// Come fan_manual, ma con Ftst a 1: lì la ventola non si ridà, perché in automatico non la comanderebbe nessuno. Se
+// rpm non passa resta in manuale con il massimo scritto (nel dubbio, più rumorosa). -2: la tiene ancora macOS.
+static inline int fan_manual_unlocked(int f, float rpm) {
+  float g, mx;
+  if (fan_clamp(f, rpm, &g) || fan_clamp(f, 1e9f, &mx)) return -1;
+  int r = fan_manual_try(f, g);
+  if (r == -1 && g != mx) fan_manual_try(f, mx);
+  return r;
 }
 
 #endif

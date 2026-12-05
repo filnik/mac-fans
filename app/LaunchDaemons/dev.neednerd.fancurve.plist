@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- fancurve inside Fan Monitor.app, registered with SMAppService: release.sh copies this file to
+       Contents/Library/LaunchDaemons. Same label and keys as ../../dev.neednerd.fancurve.plist (install.sh), so
+       launchd never runs the two together. -->
+  <key>Label</key><string>dev.neednerd.fancurve</string>
+  <!-- relative to the app bundle: only SMAppService understands it -->
+  <key>BundleProgram</key><string>Contents/MacOS/fancurve</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>fancurve</string>
+    <string>--log</string>
+    <string>/var/log/fancurve.log</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>ExitTimeOut</key><integer>30</integer>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <!-- only a crash ends up here. No newsyslog rule comes with the app: fancurve starts a new log at 50 MB -->
+  <key>StandardErrorPath</key><string>/var/log/fancurve.err</string>
+</dict>
+</plist>

@@ -28,6 +28,10 @@ Curves (average temperature → rpm; `-1` = each fan's maximum):
 
 - `moderate` and `aggressive` keep every safety rule: never below Apple, max cooling (internally "emergency": ≥105 °C
   twice in a row, max until < 100 °C), max after 3 failed readings, fans back to Apple before sleep.
+  - A reading fails when more than a quarter of the chip sensors do not answer or give 130 °C or more or a
+    non-number, when fewer than a third give a value above 10 °C, or when the sensors that do are fewer than half of
+    those of the first good reading after the daemon started (the sensors a Mac keeps switched off are always the
+    same ones; the reference is not taken again at wake).
 - The three Apple profiles do nothing to the fans while the Mac is fully awake: they stay with Apple, no max cooling
   of our own. During Power Nap they do not (see below).
 - One profile for the power adapter (`ac`) and one for the battery (`battery`); the default is `moderate` for both,
@@ -74,6 +78,44 @@ Curves (average temperature → rpm; `-1` = each fan's maximum):
   resumes at the full wake if its timer has not expired.
 - Not persisted: a daemon restart goes back to the profile.
 
+## Fans on other Macs
+
+The daemon finds out what the SMC of this Mac offers; it never writes a key it has not found with the expected type.
+
+- **Fan count.** `FNum`, at most 4. On a Mac without fans (MacBook Air) the key does not exist: the daemon stays up
+  with zero fans for the sensors, the history, the processes and the energy-mode profiles. No curve runs and nothing
+  is written to the SMC: the status has `"fans": []`, `"curve": null`, `"reason": "apple"`, level 0, also with
+  `moderate` or `aggressive`; there is no max cooling and `manual` is refused with `error no fans`. The app shows the
+  temperature, the sensors, History and Processes, no fan rows, and the card "This Mac has no fans"; the manual
+  slider is still there and answers "fancurve refused: no fans". Every minute the daemon looks for the fans again,
+  in case the SMC was not ready at boot.
+- **Mode key.** `F<n>md` (M5, Mac Studio M4) or `F<n>Md` (M1 to M4), probed once on fan 0. Values: 0 automatic,
+  1 manual, 3 automatic held by macOS (`thermalmonitord`, M3 and M4 laptops). 0 and 3 both mean "with Apple".
+  With neither key the daemon writes nothing: the fans stay with Apple and show `"error": true`.
+- **Targets.** `F<n>Tg`, `F<n>Mn`, `F<n>Mx`, `F<n>Ac` are `flt` on every Apple Silicon Mac. The SMC does not enforce
+  the limits, the daemon does. On `F<n>Md` Macs it writes the target only after the fan is in manual, and writes 0
+  when it gives the fan back, so a target of ours is never taken for Apple's.
+- **`Ftst` (M3 and M4 laptops).** There macOS holds the fans and refuses manual mode. When a fan refuses, and the key
+  `Ftst` exists, the daemon writes `Ftst = 1` and tries again every second: macOS lets go after about 4 s. While
+  `Ftst` is 1 every fan is ours ("never below Apple" cannot apply: Apple's target is gone), and none is left in
+  automatic, where nobody would drive it. A fan whose target the SMC does not confirm gets its maximum written; if
+  even that does not hold, it would sit in manual at an old target (often 0), so at the end of that cycle all the
+  fans go back to Apple with `Ftst = 0`, in error, and the unlock is tried again. When the fans go back to Apple (Apple profile, level 0, sleep, stop, macOS not yielding)
+  all of them return to automatic and `Ftst = 0` follows at once.
+  - If `Ftst` does not go back to 0, macOS does not take the fans: the daemon puts them in manual at their maximum,
+    with `"error": true`, and tries `Ftst = 0` again every cycle for as long as the fans are to be given back (one
+    log line). Stopped in that state, it leaves them in manual at maximum and exits with an error, so launchd
+    starts it again.
+- **When macOS does not yield.** If a fan still refuses after 30 s (under heavy load macOS may not let go), or macOS
+  takes back a fan we held more than 3 times in 5 minutes, the daemon gives every fan back, clears `Ftst` and leaves
+  them to Apple for 10 minutes: it does not fight macOS. Meanwhile every fan has `"error": true` and `reason`,
+  `level` and `target_rpm` keep saying what the profile asks for. An accepted command ends the wait at once.
+  - During the 30 s a refused fan already has `"error": true`: at once on a Mac without `Ftst`, after 10 s where
+    `Ftst` is being tried (a normal unlock takes about 4), and until the fan is really commanded.
+  - Never at the top level (`level` 6: max cooling or failed sensors): there is no 10-minute pause, and one already
+    running ends. After the 30 s the daemon gives the fans back, clears `Ftst` and starts again at the next cycle,
+    for as long as the level lasts; without `Ftst` that is a new attempt every 5 s.
+
 ## Keep the Mac awake while hot
 
 Setting `keep_awake`, on by default. On the power adapter, while the average is ≥ 68 °C, fancurve holds an
@@ -91,14 +133,14 @@ Nap), only after a full wake: a Mac closed while hot must be able to go back to 
   loop on a client.
 - Error reasons: `malformed` (also: bytes after the newline, or closed before it), `too long`, `timeout`,
   `unknown command`, `unknown power source`, `unknown profile`, `bad value`, `permission denied`, `max-cooling`,
-  `internal`. Parsing is strict: words separated by one space, no leading or trailing spaces, integers in plain
+  `no fans`, `internal`. Parsing is strict: words separated by one space, no leading or trailing spaces, integers in plain
   decimal without sign or leading zeros.
 - Commands:
 
 | request | effect | reply |
 |---------|--------|-------|
 | `profile ac <id>` / `profile battery <id>` | sets that source's profile (saved), ends manual | `ok`, or `error cannot save settings` (nothing changes) |
-| `manual <percent> <seconds>` | manual mode, percent integer 0–100, seconds 0–86400 | `ok`, or `error max-cooling` during max cooling |
+| `manual <percent> <seconds>` | manual mode, percent integer 0–100, seconds 0–86400 | `ok`, or `error max-cooling` during max cooling, or `error no fans` on a Mac without fans |
 | `auto` | ends manual, back to the active profile | `ok` |
 | `keep-awake on` / `keep-awake off` | the setting (saved) | `ok`, or `error cannot save settings` (nothing changes) |
 | `procs` | the processes now, as JSON (below), on one line | `{...}` |
@@ -148,8 +190,10 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
  "event": {"seq": 3, "type": "manual_off_max_cooling", "time": 1796209975.7}}
 ```
 
-- `curve` is the active profile's curve, `null` for the three Apple profiles. Its object gains `"hold_far": 60`
-  next to `"hold": 180`.
+- `curve` is the active profile's curve, `null` for the three Apple profiles and on a Mac without fans. Its object
+  gains `"hold_far": 60` next to `"hold": 180`.
+- `fans`: one object per fan, none on a Mac without fans. `error` is true when the daemon could not command that
+  fan: a failed write, or macOS not yielding it (see Fans on other Macs).
 - `down_hold` (new, next to `down_in` and `down_to_rpm`): the hold in seconds that applies now to the pending drop,
   180 or 60; `null` when nothing is pending. `down_in` and `down_to_rpm` follow the same hold.
 - `reason`, `level`, `curve_level`, `target_rpm` by state:
@@ -203,7 +247,7 @@ records with `time == 0` or times out of order (a record caught mid-write).
     minute: `avg` and `rpm` are means, `reading_min`/`reading_max` the extremes, `target_rpm`, `level` and `profile`
     the last ones, `flags` the union. While warming up `avg` is the mean of the readings so far.
   - With no valid reading in the interval `reading_min` and `reading_max` are 0 (bit 3 is set); `avg` is 0 only if
-    there has never been one; an unreadable fan gives rpm 0.
+    there has never been one; an unreadable fan gives rpm 0, and so does a fan the Mac does not have.
 - `events.ring`, magic `FTEV`, 4,096 records of 16 bytes: `double time`, `uint32 seq`, `uint16 type`
   (0 profile, 1 manual_on, 2 manual_off, 3 manual_off_max_cooling, 4 max_cooling_on, 5 max_cooling_off, 6 sleep,
   7 wake), `uint16 arg` (profile index for 0, percent for 1).

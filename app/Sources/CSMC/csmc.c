@@ -5,6 +5,7 @@ int csmc_open(void) { return smc_open(); }
 int csmc_fan_count(void) { return fan_count(); }
 int csmc_fan_value(int fan, const char *what, float *out) { return fan_value(fan, what, out); }
 int csmc_fan_mode(int fan) { return fan_mode(fan); }
+int csmc_ftst(void) { return fan_ftst(); }
 
 int csmc_scan_sensors(uint32_t *keys, int capacity) {
   int total = smc_key_count(), found = 0;

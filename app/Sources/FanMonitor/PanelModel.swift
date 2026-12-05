@@ -289,6 +289,12 @@ struct PanelModel: Sendable, Equatable {
                         ?? "\(active.name) is paused until you switch back.")
                         + " Max cooling at \(Format.degrees(curve.emergencyOn)) °C turns manual mode off.",
                     button: "Back to \(active.name)")
+            } else if status.fans.isEmpty, smc.fans.isEmpty {
+                // A Mac without fans (MacBook Air): fancurve stays up for the sensors, the history and the processes.
+                level = nil
+                card = StatusCard(
+                    tone: .neutral, icon: .fan, title: "This Mac has no fans",
+                    detail: "fancurve records temperatures and processes. The profiles only change the energy mode.")
             } else if !runsFans, let v2 {
                 let stopped = !smc.fans.isEmpty && smc.fans.allSatisfy { $0.current < 1 }
                 let nearMaximum = !smc.fans.isEmpty && smc.fans.allSatisfy { $0.current >= $0.maximum * 0.9 }

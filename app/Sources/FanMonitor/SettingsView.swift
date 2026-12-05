@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// A profile for each power source and the keep-awake switch, behind the gear in the footer.
+/// A profile for each power source, the keep-awake switch and the fan service, behind the gear in the footer.
 struct SettingsView: View {
     let model: SettingsModel
+    var service = ServiceModel.hidden
     let t: Theme
     let actions: PanelActions
 
@@ -54,6 +55,32 @@ struct SettingsView: View {
                 "On power adapter, while the chip averages 68 °C or more, fancurve stops idle sleep so the fans keep cooling the Mac. "
                     + "Sleeping hot is what caused the wake and sleep loop in Power Nap. The display still turns off, and normal sleep "
                     + "comes back once the chip is cool."
+            }
+            if service.visible {
+                section("Fan service") {
+                    row(height: 44) {
+                        Circle().fill(service.healthy ? t.green : t.amber).frame(width: 7, height: 7).accessibilityHidden(true)
+                        Text(service.title).font(.ui(13)).foregroundStyle(t.fg).lineLimit(1)
+                        Spacer(minLength: 0)
+                        ForEach(service.buttons, id: \.title) { button in
+                            Button { actions.service(button.action) } label: {
+                                Text(button.title).font(.ui(12, button.primary ? .semibold : .medium))
+                                    .foregroundStyle(button.primary ? .white : t.fg)
+                                    .fixedSize()
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 24)
+                                    .background(
+                                        button.primary ? t.manualButton : t.control, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(service.busy)
+                            .opacity(service.busy ? 0.5 : 1)
+                        }
+                    }
+                } note: {
+                    service.note
+                }
             }
         }
     }

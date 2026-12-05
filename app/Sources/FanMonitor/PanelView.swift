@@ -19,6 +19,8 @@ struct PanelActions {
     var setKeepAwake: (Bool) -> Void = { _ in }
     var askQuit: (ProcessEntry, QuitSheet.Kind) -> Void = { _, _ in }
     var answer: (QuitSheet, QuitSheet.Action) -> Void = { _, _ in }
+    var donate: (DonationChoice) -> Void = { _ in }
+    var service: (ServiceModel.Action) -> Void = { _ in }
 }
 
 /// Where each tab starts: the defaults for the app, anything else for the preview renders.
@@ -42,8 +44,12 @@ struct PanelView: View {
     let history: History
     var data = PanelData()
     var sheet: QuitSheet?
+    /// The 1 € question: it waits while the Quit dialog is open and hides at max cooling.
+    var donation = false
     /// A command the daemon refused, shown in the footer for a few seconds.
     var notice: String?
+    /// Installing and removing fancurve, when this build has it inside.
+    var service = ServiceModel.hidden
     var actions = PanelActions()
     var preset = PanelPreset()
     @State var tab = PanelTab.overview
@@ -52,11 +58,12 @@ struct PanelView: View {
 
     var body: some View {
         let t = Theme.of(scheme)
+        let asking = donation && sheet == nil && model.menu.tone != .red
         VStack(spacing: 0) {
             if settings { settingsBar(t) } else { tabs(t).padding(EdgeInsets(top: 12, leading: 12, bottom: 0, trailing: 12)) }
             Group {
                 if settings {
-                    SettingsView(model: model.settings, t: t, actions: actions)
+                    SettingsView(model: model.settings, service: service, t: t, actions: actions)
                 } else {
                     switch tab {
                     case .overview: OverviewView(model: model, t: t, actions: actions) { settings = true }
@@ -66,7 +73,7 @@ struct PanelView: View {
                             model: model, history: history, rings: data.rings, t: t, range: preset.historyRange,
                             hover: preset.historyHover)
                     case .processes:
-                        ProcessesView(model: model, data: data, t: t, actions: actions, preset: preset, dialog: sheet != nil)
+                        ProcessesView(model: model, data: data, t: t, actions: actions, preset: preset, dialog: sheet != nil || asking)
                     }
                 }
             }
@@ -75,6 +82,7 @@ struct PanelView: View {
             footer(t)
         }
         .overlay { if let sheet, tab == .processes, !settings { QuitDialog(sheet: sheet, t: t, actions: actions) } }
+        .overlay { if asking { DonationDialog(t: t, answer: actions.donate) } }
         .frame(width: Self.size.width, height: Self.size.height)
         .background(t.panel)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -117,6 +125,17 @@ struct PanelView: View {
                 HStack(spacing: 7) {
                     Circle().fill(model.footerIsWarning || notice != nil ? t.amber : t.green).frame(width: 7, height: 7)
                     Text(notice ?? model.footer).font(.ui(11)).foregroundStyle(t.fg2).monospacedDigit().lineLimit(1)
+                    if service.needsSetup, !settings {
+                        Button { settings = true } label: {
+                            Text("Set up…").font(.ui(11, .medium)).foregroundStyle(t.fg)
+                                .padding(.horizontal, 8)
+                                .frame(height: 22)
+                                .background(t.control, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Set up the fan service")
+                    }
                 }
                 Spacer(minLength: 0)
                 HStack(spacing: 6) {

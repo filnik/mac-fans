@@ -267,7 +267,7 @@ struct ProcessesView: View {
 }
 
 /// Esc runs `action` instead of reaching the panel, which would close, while `active`.
-private struct EscapeKey: ViewModifier {
+struct EscapeKey: ViewModifier {
     let active: Bool
     let action: () -> Void
     @State private var monitor: Any?

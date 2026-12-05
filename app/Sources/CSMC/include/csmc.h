@@ -12,6 +12,8 @@ int csmc_fan_count(void);
 int csmc_fan_value(int fan, const char *what, float *out);
 // 0 automatic, 1 manual, -1 not readable.
 int csmc_fan_mode(int fan);
+// Ftst (M3 and M4 laptops): 1 while macOS has let the fans go, 0 otherwise, -1 when the key is missing or not readable.
+int csmc_ftst(void);
 // Fills keys with the chip temperature sensors and returns how many there are (at most capacity), -1 on error.
 int csmc_scan_sensors(uint32_t *keys, int capacity);
 // 0 on success.

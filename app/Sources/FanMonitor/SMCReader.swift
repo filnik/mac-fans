@@ -4,6 +4,9 @@ import Foundation
 /// Reads fans and chip sensors from the SMC. An actor because the SMC connection is one shared C global,
 /// and because the key scan (~0.6 s) and a full sensor read (~50 ms) must stay off the main thread.
 actor SMCReader {
+    /// One reader for the whole app: the connection underneath is one C global.
+    static let shared = SMCReader()
+
     private var isOpen = false
     private var sensorKeys: [UInt32] = []
     private var lastScan = Date.distantPast
@@ -13,6 +16,13 @@ actor SMCReader {
         if !isOpen { isOpen = csmc_open() == 0 }
         guard isOpen else { return SMCSample() }
         return SMCSample(fans: fans(), sensors: sensors ? readSensors() : [])
+    }
+
+    /// Who holds the fans, for the check after the service is removed.
+    func handback() -> FanHandback.Reading {
+        if !isOpen { isOpen = csmc_open() == 0 }
+        guard isOpen else { return FanHandback.Reading(modes: [], ftst: -1, readable: false) }
+        return FanHandback.Reading(modes: (0..<max(0, csmc_fan_count())).map { csmc_fan_mode($0) }, ftst: csmc_ftst())
     }
 
     private func fans() -> [FanReading] {

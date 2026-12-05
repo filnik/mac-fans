@@ -8,6 +8,18 @@ set -e
 DIR=$(cd "$(dirname "$0")" && pwd)
 LABEL=dev.neednerd.fancurve
 LOG=/var/log/fancurve.log
+# Il servizio registrato da Fan Monitor (SMAppService) ha la stessa etichetta: da qui non lo si ferma né lo si
+# sostituisce. Lo si riconosce dal programma dentro un'app, o dal fatto che è caricato senza il plist di install.sh.
+managed_by_app() {  # $1: l'uscita di 'launchctl print system/$LABEL'
+  [ -n "$1" ] || return 1
+  printf '%s\n' "$1" | grep -Eq '^[[:space:]]*(program|path) = .*\.app/Contents/' && return 0
+  [ ! -f /Library/LaunchDaemons/$LABEL.plist ]
+}
+if managed_by_app "$(launchctl print system/$LABEL 2>/dev/null)"; then
+  echo "il servizio fancurve in funzione è quello installato dall'app Fan Monitor: non lo tocco."
+  echo "Toglilo prima da Fan Monitor › Settings › Fan service › Remove, poi rilancia install.sh."
+  exit 1
+fi
 BUILD=$(mktemp -d)
 trap 'rm -rf "$BUILD"' EXIT
 

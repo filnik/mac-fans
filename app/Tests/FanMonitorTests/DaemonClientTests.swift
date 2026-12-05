@@ -8,6 +8,7 @@ final class FakeDaemon: @unchecked Sendable {
     private let listener: Int32
     private let lock = NSLock()
     private var received: [String] = []
+    private let stop = StopFlag()
 
     var requests: [String] { lock.withLock { received } }
 
@@ -25,10 +26,18 @@ final class FakeDaemon: @unchecked Sendable {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
         guard bound == 0, listen(listener, 8) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-        Thread.detachNewThread { [weak self, listener] in
+        // The thread owns the listener and closes it itself once stopped: closed from deinit while the thread still
+        // waits in accept, its number could go to the next test's listener, and this thread would take that test's
+        // first connection.
+        Thread.detachNewThread { [weak self, listener, stop, path] in
             while true {
                 let fd = accept(listener, nil, nil)
-                guard fd >= 0 else { return }
+                if stop.isSet || fd < 0 {
+                    if fd >= 0 { close(fd) }
+                    close(listener)
+                    unlink(path)
+                    return
+                }
                 var line = [UInt8]()
                 var byte: UInt8 = 0
                 while line.count < 256, read(fd, &byte, 1) == 1, byte != 10 { line.append(byte) }
@@ -53,9 +62,28 @@ final class FakeDaemon: @unchecked Sendable {
     }
 
     deinit {
-        close(listener)
-        unlink(path)
+        stop.set()
+        FakeDaemon.knock(path)  // wakes the accept, so the thread sees the flag
     }
+
+    private static func knock(_ path: String) {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: Array(path.utf8)) }
+        _ = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        close(fd)
+    }
+}
+
+final class StopFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
 }
 
 struct DaemonClientTests {
