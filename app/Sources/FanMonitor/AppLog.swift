@@ -4,7 +4,7 @@ import os
 /// The app's lines in the unified log, which macOS keeps and trims: no file of ours grows. Subsystem: the bundle id;
 /// one category per area. Only numbers, fixed codes and enum names are `.public`. Anything that comes from outside
 /// (process and app names, paths, argv, error messages) stays private, the default. Never the user's or the Mac's name.
-///   log show --last 1d --predicate 'subsystem == "dev.neednerd.fanmonitor"' --info
+///   /usr/bin/log show --last 1d --predicate 'subsystem == "dev.neednerd.fanmonitor" AND process == "FanMonitor"' --info
 enum AppLog {
     static let subsystem = Bundle.main.bundleIdentifier ?? "dev.neednerd.fanmonitor"
     /// Core Audio: read failures and the microphone's unknown state (S02).

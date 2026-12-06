@@ -45,9 +45,12 @@ Fan Monitor writes to the unified log, under its bundle id, in the categories `a
 `daemon` and `memguard`. Names, paths and macOS's messages show as `<private>`:
 
 ```sh
-log show --last 1d --predicate 'subsystem == "dev.neednerd.fanmonitor"' --info
-log stream --predicate 'subsystem == "dev.neednerd.fanmonitor"' --info
+/usr/bin/log show --last 1d --predicate 'subsystem == "dev.neednerd.fanmonitor" AND process == "FanMonitor"' --info
+/usr/bin/log stream --predicate 'subsystem == "dev.neednerd.fanmonitor" AND process == "FanMonitor"' --info
 ```
+
+The full path matters in zsh, the default shell, where `log` is a built-in command. The process filter leaves out
+the tests and the soak runner, which log under the same subsystem.
 
 The runaway-process guard keeps its own file, `~/Library/Logs/FanMonitor/guard.log`: see
 [Runaway processes](guide/behaviours.md#runaway-processes).

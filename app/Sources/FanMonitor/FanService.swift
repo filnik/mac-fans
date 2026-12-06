@@ -583,7 +583,10 @@ enum ServiceLog {
     }
 
     static func step(_ step: String, _ error: (any Error)?, status: SMAppService.Status) {
-        if let error {
+        if let error, step == "register", status == .requiresApproval {
+            // What a first register does: macOS registered the service and waits for the user in Login Items.
+            AppLog.service.notice("register ok: waiting for approval in Login Items (\(LogCode(error).description, privacy: .public))")
+        } else if let error {
             AppLog.service.error("\(step, privacy: .public) failed: \(LogCode(error).description, privacy: .public), status \(name(status), privacy: .public), \(error.localizedDescription)")
         } else {
             AppLog.service.notice("\(step, privacy: .public) ok: status \(name(status), privacy: .public)")
