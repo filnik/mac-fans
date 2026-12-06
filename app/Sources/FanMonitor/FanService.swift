@@ -177,7 +177,13 @@ enum ServiceReinstall {
         var register: @Sendable () async -> String?
         /// Waits for macOS to have the fans back (`FanHandback.wait`).
         var handback: @Sendable () async -> FanHandback.Reading
+        var pause: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     }
+
+    /// Between the tries of a register that failed, about 10 s in all. Right after unregister, launchd may still be
+    /// taking the old job down: on 6/12 two tries 40 ms apart both failed with SMAppService error 1, and Install three
+    /// seconds later went through.
+    static let retryPauses: [Duration] = [.milliseconds(500), .seconds(1), .seconds(2), .seconds(3), .seconds(4)]
 
     enum Outcome: Sendable, Equatable {
         /// Registered again: enabled, or waiting for the approval.
@@ -197,9 +203,12 @@ enum ServiceReinstall {
         // launchd stops fancurve, which hands the fans back; the new one takes them whatever this reads.
         let last = running ? await system.handback() : nil
         var failure = await system.register()
-        // Waiting for the approval, register throws and the status says so: only the status counts.
-        if failure != nil, await system.state() == .notInstalled {
-            _ = await system.unregister()
+        // Waiting for the approval, register throws and the status says so: only the status counts. Not registered,
+        // it is tried again after a pause; the first time after unregister too, for a service launchd has lost.
+        for (index, pause) in retryPauses.enumerated() {
+            guard failure != nil, await system.state() == .notInstalled else { break }
+            await system.pause(pause)
+            if index == 0 { _ = await system.unregister() }
             failure = await system.register()
         }
         switch await system.state() {

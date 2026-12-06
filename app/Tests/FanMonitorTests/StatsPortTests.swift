@@ -111,11 +111,12 @@ private actor FakeSystem {
         calls.append("handback")
         return reading
     }
+    func pause(_ duration: Duration) { calls.append("pause \(duration.components.seconds)") }
 
     nonisolated var system: ServiceReinstall.System {
         ServiceReinstall.System(
             state: { await self.state() }, unregister: { await self.unregister() }, register: { await self.register() },
-            handback: { await self.handback() })
+            handback: { await self.handback() }, pause: { await self.pause($0) })
     }
 }
 
@@ -170,16 +171,22 @@ struct ServiceUpdateTests {
         }
     }
 
-    @Test func `a register that fails is tried once more and then reported`() async {
+    @Test func `a register that fails is tried again after pauses for about 10 s and then reported`() async {
         let second = FakeSystem(states: [.enabled, .notInstalled, .enabled], registers: ["busy", nil])
         #expect(await ServiceReinstall.run(second.system, running: false) == .registered)
-        #expect(await second.calls == ["state", "unregister", "register", "state", "unregister", "register", "state"])
+        #expect(await second.calls == ["state", "unregister", "register", "state", "pause 0", "unregister", "register", "state"])
+        // As on 6/12: launchd still taking the old job down refuses twice, then the third try goes through.
+        let launchd = FakeSystem(states: [.enabled, .notInstalled, .notInstalled, .enabled], registers: ["error 1", "error 1", nil])
+        #expect(await ServiceReinstall.run(launchd.system, running: true) == .registered)
+        #expect(await launchd.calls.filter { $0.hasPrefix("pause") } == ["pause 0", "pause 1"])
         // Waiting for the approval register throws too: the status counts, and nothing is tried again.
         let approval = FakeSystem(states: [.enabled, .needsApproval], registers: ["needs approval"])
         #expect(await ServiceReinstall.run(approval.system, running: false) == .registered)
         #expect(await approval.calls == ["state", "unregister", "register", "state", "state"])
         let never = FakeSystem(states: [.enabled, .notInstalled], registers: ["refused"])
         #expect(await ServiceReinstall.run(never.system, running: true) == .failed("refused", held: nil))
+        #expect(await never.calls.filter { $0 == "register" }.count == 1 + ServiceReinstall.retryPauses.count)
+        #expect(await never.calls.filter { $0 == "unregister" }.count == 2)
         // Not registered and the fans not seen back with macOS: that is what gets said.
         let held = FakeSystem(states: [.enabled, .notInstalled], registers: ["refused"])
         await held.hold()
