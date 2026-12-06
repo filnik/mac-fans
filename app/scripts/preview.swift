@@ -66,6 +66,16 @@ enum Preview {
             status: changes.flatMap { status($0, version: version) }, smc: smc, fallbackCurve: .standard, now: now, lastDuration: duration)
     }
 
+    /// The Sensors sample: a long translated name, a GPU sensor and an unknown key in the first few rows.
+    static var sensorSample: SMCSample {
+        var sample = smc([4012, 3994], manual: true, top: 85)
+        let focusKeys = ["Tp0y", "Tg0U", "Tp0G"]
+        sample.sensors.removeAll { focusKeys.contains($0.key) }
+        sample.sensors += zip(focusKeys, [84.9, 84.8, 84.7]).map { SensorReading(key: $0, value: $1) }
+        sample.sensors = SMCSample.sorted(sample.sensors)
+        return sample
+    }
+
     // MARK: A week of samples, after the design's own generator
 
     static func noise(_ n: Int) -> Double {
@@ -348,12 +358,13 @@ enum Preview {
         let arguments = CommandLine.arguments.enumerated().filter { index, argument in
             argument != "-AppleLanguages" && CommandLine.arguments[max(index - 1, 0)] != "-AppleLanguages"
         }.map(\.element)
-        guard (2...3).contains(arguments.count) else { fatalError("preview OUTPUT-FOLDER [--live]") }
+        guard (2...3).contains(arguments.count) else { fatalError("preview OUTPUT-FOLDER [--live|--readme]") }
         let folder = URL(fileURLWithPath: arguments[1])
         try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
         if arguments.last == "--live" { return live(folder) }
+        if arguments.last == "--readme" { return readme(folder) }
 
         let byApple = [["by_apple": true, "error": false], ["by_apple": true, "error": false]]
         let none: [String: Any] = ["curve": NSNull(), "level": 0, "curve_level": 0, "target_rpm": 0, "fans": byApple]
@@ -432,12 +443,6 @@ enum Preview {
                 smc([1357, 1462], manual: false, top: 85.0))),
         ]
         var shots = overview.map { Shot(name: $0.0, model: $0.1) }
-        var sensorSample = smc([4012, 3994], manual: true, top: 85)
-        // Put a long translated name, a GPU sensor and an unknown key in the first few rows.
-        let focusKeys = ["Tp0y", "Tg0U", "Tp0G"]
-        sensorSample.sensors.removeAll { focusKeys.contains($0.key) }
-        sensorSample.sensors += zip(focusKeys, [84.9, 84.8, 84.7]).map { SensorReading(key: $0, value: $1) }
-        sensorSample.sensors = SMCSample.sorted(sensorSample.sensors)
         shots.append(Shot(name: "sensors", model: model([:], sensorSample), tab: .sensors, preset: PanelPreset(chip: .m5)))
         shots.append(Shot(name: "settings", model: working, settings: true))
         shots.append(Shot(name: "settings-authorization-refused", model: working, settings: true,
@@ -696,6 +701,189 @@ enum Preview {
         print("Rendered \((shots.count + guards.count + languages.count + serviceStates.count + removalStates.count + 6) * 2 + 2) images to \(folder.path)")
     }
 
+    // MARK: The documentation's images: readme-images.sh sizes them into docs/img
+
+    /// The README hero, the panels the README and docs/guide show, and the menu bar states, light and dark. Every panel
+    /// names sensors as on an M5 and the Processes tab shows Over time, which has no app icons: nothing comes from this Mac.
+    static func readme(_ folder: URL) {
+        let working = model([:], smc([4012, 3994], manual: true, top: 85.0))
+        let notRunning = model(nil, smc([1357, 1462], manual: false, top: 84.1))
+        let byApple = [["by_apple": true, "error": false], ["by_apple": true, "error": false]]
+        let apple = model(
+            ["profile": "apple", "profile_ac": "apple", "curve": NSNull(), "level": 0, "curve_level": 0, "target_rpm": 0, "fans": byApple,
+             "average": 63.2, "reading": 64.0, "sensor": "TCMb"], smc([1357, 1462], manual: false, top: 64.0, key: "TCMb"))
+        let maxCooling = model(
+            ["average": 101.2, "reading": 105.8, "level": 6, "curve_level": 5, "target_rpm": -1, "reason": "emergency", "updated": stamp - 3],
+            smc([5104, 5512], manual: true, top: 105.8))
+        let manual = model(
+            ["average": 79.8, "reading": 80.6, "level": 2, "curve_level": 2, "updated": stamp - 1,
+             "manual": ["active": true, "percent": 60, "until": stamp + 3492]], smc([3749, 4006], manual: true, top: 80.6), duration: .hour)
+        var asking = working
+        asking.call = CallCard(app: "Google Chrome")
+        asking.menu.badge = true
+
+        let m5 = PanelPreset(chip: .m5)
+        var week = m5
+        week.historyRange = .week
+        var overTime = m5
+        overTime.processMode = .time
+        overTime.processRange = .day
+        let updates = UpdateSettings(available: true, canCheck: true, version: AppVersion(version: "0.1.0", build: 1))
+        func panel(
+            _ model: PanelModel, _ tab: PanelTab = .overview, _ preset: PanelPreset = m5, settings: SettingsTab? = nil,
+            service: ServiceModel = .hidden
+        ) -> PanelView {
+            var preset = preset
+            preset.settingsTab = settings
+            return PanelView(
+                model: model, history: history, data: PanelData(rings: rings, processes: processes), service: service, updates: updates,
+                preset: preset, tab: tab, settings: settings != nil)
+        }
+        let panels: [(String, PanelView)] = [
+            ("overview", panel(working)),
+            ("sensors", panel(model([:], sensorSample), .sensors)),
+            ("history", panel(working, .history, week)),
+            ("processes", panel(working, .processes, overTime)),
+            ("overview-by-hand", panel(manual)),
+            ("call-ask", panel(asking)),
+            ("settings-general", panel(working, settings: .general)),
+            ("settings-energy", panel(working, settings: .energy)),
+            ("settings-processes", panel(working, settings: .processes)),
+            ("settings-service", panel(working, settings: .service, service: .make(state: .enabled, running: true))),
+            ("settings-about", panel(working, settings: .about)),
+            ("first-launch-approval", panel(notRunning, service: .make(state: .needsApproval, running: false))),
+        ]
+        let states: [(MenuBarState, String)] = [
+            (apple.menu, String(localized: "Apple runs the fans")), (working.menu, String(localized: "fancurve runs the fans")),
+            (maxCooling.menu, String(localized: "Max cooling")), (manual.menu, String(localized: "By hand")),
+            (asking.menu, String(localized: "An app is using the microphone")), (notRunning.menu, String(localized: "fancurve isn’t running")),
+        ]
+        // Final widths in pixels: the hero 1800 (readme-images.sh makes it a JPEG), each panel with its shadow 600, the menu bar states 2x.
+        let heroScale = 1800 / heroSize.width, panelScale = 600 / (PanelView.size.width + 2 * shadowMargin)
+        for scheme in [ColorScheme.light, .dark] {
+            let suffix = scheme == .dark ? "dark" : "light"
+            for (name, view) in panels {
+                write(shadowed(render(view, scheme, scale: panelScale), scheme, scale: panelScale), to: folder.appendingPathComponent("\(name)-\(suffix).png"))
+            }
+            let heroPanels = [panel(working, .history, week), panel(working, .processes, overTime), panel(working)].map {
+                render($0, scheme, scale: heroScale)
+            }
+            write(hero(heroPanels, item: working.menu, scheme, scale: heroScale), to: folder.appendingPathComponent("hero-\(suffix).png"))
+            write(menuStates(states, scheme), to: folder.appendingPathComponent("menu-bar-\(suffix).png"))
+        }
+        print("Rendered \((panels.count + 2) * 2) documentation images to \(folder.path)")
+    }
+
+    static func srgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
+        NSColor(srgbRed: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
+    }
+
+    /// A transparent bitmap of `size` points at `scale` pixels each, drawn by `body` with the origin at the bottom left.
+    static func canvas(_ size: NSSize, scale: Double = 2, _ body: () -> Void) -> NSBitmapImageRep {
+        let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int((size.width * scale).rounded()), pixelsHigh: Int((size.height * scale).rounded()), bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        bitmap.size = size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        NSGraphicsContext.current?.imageInterpolation = .high
+        body()
+        NSGraphicsContext.restoreGraphicsState()
+        return bitmap
+    }
+
+    /// A panel drawn with the shadow it casts under the menu bar.
+    static func drawPanel(_ panel: NSBitmapImageRep, at origin: NSPoint, _ scheme: ColorScheme) {
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowColor = .black.withAlphaComponent(scheme == .dark ? 0.55 : 0.2)
+        shadow.shadowBlurRadius = 18
+        shadow.shadowOffset = NSSize(width: 0, height: -6)
+        shadow.set()
+        panel.draw(in: NSRect(origin: origin, size: panel.size), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    static let shadowMargin = 24.0
+
+    static func shadowed(_ panel: NSBitmapImageRep, _ scheme: ColorScheme, scale: Double) -> NSBitmapImageRep {
+        canvas(NSSize(width: panel.size.width + shadowMargin * 2, height: panel.size.height + shadowMargin * 2), scale: scale) {
+            drawPanel(panel, at: NSPoint(x: shadowMargin, y: shadowMargin), scheme)
+        }
+    }
+
+    /// Three panels side by side under a strip of menu bar.
+    static let heroSize = NSSize(width: 40 * 2 + PanelView.size.width * 3 + 28 * 2, height: 24 + 8 + PanelView.size.height + 36)
+
+    /// The menu bar item over Overview, beside History and Processes, on a plain gradient.
+    static func hero(_ panels: [NSBitmapImageRep], item: MenuBarState, _ scheme: ColorScheme, scale: Double) -> NSBitmapImageRep {
+        let dark = scheme == .dark
+        let margin = 40.0, gap = 28.0, bar = 24.0, panelSize = PanelView.size, size = heroSize
+        let text = dark ? srgb(0xF5F5F7) : srgb(0x1C1C1E)
+        return canvas(size, scale: scale) {
+            NSGradient(starting: dark ? srgb(0x3B2418) : srgb(0xFAD9BF), ending: dark ? srgb(0x121016) : srgb(0xE6C9E2))!
+                .draw(in: NSRect(origin: .zero, size: size), angle: -90)
+            (dark ? NSColor.black.withAlphaComponent(0.35) : NSColor.white.withAlphaComponent(0.5)).setFill()
+            NSRect(x: 0, y: size.height - bar, width: size.width, height: bar).fill()
+            for (index, panel) in panels.enumerated() {
+                drawPanel(panel, at: NSPoint(x: margin + Double(index) * (panelSize.width + gap), y: 36), scheme)
+            }
+            // The item centred over the last panel, highlighted as when its panel is open.
+            let title = MenuBarLabel.title(item, dark: dark, plain: text)
+            let image = MenuBarLabel.image(item, title: title)
+            let imageWidth = image.map { 13 * $0.size.width / max($0.size.height, 1) } ?? 0
+            let width = title.size().width + (image == nil ? 0 : imageWidth + 4)
+            let centre = margin + Double(panels.count - 1) * (panelSize.width + gap) + panelSize.width / 2
+            let middle = size.height - bar / 2
+            (dark ? NSColor.white.withAlphaComponent(0.18) : NSColor.black.withAlphaComponent(0.1)).setFill()
+            NSBezierPath(roundedRect: NSRect(x: centre - width / 2 - 8, y: middle - 10, width: width + 16, height: 20), xRadius: 6, yRadius: 6).fill()
+            title.draw(at: NSPoint(x: centre - width / 2, y: middle - title.size().height / 2))
+            image?.draw(in: NSRect(x: centre - width / 2 + title.size().width + 4, y: middle - 6.5, width: imageWidth, height: 13))
+            // Wi-Fi, battery and the sample's own time at the right end, as macOS draws them.
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_GB")
+            formatter.dateFormat = "EEE d MMM  HH:mm"
+            let clock = NSAttributedString(
+                string: formatter.string(from: now), attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: text])
+            var x = size.width - 14 - clock.size().width
+            clock.draw(at: NSPoint(x: x, y: middle - clock.size().height / 2))
+            for name in ["battery.75percent", "wifi"] {
+                guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+                    .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular).applying(.init(paletteColors: [text])))
+                else { continue }
+                x -= 16 + symbol.size.width
+                symbol.draw(in: NSRect(x: x, y: middle - symbol.size.height / 2, width: symbol.size.width, height: symbol.size.height))
+            }
+        }
+    }
+
+    /// Each menu bar state on a piece of menu bar, with what it means under it.
+    static func menuStates(_ states: [(MenuBarState, String)], _ scheme: ColorScheme) -> NSBitmapImageRep {
+        let dark = scheme == .dark
+        let cell = NSSize(width: 150, height: 72)
+        let text = dark ? srgb(0xF5F5F7) : srgb(0x1C1C1E)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        return canvas(NSSize(width: cell.width * Double(states.count), height: cell.height)) {
+            for (column, (state, caption)) in states.enumerated() {
+                let centre = cell.width * (Double(column) + 0.5)
+                let chip = NSRect(x: centre - 46, y: cell.height - 34, width: 92, height: 28)
+                (dark ? srgb(0x2A2B31) : srgb(0xE9EAEF)).setFill()
+                NSBezierPath(roundedRect: chip, xRadius: 7, yRadius: 7).fill()
+                let title = MenuBarLabel.title(state, dark: dark, plain: text)
+                var image = MenuBarLabel.image(state, title: title)
+                if state.warning { image = MenuBarLabel.warningImage?.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [text])) }
+                let imageWidth = image.map { 13 * $0.size.width / max($0.size.height, 1) } ?? 0
+                let width = title.size().width + (image == nil ? 0 : imageWidth + 4)
+                title.draw(at: NSPoint(x: centre - width / 2, y: chip.midY - title.size().height / 2))
+                image?.draw(in: NSRect(x: centre - width / 2 + title.size().width + 4, y: chip.midY - 6.5, width: imageWidth, height: 13))
+                NSAttributedString(string: caption, attributes: [
+                    .font: NSFont.systemFont(ofSize: 12), .foregroundColor: dark ? srgb(0x9198A1) : srgb(0x57606A), .paragraphStyle: paragraph,
+                ]).draw(in: NSRect(x: centre - cell.width / 2 + 6, y: 0, width: cell.width - 12, height: chip.minY - 4))
+            }
+        }
+    }
+
     /// Overview, History and Processes from a running daemon: FANCURVE_STATUS, FANCURVE_SOCKET and FANCURVE_DB say where.
     /// The daemon's clock may not be this Mac's (the simulator's runs ahead), so "now" is the status file's time.
     static func live(_ folder: URL) {
@@ -735,7 +923,9 @@ enum Preview {
             + "\(snapshot?.processes.count ?? -1) processes, \(rings.temps5s.count)/\(rings.temps1m.count)/\(rings.events.count)/\(rings.procs.count) ring records")
     }
 
-    static func render(_ view: some View, _ scheme: ColorScheme) -> NSBitmapImageRep {
+    /// `scale`: pixels per point. The documentation's images are drawn at their final size, which keeps text sharp
+    /// and the files small; resizing them afterwards blurs both.
+    static func render(_ view: some View, _ scheme: ColorScheme, scale: Double = 2) -> NSBitmapImageRep {
         let host = NSHostingView(rootView: view.environment(\.colorScheme, scheme))
         host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
         host.frame = NSRect(origin: .zero, size: host.fittingSize)
@@ -744,7 +934,7 @@ enum Preview {
         host.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.25))
         let bitmap = NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: Int(host.bounds.width) * 2, pixelsHigh: Int(host.bounds.height) * 2,
+            bitmapDataPlanes: nil, pixelsWide: Int((host.bounds.width * scale).rounded()), pixelsHigh: Int((host.bounds.height * scale).rounded()),
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
             bytesPerRow: 0, bitsPerPixel: 0)!
         bitmap.size = host.bounds.size

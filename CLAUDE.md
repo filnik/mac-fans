@@ -5,7 +5,7 @@ Fan control for Apple Silicon Macs:
 - `fans`, a CLI;
 - Fan Monitor, a SwiftUI menu bar app in `app/`.
 
-Read `README.md` for what it does and `PROTOCOL.md` before touching anything that crosses the daemon–app boundary.
+Read `README.md` and the user guide in `docs/guide/` for what it does, and `PROTOCOL.md` before touching anything that crosses the daemon–app boundary.
 
 ## Architecture
 
@@ -20,7 +20,13 @@ Read `README.md` for what it does and `PROTOCOL.md` before touching anything tha
 | `app/Sources/CSMC` | read-only C wrappers around `smc.h` |
 | `app/Sources/FanMonitor` | the app |
 | `app/LaunchDaemons/` | the daemon's plist inside the released bundle (`SMAppService.daemon`) |
-| `app/scripts/` | `run.sh` (local build to `app/dist`), `release.sh` (signed and notarized dmg, `--adhoc` for tests), `bundle.sh` (the version, in one place, and the bundle), `icon.sh` + `icon.swift` (the app icon and the dmg window's background, drawn at every build; new art replaces `drawIcon` and `drawBackground`), `preview.sh` + `preview.swift` (render views to PNG without launching the app), `integration.sh` |
+| `app/scripts/` | `run.sh` (local build to `app/dist`), `release.sh` (signed and notarized dmg, `--adhoc` for tests), `bundle.sh` (the version, in one place, and the bundle), `icon.sh` + `icon.swift` (the app icon and the dmg window's background, drawn at every build; new art replaces `drawIcon` and `drawBackground`), `preview.sh` + `preview.swift` (render views to PNG without launching the app), `readme-images.sh` (draws every image of `README.md` and `docs/` into `docs/img`), `integration.sh` |
+| `README.md` | for users: what it does, install, first launch, privacy, the commonest FAQ. Short: depth goes to `docs/` |
+| `docs/README.md` | the documentation index: user guide and developer docs |
+| `docs/guide/` | the user guide: `menu-bar-and-panel.md`, `fans.md` (profiles, curve, By hand), `settings.md` (the five tabs, every control and its default), `behaviours.md` (calls, keep awake, energy mode, runaway processes, notifications, updates, donations, reports), `service.md` (approval, Update, Repair, Remove, when it stops), `compatibility.md` |
+| `docs/FAQ.md` | every entry titled by the symptom, with a **Solution:** and the exact Settings path |
+| `docs/BUILDING.md`, `docs/CLI.md`, `docs/LOGS.md`, `docs/RELEASE.md`, `CONTRIBUTING.md` | build and install from source, the `fans` CLI, the logs, releasing, tests and checks |
+| `docs/img/` | the documentation's images, committed; only `readme-images.sh` writes them |
 
 How `fancurve.c` is laid out:
 1. pure control logic, with its `-DTEST` unit tests near the top: curve, hysteresis, hold, `take_step`, readings;
@@ -184,3 +190,9 @@ The Claude Design canvas **https://claude.ai/artifact/QnimyNPJvqD1SqAMrP2jaQ** m
 - **Panel:** 420×640.
 - **Styles:** theme `t`, `.font(.ui(...))`; dialogs drawn like the Quit confirmation sheet.
 - **New views:** add a preset in `app/scripts/preview.swift` and look at the light and dark PNGs before calling the work finished.
+
+## Docs: keep them true
+
+- A change to what the user sees or what the app does (a control, a default, a state, a wording, a path, a timing) updates `README.md`, `docs/guide/` and `docs/FAQ.md` in the same piece of work, naming things as the English UI does. A README FAQ entry says the same as its `docs/FAQ.md` twin.
+- A UI change that alters what a README or docs screenshot shows reruns `app/scripts/readme-images.sh` and commits `docs/img` with it.
+- Build, CLI, logs and release facts live in `docs/BUILDING.md`, `docs/CLI.md`, `docs/LOGS.md` and `docs/RELEASE.md`; tests and checks in `CONTRIBUTING.md`.

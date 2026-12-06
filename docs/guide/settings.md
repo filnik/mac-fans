@@ -1,0 +1,83 @@
+# Settings
+
+Click the gear at the bottom of the panel. Settings has five tabs, **General**, **Energy**, **Processes**,
+**Service** and **About**; ⌘1 to ⌘5 switch between them and **Back** returns to the panel. The gear opens the tab you
+used last, **Set up…** in the footer opens **Service**, and **Settings…** in the profile menu opens **Energy**.
+Back to the [guide](../README.md#user-guide).
+
+Where each choice is kept matters when you update or remove the app: the service keeps its own in
+`/Library/Application Support/fancurve/settings`, the app keeps the rest in its preferences,
+`dev.neednerd.fanmonitor`. Both survive updates and reinstalls ([FAQ](../FAQ.md#do-my-settings-survive-an-update-or-a-reinstall)).
+
+## General
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../img/settings-general-dark.png">
+  <img src="../img/settings-general-light.png" width="400" alt="Settings, General tab: Language set to System, Keep the Mac awake while it's hot switched on, and Quiet the fans during calls set to Ask">
+</picture>
+
+| Section | Control | Choices | Default | Kept by |
+|---|---|---|---|---|
+| **Language** | **Fan Monitor** | **System**, English, Italiano, Français, Deutsch | **System** | the app |
+| **Sleep** | **Keep the Mac awake while it's hot** | on, off | on | the service |
+| **During calls** | **Quiet the fans** | **Ask**, **Always**, **Off** | **Ask** | the app |
+
+- **Language**: Fan Monitor restarts to change language. **System** follows the Mac's languages, as the per-app
+  language in System Settings does.
+- **Keep the Mac awake while it's hot**: see [keep awake](behaviours.md#keep-the-mac-awake-while-its-hot).
+- **Quiet the fans**: see [calls](behaviours.md#calls).
+
+## Energy
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../img/settings-energy-dark.png">
+  <img src="../img/settings-energy-light.png" width="400" alt="Settings, Energy tab: Profile by power source with Moderate on the power adapter and Apple on battery, and Energy mode Automatic on both">
+</picture>
+
+| Section | Control | Choices | Default | Kept by |
+|---|---|---|---|---|
+| **Profile by power source** | **Power adapter**, **Battery** | **Apple**, **Moderate**, **Aggressive** | **Moderate** on both | the service |
+| **Energy mode** | **Power adapter**, **Battery** | **Automatic**, **Low Power**, **High Power** | what macOS has: nothing changes until you pick | the service |
+
+- `fancurve` switches profile when you plug in or unplug. The screenshot shows Apple chosen for the battery.
+  [Profiles and the curve](fans.md) explains each profile.
+- **Energy mode** is the same setting as in System Settings › Battery: see [energy mode](behaviours.md#energy-mode).
+
+## Processes
+
+<img src="../img/settings-processes-light.png" width="400" alt="Settings, Processes tab: Runaway processes with Stop runaway commands off, Commands to stop set to Only commands from AI agents, and Warn about any process whose memory explodes off">
+
+| Section | Control | Choices | Default | Kept by |
+|---|---|---|---|---|
+| **Runaway processes** | **Stop runaway commands** | on, off | off | the app |
+| | **Commands to stop** | **Only commands from AI agents**, **Any command** | **Only commands from AI agents** | the app |
+| | **Warn about any process whose memory explodes** | on, off | off | the app |
+
+See [runaway processes](behaviours.md#runaway-processes).
+
+## Service
+
+<img src="../img/settings-service-light.png" width="400" alt="Settings, Service tab: Fan service Running with a Remove button, and Updates with Automatic updates, Version 0.1.0 (1) and Check for Updates…">
+
+- **Fan service** shows the state of `fancurve` and the buttons that apply: **Install…**, **Login Items…**,
+  **Update**, **Repair** or **Remove**. See [the fan service](service.md).
+- **Updates**: **Automatic updates**, the app's **Version** and **Check for Updates…**. Off until you allow update
+  checks; see [updates](behaviours.md#updates). A build that isn't the Developer ID release says **Updates are
+  available in the Developer ID release.**
+
+## About
+
+<img src="../img/settings-about-light.png" width="400" alt="Settings, About tab: Fan Monitor Version 0.1.0 (1), Donations with a Donate 1 € button, and Help with Report a Problem…">
+
+- **Fan Monitor** and its **Version**.
+- **Donations**: **Donate 1 €** opens PayPal in your browser. See [donations](behaviours.md#donations).
+- **Help**: **Report a Problem…** prepares a report you read before anything is sent. See
+  [reporting a problem](behaviours.md#reporting-a-problem).
+
+## When a control is grey
+
+- **Needs fancurve running.** The service isn't running: see [the fan service](service.md).
+- **Needs a newer fancurve.** The service is older than the app: **Settings › Service › Update**.
+- **This build of Fan Monitor is not authorized to change settings.** Only the Developer ID release, or a build a
+  source install names with `--trust-app`, may change the service's settings ([building](../BUILDING.md)).
+- **Energy mode**: **This Mac does not report an energy mode for this power source.**

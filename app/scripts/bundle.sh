@@ -12,8 +12,8 @@ SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # make_bundle APP BINARY: a menu bar app, no dock icon, no App Sandbox (a sandboxed app cannot open AppleSMC).
 # The string catalog becomes Contents/Resources/<language>.lproj, where SwiftUI and String(localized:) look.
-# The icon is drawn at every build by icon.sh from icon.swift (about a second the first time, then a tenth): nothing
-# rendered is committed, so the art cannot drift from its source.
+# The icon is drawn at every build by icon.sh from icon.swift (about a second the first time, then a tenth): the bundle
+# never uses a committed render, so the art cannot drift from its source.
 make_bundle() {
   python3 - "$1" "$2" "$VERSION" "$BUILD" "$MIN_MACOS" "$UPDATE_FEED" "$UPDATE_PUBLIC_KEY" "${LANGUAGES[@]}" <<'PY'
 from pathlib import Path

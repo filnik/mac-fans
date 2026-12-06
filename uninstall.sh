@@ -15,7 +15,7 @@ managed_by_app() {  # $1: the output of 'launchctl print system/$LABEL'
 }
 if managed_by_app "$(launchctl print system/$LABEL 2>/dev/null)"; then
   echo "the running fancurve service is the one installed by the Fan Monitor app: I am not touching it."
-  echo "Remove it from Fan Monitor › Settings › Fan service › Remove."
+  echo "Remove it from Fan Monitor › Settings › Service › Remove."
   exit 1
 fi
 # What install.sh put here. Without it the settings and the history are not ours to delete: the app's service may be
@@ -24,7 +24,7 @@ OURS=0
 if [ -f "$PLIST" ] || [ -x "$ROOT/usr/local/libexec/fancurve" ] || [ -f "$ROOT/etc/newsyslog.d/$LABEL.conf" ]; then OURS=1; fi
 if [ $OURS = 0 ] && [ ! -x "$FANS" ]; then
   echo "no fancurve installed by install.sh on this Mac: nothing removed."
-  echo "If the service comes from the Fan Monitor app, remove it from Fan Monitor › Settings › Fan service › Remove."
+  echo "If the service comes from the Fan Monitor app, remove it from Fan Monitor › Settings › Service › Remove."
   exit 1
 fi
 launchctl bootout system/$LABEL 2>/dev/null

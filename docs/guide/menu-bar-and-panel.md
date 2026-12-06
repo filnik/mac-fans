@@ -1,0 +1,120 @@
+# The menu bar and the panel
+
+Fan Monitor lives in the menu bar: a temperature you can click. The click opens a panel with four tabs, **Overview**,
+**Sensors**, **History** and **Processes**. Opening Fan Monitor again from Finder or Spotlight opens the same panel.
+Back to the [guide](../README.md#user-guide).
+
+## The menu bar item
+
+The number is the chip's temperature: the average of the hottest chip sensor over the profile's window (about 30 s
+for Moderate, 15 s for Aggressive). Right after a start or a wake, while `fancurve` is still measuring, it is the
+hottest sensor's reading. Its colour says who runs the fans.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../img/menu-bar-dark.png">
+  <img src="../img/menu-bar-light.png" width="900" alt="Six menu bar items: 63° in black for Apple runs the fans, 84° in orange for fancurve runs the fans, 101° in red for Max cooling, 80° in blue with a hand for By hand, 84° with a red 1 for An app is using the microphone, and 84° with a triangle for fancurve isn't running">
+</picture>
+
+| The menu bar shows | Meaning |
+|---|---|
+| a plain number | Apple runs the fans: the Apple profile, a chip below the curve, or macOS already spinning them faster than the curve would |
+| an orange number | `fancurve` runs the fans above Apple's speed |
+| a red number, or a red **—°** | full speed: **Max cooling**, or the sensors don't answer (**—°**) |
+| a blue number and a hand | **By hand**: you set the fans |
+| a red **1** | a browser or a call app uses the microphone, and **During calls** is **Ask**: the panel asks **Quiet the fans until the call ends?** |
+| a triangle | `fancurve` isn't running: macOS has the fans |
+
+The item is redrawn only when what it shows changes. VoiceOver and the tooltip read the same state in words.
+
+## The panel
+
+The panel is 420 × 640 points, the same for every tab. Its footer has:
+
+- the state of the service, such as **fancurve running, last reading 2 s ago**, or **Waiting for approval** with a
+  **Login Items…** button, or **Set up…** while the service needs installing, approving or updating;
+- the gear, which opens [Settings](settings.md) on the tab you used last;
+- **Quit** (⌘Q), which quits the app. The service keeps running the fans without it.
+
+## Overview
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../img/overview-dark.png">
+  <img src="../img/overview-light.png" width="400" alt="The Overview tab: 84.1 °C average over the last 30 seconds, 85.0 °C now on sensor TVD0, a card saying fancurve holds the fans at 4,000 rpm, the Moderate profile with its six levels, two fans at about 4,000 rpm and the By hand slider">
+</picture>
+
+From the top:
+
+- **The temperature.** On the left the average (**Average, last 30 s**), on the right the current reading and its
+  sensor (**Now on** TVD0). The sensor's name is the chip's, where Fan Monitor knows it.
+- **The card** says what is happening and what comes next. For example **fancurve holds the fans at 4,000 rpm**, with
+  the band it is in and how the fans will come down; **Apple runs the fans**; **Max cooling**; **Measuring after
+  wake**; **Quiet for your call**; **Manual: both fans at 60%**; **fancurve isn't running**. A card that needs a
+  decision carries its button, such as **Back to Moderate** while you set the fans by hand.
+- **Keeping the Mac awake while it's hot**, when [that setting](behaviours.md#keep-the-mac-awake-while-its-hot) is
+  holding off sleep.
+- **Profile**, with the power source in use and the profile menu: **Apple** under **Apple runs the fans**,
+  **Moderate** and **Aggressive** under **fancurve runs the fans**, then **Settings…**, which shows the other power
+  source's profile and opens **Settings › Energy**. [Profiles and the curve](fans.md) explains each one.
+- **The curve**: the profile's six levels, from **Apple** to **Max**, with the temperature where each starts. The
+  filled segment is the level in use and the marker is where the average is. A dashed segment is the level the
+  profile would use while something else has the fans: **By hand**, a quiet call, or a service that isn't running.
+- **The fans**: for each fan its minimum, current and maximum speed (**Min — Current — Max rpm**) and who has it
+  under **Control**: `fancurve` with the curve's speed, **Apple** (automatic), or **Manual** with its target.
+- **By hand**: drag the slider to set both fans yourself, and pick how long in **For**. See
+  [By hand](fans.md#by-hand).
+
+A Mac without fans shows **This Mac has no fans** and no fan rows or slider.
+
+## Sensors
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../img/sensors-dark.png">
+  <img src="../img/sensors-light.png" width="400" alt="The Sensors tab: 140 chip sensors listed hottest first, TVD0 at 85.0 °C on top with a blue bar, then CPU and GPU cores with their SMC keys">
+</picture>
+
+Every chip sensor the SMC reports, hottest first, with a bar from 30 to 110 °C. The top one is `fancurve`'s reading,
+the one the curve follows. Sensors have their names on the chips Fan Monitor knows (M1 to M6 and A18 Pro: CPU
+super, performance and efficiency cores, GPU, memory), with the raw SMC key beside the name; the others show the key
+alone. A sensor that is switched off, as idle cores are on some chips, or that gives an impossible value has no
+reading and is listed last.
+
+## History
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../img/history-dark.png">
+  <img src="../img/history-light.png" width="400" alt="The History tab over 7 days: chip temperature with its average and min–max band, markers for By hand, Max cooling and profile changes, grey bands while the Mac slept, the speed of each fan, and a summary with the peak, Max cooling twice, 2 h 30 min by hand and 3 days asleep">
+</picture>
+
+Pick a range: **10 min**, **1 h**, **6 h**, **24 h** or **7 days**.
+
+- **Chip °C**: the **Average**, with the **Reading** over 10 minutes and the **Min–max** band over longer ranges.
+  The left axis shows the curve's levels and the right axis their temperatures; over 10 minutes the band of the level
+  in use is shaded.
+- Below it, the events: **By hand**, **Max cooling** and **Profile change**; grey bands are **Asleep**.
+- **Fans, rpm**: the speed of each fan.
+- Point at the chart to read the values at that time, including whether the Mac was in Power Nap.
+- At the bottom: the **Peak** temperature, how many times **Max cooling** ran, the time **By hand** and the time
+  **Asleep**.
+
+The history comes from `fancurve`: temperatures and fan speeds every 5 s for the last 24 hours and every minute for 7
+days, the events, and the processes that used the most power each minute. They are fixed-size files in
+`/var/db/fancurve`, about 5.4 MB in all, which never grow. The app reads new samples as they come.
+
+## Processes
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../img/processes-dark.png">
+  <img src="../img/processes-light.png" width="400" alt="The Processes tab, Over time, last 24 hours: stacked bars of power by process with the chip's temperature as a coloured strip above, and a table of energy, peak power and time on top for java, clang, Google Chrome, WindowServer and Xcode">
+</picture>
+
+What uses the power that heats the chip.
+
+- **Now**: every process with its **Power**, **CPU** and **Memory**, and **All processes** in watts. Click a column
+  to sort by it. Select a process to see how long it has been running, what started it, and its arguments. Your own processes have
+  **Quit…**, which asks first and offers **Force Quit** if one doesn't stop; a system process says **System process:
+  only macOS can stop it**.
+- **Over time**: **Power by process** for the range you pick, from **10 min** to **7 days**, with the chip's
+  temperature as a coloured strip above and the time asleep shaded. The table gives each process's **Energy**, its
+  **Peak** power and how long it was **On top**.
+
+The processes come from `fancurve`'s history and stay on your Mac.

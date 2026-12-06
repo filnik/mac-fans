@@ -1,0 +1,118 @@
+# Profiles and the curve
+
+How `fancurve`, the service behind Fan Monitor, drives the fans: the three profiles, the curve's levels, how the fans
+come down, what overrides everything, and setting the fans by hand. Back to the [guide](../README.md#user-guide).
+
+## Why
+
+macOS's own fan curve is very defensive. On a 16-inch MacBook Pro with M5 Pro under full load the fans stay at their
+minimum until the hottest chip sensor reaches about 99 °C, and the chip settles around 102-103 °C with the fans at
+about 2,500 rpm out of 5,300-5,700.
+
+Worse, during Power Nap (DarkWake) macOS keeps the fans quiet. If a long build was running when the Mac went to idle
+sleep, it resumes in DarkWake at full load with silent fans, and within seconds the Mac falls into a thermal sleep
+loop: the screen keeps turning off and on. `pmset -g log` shows it.
+
+`fancurve` keeps Apple's automatic control while the chip is cool and takes over earlier when it heats up: it spins
+the fans up earlier and in smaller steps than macOS does, so the chip runs cooler at low fan speeds, and uses full
+speed only under heavy, sustained load.
+
+## The profiles
+
+| Profile | Fans |
+|---|---|
+| **Apple** | Apple's automatic control |
+| **Moderate** | the curve below, from 68 °C on a 30 s average. The default on both power sources |
+| **Aggressive** | from 62 °C on a 15 s average: sooner, louder |
+
+There is one profile for the power adapter and one for the battery, and the active one follows the power source.
+The **Profile** menu on **Overview** changes the one for the power source in use; **Settings › Energy › Profile by
+power source** sets both. A profile changes the fans only: the [energy mode](behaviours.md#energy-mode) is set apart.
+
+With **Apple**, `fancurve` leaves the fans to macOS while the Mac is awake, with two exceptions that hold with every
+profile: **Max cooling** and sensors that stop answering (below). In Power Nap the fans follow Moderate with all its
+rules, because that is where macOS keeps them quiet under load; the panel says **macOS runs the fans; Moderate in
+Power Nap.**
+
+## The curve
+
+Every 5 s `fancurve` reads the hottest chip sensor from the SMC (CPU cores, GPU, SoC hot spots: 138 sensors on an M5
+Pro) and smooths it. Moderate averages over about 30 s:
+
+| Smoothed temperature | Fans |
+|---|---|
+| below 68 °C | Apple's automatic control |
+| 68-75 °C | 2,500 rpm |
+| 75-82 °C | 3,200 rpm |
+| 82-88 °C | 4,000 rpm |
+| 88-94 °C | 4,800 rpm |
+| 94 °C and above | maximum |
+
+Aggressive averages over about 15 s and runs 2,800 rpm from 62 °C, 3,500 from 68 °C, 4,300 from 74 °C, 5,000 from
+80 °C and maximum from 86 °C. The speeds are those of the 16-inch MacBook Pro: on another Mac each one is kept within
+the fan's own range ([compatibility](compatibility.md)).
+
+### Going up and coming down
+
+The fans go up at once, to the level the average calls for. They come down one level at a time, never from full speed
+to off in one step, once the temperature has been at least 4 °C below the level's threshold for a while and the
+current reading allows the lower level too. How long that while is depends on who made the heat:
+
+- `fancurve` notes the process using the most CPU when the fans go up (all the processes with the same name together,
+  at least a core and a half: a build, an export). While it is still at work the upper levels descend one every 3
+  minutes, however cool the chip gets in between; the card says **Holding while** it **is busy**;
+- once it has finished or exited, the fans start coming down at once, one level every 20 seconds (**Slowing down:**
+  it **has finished.**);
+- with nobody to name (many small loads, Power Nap) the first level goes after 3 minutes, or 1 minute when the
+  temperature has dropped by two levels or more; then one level every 30 seconds;
+- the lowest speed is kept for 90 seconds before the fans go back to Apple, so they don't start again a minute later.
+
+The card on **Overview** says what the fans are waiting for: **Down to** the next speed **in** the time left, or **Back
+to Apple in** the time left.
+
+## When in doubt, louder
+
+- `fancurve` doesn't take a fan below Apple: if Apple already spins it at least as fast as the curve wants, the fan
+  stays with Apple (**Apple is spinning the fans faster**). Once a fan is on the curve, what Apple would do is no
+  longer visible (the SMC doesn't say), so from then on the curve decides until it gives the fan back.
+- **Max cooling**: a reading of 105 °C or more twice in a row means full speed until the chip is below 100 °C, with
+  every profile, by hand and during a call.
+- Three failed sensor readings in a row also mean full speed, until the sensors answer again. A reading fails when
+  more than a quarter of the sensors don't answer or give impossibly high values, or when fewer than a third give a
+  value at all; a sensor at 10 °C or less is one that is switched off, as idle cores are on some chips. The
+  switched-off ones are always the same, so a reading also fails when the sensors that give a value drop below half
+  of those `fancurve` found when it started: an SMC that answers 0 for part of the sensors doesn't go unnoticed.
+
+## Sleep, Power Nap and wake
+
+- **Sleep:** before the Mac sleeps `fancurve` hands the fans back to Apple, so they don't keep spinning in a bag.
+- **Power Nap:** macOS sends no notification when it wakes for Power Nap (DarkWake), and none when it goes back to
+  sleep from one. `fancurve` notices any wake within a second from the system clocks and takes control again, because
+  DarkWake is exactly where Apple keeps the fans quiet under load. The price: if the chip was hot during a DarkWake,
+  the fans may keep spinning through the following sleep, until the next wake.
+- **Start and wake:** after starting or waking it takes 5 readings one second apart and then uses their average
+  (**Measuring after wake**). Meanwhile it never goes above the level it had before sleep, so a short spike doesn't
+  turn the fans on, and it goes below only as far as the highest of those readings allows, so a single low reading
+  doesn't turn them off.
+
+What happens when the service itself stops is in [the fan service](service.md#when-the-service-stops).
+
+## By hand
+
+<img src="../img/overview-by-hand-light.png" width="400" alt="Overview while set by hand: a blue card saying Manual: both fans at 60%, Moderate comes back in 58:12, with a Back to Moderate button; the curve shows Moderate's level dashed; both fans under Manual control; the By hand slider at 60% for 1 hour, back at 15:18">
+
+Drag the **By hand** slider on **Overview** to pin both fans at a percentage of their range: 0% is each fan's
+minimum, 100% its maximum. Pick how long in **For**: **15 minutes**, **1 hour**, **2 hours** or **Until I switch
+back**. While it lasts the menu bar number is blue with a hand, the card says **Manual: both fans at** the percentage
+you chose, the profile shows **paused** and its level is dashed on the curve.
+
+By hand ends:
+
+- when the time runs out, or when you press **Back to** the profile on the card or pick a profile;
+- when **Max cooling** starts: the fans go to maximum, By hand stays off and a notification says **Max cooling on**.
+  You can take over again once the chip reads below 100 °C;
+- not when the sensors stop answering: the fans go to maximum until they are back, then to your setting.
+
+By hand survives sleep, but not a restart of the service. During Power Nap it is suspended and the profile runs
+instead, so the fans are never left pinned in a closed Mac (**Manual resumes when the Mac wakes up fully.**). During a
+quiet call it waits too (**Manual resumes after the call.**).

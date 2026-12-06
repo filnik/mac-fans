@@ -1,9 +1,10 @@
 #!/bin/bash
-# Renders the views to PNG without launching the app: scripts/preview.sh OUTPUT-FOLDER [--live] [--locale en|it|fr|de]
+# Renders the views to PNG without launching the app: scripts/preview.sh OUTPUT-FOLDER [--live|--readme] [--locale en|it|fr|de]
+# --readme renders only the documentation's images, at their final size: readme-images.sh puts them in docs/img.
 set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-OUTPUT="${1:?usage: preview.sh OUTPUT-FOLDER [--live] [--locale en|it|fr|de]}"
+OUTPUT="${1:?usage: preview.sh OUTPUT-FOLDER [--live|--readme] [--locale en|it|fr|de]}"
 shift
 LOCALE=en
 ARGS=()

@@ -1,0 +1,28 @@
+# Fan Monitor documentation
+
+Start with the [README](../README.md) to install Fan Monitor. Something not working? See the [FAQ](FAQ.md).
+
+## User guide
+
+- [The menu bar and the panel](guide/menu-bar-and-panel.md): what the menu bar item's colours mean, and the four tabs,
+  Overview, Sensors, History and Processes.
+- [Profiles and the curve](guide/fans.md): Apple, Moderate and Aggressive, the curve's levels, how the fans come down,
+  Max cooling, sleep and Power Nap, and setting the fans by hand.
+- [Settings](guide/settings.md): the five tabs, General, Energy, Processes, Service and About, every control and its
+  default.
+- [What Fan Monitor does on its own](guide/behaviours.md): calls, keeping the Mac awake while it's hot, the energy
+  mode, runaway processes, notifications, updates, donations and problem reports.
+- [The fan service](guide/service.md): first launch and approval, Update, Repair, Remove, and what happens to the fans
+  when the service stops.
+- [Which Macs it works on](guide/compatibility.md): what is tested, what is known from research, and the known limits.
+- [FAQ](FAQ.md): problems by what you see, each with its solution.
+
+## Developer docs
+
+- [Building and installing from source](BUILDING.md): `install.sh`, `uninstall.sh` and a local build of the app.
+- [The `fans` command](CLI.md): read the fans or set them by hand from the terminal.
+- [Reading the logs](LOGS.md): what the service and the app write, and where.
+- [Releasing](RELEASE.md): signing, notarization, the disk image and Sparkle.
+- [Contributing](../CONTRIBUTING.md): the files, the tests, the checks before a commit and the documentation's images.
+- [`PROTOCOL.md`](../PROTOCOL.md): how the service and the app talk: socket commands, the status file, the history
+  files and the settings.

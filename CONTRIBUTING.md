@@ -1,0 +1,88 @@
+# Contributing
+
+How the repository is laid out, how to test a change and what it must pass before a commit. To build and install
+from source, see [Building](docs/BUILDING.md). All documentation: [docs](docs/README.md).
+
+- `fancurve` and `fans` are plain C with no dependencies; Fan Monitor is Swift and SwiftUI, with Sparkle for updates.
+- Code comments, log lines and docs are in English. The app's text is in the string catalog, in English, Italian,
+  French and German: a new string comes with all four.
+- A change to the socket, the status file, the history files or the settings is documented in
+  [`PROTOCOL.md`](PROTOCOL.md) in the same change.
+
+## Files
+
+| File | What it is |
+|------|------------|
+| `smc.h` | SMC access over IOKit and fan helpers, shared by both programs |
+| `fancurve.c` | the daemon: control logic and its tests at the top, SMC, sleep, socket and history files below |
+| `PROTOCOL.md` | how the daemon and the app talk: profiles, socket commands, status and history file formats |
+| `fans.c` | the command-line tool |
+| `sim/` | the simulator: `sim.c` and `run.sh` |
+| `install.sh`, `uninstall.sh` | service installation |
+| `dev.neednerd.fancurve.plist` | the launchd service |
+| `dev.neednerd.fancurve.newsyslog.conf` | log rotation: one file a day, three weeks |
+| `app/` | Fan Monitor, the menu bar app |
+| `app/scripts/` | `run.sh` (local build), `release.sh` (the signed disk image), `bundle.sh` (the version), `icon.sh` + `icon.swift` (the app icon and the disk image's background), `preview.sh` (renders), `readme-images.sh` (the documentation's images), `guard-list.sh` (what the memory guard watches) |
+| `app/LaunchDaemons/` | the launchd service inside the released app, for `SMAppService` |
+| `docs/` | the user guide, the FAQ and these developer notes; `docs/img` holds the images `readme-images.sh` draws |
+
+## Tests
+
+```sh
+cc -DTEST -Wall -Wextra -o fancurve-test fancurve.c && ./fancurve-test   # unit tests of the control logic
+sim/run.sh                                                               # the whole daemon against a simulated Mac
+```
+
+`sim/run.sh` builds the real `fancurve.c` around a fake SMC, clock, power source and `pmset`, and drives it through
+the socket: profiles, manual mode, max cooling, sleep and Power Nap, the history files, a restart, and quiet during
+calls (lease, expiry, max cooling, the energy mode across a power-source or profile change and a crash). Then it runs
+it against the SMC of other Macs: an M4 laptop that needs `Ftst` (and one whose `Ftst` won't go back to 0, can't be
+read, or comes with a fan that can't be driven or held at full speed; the time any fan spends driven by nobody is
+measured on the virtual clock and the order of the writes that give the fans back is watched), a
+one-fan M1, a MacBook Air without fans, a Mac without the mode key, one that refuses manual mode and one whose
+sensors start answering 0, an M6 laptop and Mac mini, a MacBook Neo with and without a fan (all three by
+research), and a Mac with ten fans. It counts the calls to the SMC: one per sensor per cycle, since the type and
+size of a key are asked once. Two more scenarios use fake processes and a fake battery: the way down with a process
+at work, done, or nobody to name (plus the history file carried over from the one-hour format and keep-awake on
+battery), and the selected energy mode across calls, source changes, refusals, external edits and restarts.
+A five-second hang checks fan and socket progress. Further scenarios exercise migration from older settings and
+history files, interruption during ring migration, and fan-first handback on SIGTERM. `install.sh`'s check of the
+folders on the way to the programs runs on temporary folders and on the real `/usr/local/libexec`. The `fans` program
+runs on the same fake SMC. The slowest stop (ten fans that don't answer) is measured and compared with the time
+launchd allows in the two plists. Last, `uninstall.sh` itself runs on a fake disk with a fake `launchctl`, `pmset`
+and `fans`. It needs no `sudo` and touches nothing outside a temporary folder; time is virtual, so a run takes well
+under a minute.
+
+The app: `cd app && swift build && swift test`. `app/scripts/preview.sh <folder>` renders every view, light and dark,
+to PNG without launching the app.
+`app/scripts/guard-list.sh 5 --any-command` lists for five seconds, without stopping anything, the processes the
+runaway-process guard would watch.
+
+## Checking a contribution
+
+Run `./check.sh` before committing. Enable the included pre-commit hook once per clone with
+`git config core.hooksPath .githooks`. It checks the staged file contents for credentials and local identifiers.
+A finding names the file, line and kind. Append `leak-guard: allow` and a short reason on the same line for
+a reviewed false positive. Sensitive filenames are always reported. Add private literal strings, one per line,
+to `.git/info/leak-patterns`. The guard also uses Gitleaks when installed.
+
+`./check.sh --all` also scans the working files a commit could hold (tracked, or untracked and not ignored) and
+patches on every local Git ref. Files Git ignores, such as build output, are not read: a forced add puts one in
+the index, where it is checked like any staged file. Historical findings are advisory. Review any affected commit
+before deciding whether to rotate a credential or change history.
+
+The full check also runs a short resource soak on macOS. Before a release, run `./check.sh --soak` for the
+long version. Both use a private simulated daemon, the CLI on simulated hardware and a headless harness
+linked to the app. They run Apple's `leaks` and check memory, descriptors, threads and children after warm-up.
+A failed soak prints the directory containing its samples and native reports.
+
+To measure the installed programs over a day, run `app/scripts/soak.sh 5 289 fan-memory.csv`. The arguments
+are minutes between samples, sample count and a new CSV path. The script uses read-only process counters
+and `ps` with ordinary user permissions. Missing processes and inaccessible counters have empty fields.
+On completion or Ctrl-C it prints growth per day separately for each PID and start time.
+
+## The documentation's images
+
+Every image in `README.md` and `docs/` comes from `app/scripts/readme-images.sh`, which renders the app's own views
+with sample data (`preview.swift --readme`) and draws the icon from `icon.swift`. A change to the UI that alters
+one of those images reruns the script in the same change; commit `docs/img` with it.

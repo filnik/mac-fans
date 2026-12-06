@@ -1,0 +1,226 @@
+# FAQ
+
+Each entry is titled by what you see. Back to the [documentation](README.md).
+
+- [The menu bar shows a triangle and the panel says "fancurve isn't running"](#the-menu-bar-shows-a-triangle-and-the-panel-says-fancurve-isnt-running)
+- [Install… says "macOS did not register the fan service"](#install-says-macos-did-not-register-the-fan-service)
+- [Settings are grey: "Needs fancurve running" or "not authorized"](#settings-are-grey-needs-fancurve-running-or-not-authorized)
+- [The panel says "Waiting for approval"](#the-panel-says-waiting-for-approval)
+- [The fans stay at a fixed speed after Remove or a crash](#the-fans-stay-at-a-fixed-speed-after-remove-or-a-crash)
+- [The fans are louder than I expected](#the-fans-are-louder-than-i-expected)
+- [The fans don't spin, or spin slowly](#the-fans-dont-spin-or-spin-slowly)
+- [The chip is hot but the fans are slow](#the-chip-is-hot-but-the-fans-are-slow)
+- [The fans run after sleep, or with the lid closed](#the-fans-run-after-sleep-or-with-the-lid-closed)
+- [macOS says Fan Monitor is damaged or can't be checked](#macos-says-fan-monitor-is-damaged-or-cant-be-checked)
+- [Opening Fan Monitor again shows no window, or I see two icons](#opening-fan-monitor-again-shows-no-window-or-i-see-two-icons)
+- [The language doesn't change](#the-language-doesnt-change)
+- [How do I uninstall everything?](#how-do-i-uninstall-everything)
+- [Do my settings survive an update or a reinstall?](#do-my-settings-survive-an-update-or-a-reinstall)
+- [What does Fan Monitor send over the network?](#what-does-fan-monitor-send-over-the-network)
+- [Why does it need a service that runs as root?](#why-does-it-need-a-service-that-runs-as-root)
+- [Does it work on an Intel Mac?](#does-it-work-on-an-intel-mac)
+- [Can it damage my Mac, or void the warranty?](#can-it-damage-my-mac-or-void-the-warranty)
+- [Does it drain the battery?](#does-it-drain-the-battery)
+- [Something is wrong: how do I report it?](#something-is-wrong-how-do-i-report-it)
+
+## The menu bar shows a triangle and the panel says "fancurve isn't running"
+
+The service that runs the fans is not running, so macOS has the fans. **Settings › Service › Fan service** says why.
+
+**Solution:** open **Settings › Service** and press the button it offers: **Install…** when it says **Not
+installed**, **Login Items…** when it says **Waiting for approval**, **Repair** when it says
+**Installed, not running**, **Update** when it says **Update needed**. If the app is not in the Applications folder,
+move it there and open it again: macOS starts the service only from there.
+
+## Install… says "macOS did not register the fan service"
+
+macOS registers the service only from the notarized release, run from the Applications folder. Another copy says
+**Move Fan Monitor to the Applications folder and open it from there: macOS starts the service from where the app
+is.** or fails to register.
+
+**Solution:** download the release from [GitHub Releases](https://github.com/filnik/mac-fans/releases/latest), move it
+to Applications, open it from there and press **Settings › Service › Install…** again. If it still fails,
+**Settings › About › Help › Report a Problem…**.
+
+## Settings are grey: "Needs fancurve running" or "not authorized"
+
+- **Needs fancurve running.** The service isn't running: see the [entry above](#the-menu-bar-shows-a-triangle-and-the-panel-says-fancurve-isnt-running).
+- **Needs a newer fancurve.** The service is older than the app.
+- **This build of Fan Monitor is not authorized to change settings.** Only the release from GitHub, or a build a
+  source install names, may change the service's settings.
+
+**Solution:** **Settings › Service › Update** for an older service; for the others, install the release from
+[GitHub Releases](https://github.com/filnik/mac-fans/releases/latest) and approve its service.
+
+## The panel says "Waiting for approval"
+
+macOS registered the service and waits for an administrator to allow it.
+
+**Solution:** press **Login Items…** in the panel's footer, or open **System Settings › General › Login Items &
+Extensions** (on macOS 14, **Login Items**), and turn Fan Monitor on. It takes an administrator's password.
+**Settings › Service** then says **Running**.
+
+## The fans stay at a fixed speed after Remove or a crash
+
+When `fancurve` stops by any means it hands the fans back to Apple first, and if the SMC refuses it leaves them at
+maximum rather than low. If the app crashes, the service goes on running the fans; if the service crashes, macOS
+starts it again. A fixed speed after **Remove** comes with a message:
+**Removed, but the fans are still held at a fixed speed: …**
+
+**Solution:** restart the Mac: macOS takes the fans back at boot. With a [source checkout](BUILDING.md),
+`sudo ./fans auto` does the same without a restart. On M3 and M4 laptops a stuck `Ftst` can keep them at full speed
+until a restart ([compatibility](guide/compatibility.md#what-is-known-not-to-be-perfect)).
+
+## The fans are louder than I expected
+
+The card on **Overview** says who is running the fans and why. The usual reasons:
+
+- the profile is **Aggressive**, which starts at 62 °C;
+- the fans are set **By hand** (blue number with a hand);
+- **Max cooling** (red number): the chip read 105 °C or more twice, and the fans stay at full speed until it is below
+  100 °C;
+- the sensors don't answer (red **—°**): full speed until they do;
+- the energy mode is **High Power**, which uses the fans for performance.
+
+**Solution:** **Settings › Energy › Profile by power source**: choose **Moderate**, or **Apple** to leave the fans to
+macOS. To end By hand, press **Back to** the profile on the card.
+
+## The fans don't spin, or spin slowly
+
+Below 68 °C (62 °C with Aggressive) `fancurve` leaves the fans to Apple, which keeps them at their minimum or stops
+them. Other reasons: the profile is **Apple**; a call is quiet (**Quiet for your call**); the service isn't running
+(a triangle in the menu bar); on M3 and M4 laptops macOS refused to give up the fans, and `fancurve` waits 10
+minutes before trying again. A MacBook Air has no fans: the panel says **This Mac has no fans**.
+
+**Solution:** read the card on **Overview**. To end a quiet call press **End Now**; to start the curve earlier,
+**Settings › Energy › Profile by power source › Aggressive**.
+
+## The chip is hot but the fans are slow
+
+That is the **Apple** profile: macOS waits until the chip is around 99 °C before it speeds the fans up. With Apple the
+menu bar number stays plain, not orange.
+
+**Solution:** **Settings › Energy › Profile by power source**: choose **Moderate** (from 68 °C) or **Aggressive**
+(from 62 °C) for the power source you use. There is one setting for the power adapter and one for the battery.
+
+## The fans run after sleep, or with the lid closed
+
+`fancurve` hands the fans to Apple before the Mac sleeps. When the Mac wakes for Power Nap, where macOS keeps the fans
+quiet under load, `fancurve` takes them again; if the chip was hot then, the fans may keep spinning through the
+following sleep, until the next wake. After a wake it measures for about 5 seconds before it changes the fans.
+
+**Solution:** this is on purpose: a Mac that sleeps in the middle of a build and wakes for Power Nap overheats
+otherwise. Keep **Settings › General › Sleep › Keep the Mac awake while it's hot** on: while the chip is hot it keeps
+the Mac from idle sleep (closing the lid still sleeps it). On the power adapter, `sudo pmset -c sleep 0` stops idle
+sleep altogether during long builds; the display still turns off.
+
+## macOS says Fan Monitor is damaged or can't be checked
+
+The release is signed with a Developer ID and notarized by Apple, so macOS opens it without asking. A warning means
+another copy: a test build (`Fan-Monitor-<version>-adhoc-UNSIGNED.dmg`), which opens only on the Mac that built it,
+or a broken download.
+
+**Solution:** delete that copy and download `Fan-Monitor-<version>.dmg` again from
+[GitHub Releases](https://github.com/filnik/mac-fans/releases/latest).
+
+## Opening Fan Monitor again shows no window, or I see two icons
+
+Fan Monitor is a menu bar app: it has no Dock icon and no window. Opening it again from Finder or Spotlight opens its
+panel under the temperature in the menu bar. Only one copy runs at a time: a second copy opens the first one's panel
+and quits.
+
+**Solution:** click the temperature in the menu bar. If two temperatures show, quit both with **Quit** (⌘Q) in the
+panel and open the copy in Applications.
+
+## The language doesn't change
+
+Fan Monitor speaks English, Italian, French and German. **System** follows the Mac's languages; a language set for
+Fan Monitor in System Settings › General › Language & Region › Applications is the same setting as the app's own.
+
+**Solution:** **Settings › General › Language › Fan Monitor**, then pick the language. The app restarts itself; if it
+says **Fan Monitor couldn't restart itself.**, quit it with ⌘Q and open it again.
+
+## How do I uninstall everything?
+
+**Solution:**
+
+1. **Settings › Service › Remove**, and wait until it says the fans are back with macOS.
+2. Quit Fan Monitor and move it from Applications to the Trash.
+3. To delete what stays on disk too (the service's settings, the history, the logs, the app's preferences and its own
+   files):
+
+   ```sh
+   sudo rm -rf "/Library/Application Support/fancurve" /var/db/fancurve /var/log/fancurve.log* /var/log/fancurve.err*
+   rm -rf ~/Library/Logs/FanMonitor ~/Library/Application\ Support/FanMonitor
+   defaults delete dev.neednerd.fanmonitor
+   ```
+
+With a service [installed from source](BUILDING.md#uninstall-a-source-install), run `sudo ./uninstall.sh` from the
+checkout instead of step 1.
+
+## Do my settings survive an update or a reinstall?
+
+Yes. The service keeps its settings (profiles, keep awake, energy mode) in `/Library/Application Support/fancurve/`,
+and the app keeps its own (language, calls, runaway processes) in its preferences, `dev.neednerd.fanmonitor`. Both
+survive updates, reinstalls, **Remove** and deleting the app. Only `uninstall.sh`, for a source install, deletes the
+service's settings.
+
+After **Remove**, Fan Monitor never installs the service by itself again, even after you delete and reinstall the app.
+
+**Solution:** to install it again, **Settings › Service › Install…**. To start over from the defaults, delete the
+files listed in [How do I uninstall everything?](#how-do-i-uninstall-everything).
+
+## What does Fan Monitor send over the network?
+
+Nothing on its own, and there are no analytics. It connects only:
+
+- to `updates.neednerd.dev` and GitHub Releases, to check for and download updates, once you have allowed update
+  checks or pressed **Check for Updates…**. No profile of the Mac is sent;
+- to `paypal.me`, in your browser, when you press **Donate 1 €**;
+- to `github.com`, in your browser, when you press **Open GitHub Issue** in a problem report.
+
+The service makes no network connections. Temperatures, fan speeds and process names stay on your Mac.
+
+**Solution:** for no connection at all, choose not to check in the window Sparkle shows on the second launch, and
+keep **Settings › Service › Updates › Automatic updates** off.
+
+## Why does it need a service that runs as root?
+
+Only root can write to the SMC, the chip that drives the fans, and the fans need someone at the wheel when the app is
+closed and during Power Nap. So `fancurve` is a small service that macOS starts at boot, after an administrator
+approves it. Reading temperatures needs no rights; changing a setting is accepted only from the Developer ID release
+of the app ([who may change what](guide/service.md#who-may-change-what)).
+
+**Solution:** without the service, don't approve it, or **Settings › Service › Remove**: the app still shows the
+temperatures, the sensors and the fans, and macOS runs the fans.
+
+## Does it work on an Intel Mac?
+
+No. Intel Macs use other SMC formats, fan keys and sensors, and the code does not compile for them. It needs Apple
+Silicon and macOS 14 or later. Only one Mac has been tested so far: see [compatibility](guide/compatibility.md).
+
+**Solution:** none for Intel. On an Apple Silicon Mac that isn't listed as tested, a report from **Settings › About ›
+Report a Problem…** helps.
+
+## Can it damage my Mac, or void the warranty?
+
+What the code does to stay safe: it only ever runs the fans between their own minimum and maximum speeds; when in
+doubt it runs them faster, not slower; it gives them back to Apple before sleep, when it stops and when something
+fails, and sets them to maximum if the SMC refuses. macOS's own thermal protection keeps working regardless. It is
+free software under the MIT license, provided as is: see the [license](../LICENSE). For your warranty, ask Apple.
+
+**Solution:** if the fans ever look wrong, restart the Mac: macOS takes them back at boot.
+
+## Does it drain the battery?
+
+Little. The service reads the sensors every 5 seconds and the app redraws the menu bar only when what it shows
+changes. Fans spinning faster than Apple's use some power: on battery, **Apple** or **Moderate** spins them least.
+Keeping the Mac awake on battery happens only above 20% charge.
+
+**Solution:** **Settings › Energy › Profile by power source › Battery**: pick **Apple** for the quietest battery use.
+
+## Something is wrong: how do I report it?
+
+**Solution:** **Settings › About › Help › Report a Problem…**. It prepares a report on your Mac, without your user and
+computer names, serial numbers or UUIDs, and sends nothing until you press **Open GitHub Issue**, **Copy** or
+**Save…**. Read it first. You can also open an [issue](https://github.com/filnik/mac-fans/issues) by hand.
