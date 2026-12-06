@@ -34,9 +34,24 @@ extension StatusV2 {
     static let manualSettle = 6.0
 
     func canUpdateService(automatically: Bool, callIdle: Bool, app: AppVersion?, manualSent: Date? = nil, now: Date = .now) -> Bool {
-        guard automatically, callIdle, !isQuiet, !manual.active, let app else { return false }
-        if let manualSent, abs(now.timeIntervalSince(manualSent)) < Self.manualSettle { return false }
-        // A v2 service without a build predates service version reporting.
-        return service?.isOlder(than: app) ?? true
+        serviceUpdateWait(automatically: automatically, callIdle: callIdle, app: app, manualSent: manualSent, now: now) == nil
     }
+
+    /// Why the automatic service update waits, for the log; nil when it can start.
+    func serviceUpdateWait(automatically: Bool, callIdle: Bool, app: AppVersion?, manualSent: Date? = nil, now: Date = .now) -> ServiceUpdateWait? {
+        guard automatically else { return .automaticOff }
+        guard callIdle else { return .call }
+        guard !isQuiet else { return .quiet }
+        guard !manual.active else { return .manual }
+        guard let app else { return .noAppVersion }
+        if let manualSent, abs(now.timeIntervalSince(manualSent)) < Self.manualSettle { return .manualJustSent }
+        // A v2 service without a build predates service version reporting.
+        return service?.isOlder(than: app) ?? true ? nil : .notOlder
+    }
+}
+
+enum ServiceUpdateWait: String, Sendable {
+    case automaticOff = "automatic updates are off", call = "a call, or the microphone is not free", quiet = "quiet is on"
+    case manual = "manual mode", noAppVersion = "the app's version is unknown", manualJustSent = "manual was just sent"
+    case notOlder = "the service is not older than the app"
 }

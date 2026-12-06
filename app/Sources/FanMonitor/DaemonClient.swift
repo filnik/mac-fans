@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// One process of the daemon's `procs` reply.
 struct ProcessEntry: Decodable, Sendable, Equatable, Identifiable {
@@ -132,7 +133,14 @@ struct DaemonClient: Sendable {
 
     func send(_ request: String) async throws -> String {
         let path = path, limit = limit ?? Self.limit(for: request, scale: scale)
-        return try await Task.detached { try Self.exchange(path: path, line: request, limit: limit) }.value
+        do {
+            let reply = try await Task.detached { try Self.exchange(path: path, line: request, limit: limit) }.value
+            ClientLog.answered()
+            return reply
+        } catch let failure as Failure where failure == .notDelivered || failure == .lateReply {
+            ClientLog.timedOut(request, failure)
+            throw failure
+        }
     }
 
     /// Blocking, for `limit` in all and no longer: connecting, each write and each read wait for what is left of it.
@@ -217,5 +225,40 @@ struct DaemonClient: Sendable {
         // Without the response fancurve carries nothing out: one that does not get there is a request not delivered.
         try writeLine("response \(nonce)")
         return try readLine()
+    }
+}
+
+/// fancurve's commands that timed out, in the unified log: the first of each command and kind, then a count every ten
+/// minutes, and the totals at the next reply. The command goes out as its first word, from the app's own fixed set.
+enum ClientLog {
+    struct Timeout: Hashable, Sendable {
+        var verb: String
+        var late: Bool
+    }
+
+    private static let run = OSAllocatedUnfairLock(initialState: FailureRun<Timeout>(every: 600))
+
+    static func verb(_ request: String) -> String {
+        let word = request.prefix { $0 != " " && $0 != "\n" }
+        return word.count <= 16 && word.allSatisfy({ $0.isASCII && ($0.isLowercase || $0 == "-") }) ? String(word) : "other"
+    }
+
+    static func kind(_ late: Bool) -> String { late ? "late reply: the outcome is not known" : "not delivered: nothing was done" }
+
+    static func timedOut(_ request: String, _ failure: DaemonClient.Failure, now: Double = ProcessInfo.processInfo.systemUptime) {
+        let timeout = Timeout(verb: verb(request), late: failure == .lateReply)
+        switch run.withLock({ $0.failed(timeout, now: now) }) {
+        case .first:
+            AppLog.daemon.error("\(timeout.verb, privacy: .public): \(kind(timeout.late), privacy: .public)")
+        case .reminder(let count, let seconds):
+            AppLog.daemon.error("fancurve still not answering: \(count, privacy: .public) more timeouts in \(Int(seconds / 60), privacy: .public) min, the last \(timeout.verb, privacy: .public): \(kind(timeout.late), privacy: .public)")
+        case .quiet: break
+        }
+    }
+
+    static func answered(now: Double = ProcessInfo.processInfo.systemUptime) {
+        guard let summary = run.withLock({ $0.succeeded(now: now) }) else { return }
+        let late = summary.kinds.filter(\.key.late).values.reduce(0, +)
+        AppLog.daemon.notice("fancurve answers again after \(summary.total, privacy: .public) timeouts in \(Int(summary.seconds), privacy: .public) s (\(late, privacy: .public) of them late replies)")
     }
 }

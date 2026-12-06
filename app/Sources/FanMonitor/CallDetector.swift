@@ -1,6 +1,7 @@
 import CAudioListener
 import CoreAudio
 import Foundation
+import os
 
 /// How the microphone is watched: by client process where Core Audio lists them (macOS 14.2), else by the input
 /// device, which cannot tell a call from any other recording.
@@ -44,7 +45,10 @@ final class MicrophoneWatcher: CallDetecting {
 struct MicrophoneListeners: Sendable {
     typealias Cancellation = () -> Void
     var install: @Sendable (AudioObjectID, AudioObjectPropertyAddress, DispatchQueue, @escaping AudioObjectPropertyListenerBlock) -> Cancellation? = {
-        FMObserveAudioProperty($0, $1, $2, $3)
+        var status: OSStatus = noErr
+        let remove = FMObserveAudioProperty($0, $1, $2, $3, &status)
+        if remove == nil { AudioReadLog.failed("listener \(AudioReadLog.code($1.mSelector))", status) }
+        return remove
     }
     var processes: @Sendable (AudioObjectID) -> [AudioObjectID]? = MicrophoneWatcherCore.processes
     /// A client process's bundle identifier, and a property that is 0 or 1: nil when Core Audio does not answer.
@@ -79,6 +83,7 @@ private final class MicrophoneWatcherCore: @unchecked Sendable {
     /// macOS 14.0 and 14.1 have no process objects: the default input device, and whether anybody runs it.
     private var device: (id: AudioObjectID, remove: MicrophoneListeners.Cancellation)?
     private var detection = CallDetection()
+    private var spells = UnknownSpells()
     /// The last read missed something: the list of clients, who one of them is, or the listener on a call app or the device.
     private var blind = false
     private var last: MicrophoneReading?
@@ -125,12 +130,20 @@ private final class MicrophoneWatcherCore: @unchecked Sendable {
             blind = !followDevice()
         }
         publish()
+        AudioReadLog.readEnded()
     }
 
     private func publish() {
         let reading = current()
         guard last != reading else { return }
         last = reading
+        switch spells.update(reading, now: ProcessInfo.processInfo.systemUptime) {
+        case .entered(let from)?:
+            AppLog.audio.notice("microphone reading unknown (was \(from, privacy: .public)): calls count as in use until it reads again")
+        case .left(let to, let seconds)?:
+            AppLog.audio.notice("microphone reading known again: \(to, privacy: .public) after \(seconds, format: .fixed(precision: 1), privacy: .public) s unknown")
+        case nil: break
+        }
         report?(reading)
     }
 
@@ -182,8 +195,11 @@ private final class MicrophoneWatcherCore: @unchecked Sendable {
     private func followDevice() -> Bool {
         var id = AudioObjectID(kAudioObjectUnknown), size = UInt32(MemoryLayout<AudioObjectID>.size)
         var which = Self.address(kAudioHardwarePropertyDefaultInputDevice)
-        let read = AudioObjectGetPropertyData(system, &which, 0, nil, &size, &id) == noErr
-        if !read { id = AudioObjectID(kAudioObjectUnknown) }
+        let status = AudioObjectGetPropertyData(system, &which, 0, nil, &size, &id), read = status == noErr
+        if !read {
+            id = AudioObjectID(kAudioObjectUnknown)
+            AudioReadLog.failed("default input device", status)
+        }
         guard id != device?.id else { return read }
         let running = Self.address(kAudioDevicePropertyDeviceIsRunningSomewhere)
         unfollowDevice()
@@ -211,22 +227,73 @@ private final class MicrophoneWatcherCore: @unchecked Sendable {
     fileprivate static func processes(_ system: AudioObjectID) -> [AudioObjectID]? {
         guard #available(macOS 14.2, *) else { return nil }
         var address = address(kAudioHardwarePropertyProcessObjectList), size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return nil }
+        let sized = AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size)
+        guard sized == noErr else { return AudioReadLog.failed("process list size", sized) }
         guard size > 0 else { return [] }
         var list = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &list) == noErr else { return nil }
+        let listed = AudioObjectGetPropertyData(system, &address, 0, nil, &size, &list)
+        guard listed == noErr else { return AudioReadLog.failed("process list", listed) }
         return Array(list.prefix(Int(size) / MemoryLayout<AudioObjectID>.size))
     }
 
     fileprivate static func flag(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector) -> Bool? {
         var address = address(selector), value: UInt32 = 0, size = UInt32(MemoryLayout<UInt32>.size)
-        return AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value) == noErr ? value != 0 : nil
+        let status = AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value)
+        return status == noErr ? value != 0 : AudioReadLog.failed("flag \(AudioReadLog.code(selector))", status)
     }
 
     fileprivate static func bundle(_ id: AudioObjectID) -> String? {
         var address = address(kAudioProcessPropertyBundleID), size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
         var value: Unmanaged<CFString>?
-        guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value) == noErr else { return nil }
+        let status = AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value)
+        guard status == noErr else { return AudioReadLog.failed("bundle id", status) }
         return value?.takeRetainedValue() as String?
+    }
+}
+
+/// Core Audio's failed reads with their OSStatus (S02). The readers above report them from the watcher's queue; a whole
+/// read without one ends the run. Ten minutes between reminders: the watcher reads every 5 s and on every notice.
+enum AudioReadLog {
+    struct Failure: Hashable, Sendable {
+        var operation: String
+        var status: OSStatus
+    }
+
+    private static let state = OSAllocatedUnfairLock(initialState: (run: FailureRun<Failure>(every: 600), failedInRead: false))
+
+    /// Logs the failure as the run allows, and returns nil: what the reader gives back for a read that failed.
+    static func failed<T>(_ operation: String, _ status: OSStatus, now: Double = ProcessInfo.processInfo.systemUptime) -> T? {
+        failed(operation, status, now: now) as Void
+        return nil
+    }
+
+    static func failed(_ operation: String, _ status: OSStatus, now: Double = ProcessInfo.processInfo.systemUptime) {
+        let say = state.withLock { state in
+            state.failedInRead = true
+            return state.run.failed(Failure(operation: operation, status: status), now: now)
+        }
+        switch say {
+        case .first:
+            AppLog.audio.error("Core Audio read failed: \(operation, privacy: .public), OSStatus \(status, privacy: .public)")
+        case .reminder(let count, let seconds):
+            AppLog.audio.error("Core Audio reads still failing: \(count, privacy: .public) more in \(Int(seconds / 60), privacy: .public) min, the last \(operation, privacy: .public), OSStatus \(status, privacy: .public)")
+        case .quiet: break
+        }
+    }
+
+    static func readEnded(now: Double = ProcessInfo.processInfo.systemUptime) {
+        let summary = state.withLock { state -> FailureRun<Failure>.Summary? in
+            defer { state.failedInRead = false }
+            return state.failedInRead ? nil : state.run.succeeded(now: now)
+        }
+        guard let summary else { return }
+        AppLog.audio.notice("Core Audio reads fine again after \(summary.total, privacy: .public) failures in \(Int(summary.seconds), privacy: .public) s")
+    }
+
+    /// A property selector as its four characters, as Apple's headers spell it ('irun').
+    static func code(_ selector: AudioObjectPropertySelector) -> String {
+        let bytes = [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: selector >> $0) }
+        guard bytes.allSatisfy({ (32...126).contains($0) }) else { return String(selector) }
+        return "'" + String(decoding: bytes, as: UTF8.self) + "'"
     }
 }

@@ -101,7 +101,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
+    @ObservationIgnored private var serviceDecision = LogChanges<String>()
+
     private func updateOlderService() {
+        logServiceDecision()
         guard store.model.link == .needsUpdate, store.serviceStatus?.canUpdateService(
             automatically: updates.settings.preferences.automatic, callIdle: store.callIdle, app: .bundle,
             manualSent: store.manualSent) == true else { return }
@@ -111,6 +114,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 automatically: updates.settings.preferences.automatic, callIdle: store.callIdle, app: .bundle,
                 manualSent: store.manualSent) == true
         }
+    }
+
+    /// The automatic service update's decision, when it changes (S01): only fixed reasons and enum names.
+    private func logServiceDecision() {
+        let decision: String
+        if store.model.link != .needsUpdate {
+            decision = "not needed: link \(store.model.link)"
+        } else if let status = store.serviceStatus {
+            switch status.serviceUpdateWait(automatically: updates.settings.preferences.automatic, callIdle: store.callIdle,
+                                            app: .bundle, manualSent: store.manualSent) {
+            case nil: decision = "starts"
+            case .call?: decision = "waits: \(ServiceUpdateWait.call.rawValue) (microphone \(!store.hasMicrophoneReading ? "unknown" : store.inCall ? "in use" : "free, the call is ending"))"
+            case let wait?: decision = "waits: \(wait.rawValue)"
+            }
+        } else {
+            decision = "waits: no status from fancurve"
+        }
+        guard serviceDecision.changed(decision) else { return }
+        AppLog.service.notice("automatic service update \(decision, privacy: .public)")
     }
 
     /// "Quiet Fans" or "Not Now" on the call notification; a click on the notification itself opens the panel.

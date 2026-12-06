@@ -217,7 +217,7 @@ Installed this way there is no `fans` tool and no `newsyslog` rule: the log grow
 `fancurve` itself starts a new file at 50 MB (the old one becomes `fancurve.log.old`, replacing the one before).
 `/var/log/fancurve.err`, where only a crash writes, gets the same at 1 MB when `fancurve` starts
 (`fancurve.err.old`). A file that cannot be renamed is emptied instead, so the logs never take more than about
-100 MB and 2 MB.
+100 MB and 2 MB. Either way the log says so, with the size before and, for an emptied file, the error.
 
 ### From source
 
@@ -284,6 +284,36 @@ with install.sh* and leaves it alone; to let the app install its own, run `sudo 
 way round, `install.sh` refuses to replace a service installed by the app, also one that is registered and not
 running yet (waiting for approval in Login Items, or turned off there; it reads `sfltool dumpbtm` for that): remove
 it from the app's Settings first. If the app is gone and only its entry is left, `sudo ./install.sh --ignore-app`.
+
+## Reading the logs
+
+`fancurve` writes `/var/log/fancurve.log` (readable without `sudo`), a line per change and a summary every 5 minutes:
+
+```sh
+tail -n 50 /var/log/fancurve.log
+grep -E 'System Capabilities|Power Nap rules' /var/log/fancurve.log
+```
+
+Fan Monitor writes to the unified log, under its bundle id, in the categories `audio`, `service`, `updates`,
+`daemon` and `memguard`. Names, paths and macOS's messages show as `<private>`:
+
+```sh
+log show --last 1d --predicate 'subsystem == "dev.neednerd.fanmonitor"' --info
+log stream --predicate 'subsystem == "dev.neednerd.fanmonitor"' --info
+```
+
+The lines that decide the checks still open on a real Mac:
+
+| Check | Where | Line |
+|---|---|---|
+| DarkWake detection (T01) | `fancurve.log` | `start: System Capabilities …`, `woke after … (System Capabilities …)`, `full wake: System Capabilities … at the notification`, then `System Capabilities 15, graphics on, N s after the full-wake notification` or `System Capabilities still …` |
+| Log caps | `fancurve.log`, `fancurve.err` | `fancurve.log was N bytes: it is now fancurve.log.old…` or `…could not become fancurve.log.old (<error>): emptied`; the same with `fancurve.err` |
+| A pmset write that timed out (E01) | `fancurve.log` | `power mode (ac): pmset timed out writing powermode N (attempt 1)…`, then `…in effect after N attempts (M timed out)…` or `…stopped writing powermode N…: <why>` |
+| The first read after a restart (E02) | `fancurve.log` | `power mode (ac) at start: macOS has powermode N: <what and why>` |
+| Microphone and Core Audio (S02) | `audio` | `Core Audio read failed: <what>, OSStatus N`, `microphone reading unknown (was …)`, `microphone reading known again: … after N s unknown` |
+| Service install and updates (S01) | `service` | `register ok: status enabled` or `register failed: SMAppService N, status …`, `automatic service update waits: <why>`, `update: registered again` |
+| Sparkle | `updates` | `check started …`, `update found: build N`, `installing build N`, `download of build N failed: …` |
+| Commands to fancurve | `daemon` | `<command>: late reply…` or `…not delivered…`, then a count every 10 minutes and `fancurve answers again after N timeouts…` |
 
 ## Menu bar app
 

@@ -25,6 +25,16 @@ enum DaemonLog {
         + #"|mode in F0[mM]d \(now -?\d{1,3}\), (?:without Ftst: direct manual|Ftst NOT readable: handled as if it were 1"#
         + #"|with Ftst: macOS holds the fans, unlocked with Ftst))"#
         + #"; live sensors -?\d{1,4} of -?\d{1,4} \(off -?\d{1,4}, faulty -?\d{1,4}\)"#
+    /// IOPMrootDomain's System Capabilities as fancurve writes them (caps_text).
+    private static let capabilities = #"\d{1,10}, graphics (?:on|off)|not readable"#
+    /// " (N more times in the last M min)" after a line that would repeat (repeat_more), or nothing.
+    private static let more = #"(?: \(\d{1,7} more times in the last \d{1,7} min\))?"#
+    /// Why the first read after a start did what it did with a source's power mode (energy_start_line).
+    private static let startReason = #"adopted as the choice: a call had saved powermode [0-2], and macOS has neither it nor Automatic"#
+        + #"|adopted as the choice: changed in System Settings while fancurve was stopped \(the choice was powermode [0-2]\)"#
+        + #"|a call is on: Automatic until it ends|the choice, in effect|no choice made: left as it is"#
+        + #"|the choice powermode [0-2] was not confirmed before the stop: writing it"#
+        + #"|putting back powermode [0-2], saved before a call|writing powermode [0-2]"#
     private static let action = #"maximum \((?:sensors unreadable|emergency|heavy load)\)|manual at \d{1,3} %"#
         + #"|automatic(?: \(profile (?:"# + profile + #")\))?|\d{1,6} rpm"#
 
@@ -38,34 +48,47 @@ enum DaemonLog {
         ("history %s: %s failed (%s), retrying every minute", [ring, step, systemError]),
         ("history %s: now holds %u records, the %u it had are kept", [ring]),
         ("history %s: back to normal", [ring]),
-        ("cannot write %s/settings: after a restart the previous settings come back", [settingsFolder]),
+        ("cannot write %s/settings (%s): after a restart the previous settings come back", [settingsFolder, systemError]),
+        ("%s/settings written again", [settingsFolder]),
         ("live sensors dropped to %d (were %d): the SMC gives 0 on sensors that used to answer, reading not valid", []),
         ("live sensors back to %d (reference %d)", []),
-        ("fan %d is NOT held at maximum and Ftst cannot be cleared: NOBODY drives it (now %s). Retrying every cycle; if it lasts, restart the Mac", [fanMode]),
+        ("fan %d is NOT held at maximum and Ftst cannot be cleared: NOBODY drives it (now %s, for %.0f s). Retrying every cycle; if it lasts, restart the Mac", [fanMode]),
         ("fan %d: held at maximum again", []),
         ("Ftst does NOT return to 0: macOS does not take the fans back. Holding them in manual at maximum and retrying Ftst every cycle", []),
         ("Ftst back to 0: fans to Apple", []),
         ("macOS holds the fans: requesting unlock (Ftst to 1) and retrying for %d s", []),
         ("cannot write Ftst", []),
-        ("macOS does not give up the fans: they stay with Apple, retrying in %d minutes%s", [maybe(" (could NOT give them all back)")]),
+        ("macOS does not give up the fans: they stay with Apple, retrying in %d minutes%s%s", [maybe(" (could NOT give them all back)"), more]),
+        ("macOS kept the fans %d times in a row over %.0f min: %s", ["now they are not needed|now they are driven"]),
         ("macOS does not give up the fans and they are needed at maximum: no pause, retrying every cycle", []),
         ("cannot keep the Mac awake (assertion refused)", []),
         ("chip hot: keeping the Mac awake", []),
         ("no longer keeping the Mac awake", []),
-        ("cannot write %s/fancurve.json: the Fan Monitor app will not see the state", [runFolder]),
+        ("cannot write %s/fancurve.json (%s): the Fan Monitor app will not see the state", [runFolder, systemError]),
+        ("%s/fancurve.json written again after %.0f s", [runFolder]),
         ("power mode (%s): changed outside fancurve to powermode %d: left as it is", [source]),
         ("power mode (%s): powermode %d, was %d", [source]),
         ("power mode: %s", [energyError]),
-        ("power mode: back to normal%s", [""]),
-        ("idle sleep refused: Ftst cannot be cleared and a fan is NOT held at maximum", []),
+        ("power mode: back to normal after %d passes with errors in %.0f s", []),
+        ("power mode (%s): pmset timed out writing powermode %d (attempt %d): tried again at the next read, in %.0f s", [source]),
+        ("power mode (%s): powermode %d in effect after %d attempts (%d timed out) in %.0f s", [source]),
+        ("power mode (%s): stopped writing powermode %d after %d attempts (%d timed out) in %.0f s: %s", [
+            source, #"macOS refused it|powermode [0-2] is wanted now|macOS already has the mode wanted now \(powermode [0-2]\)"#,
+        ]),
+        ("power mode (%s) at start: macOS has powermode %d: %s", [source, startReason]),
+        ("idle sleep refused: Ftst cannot be cleared and a fan is NOT held at maximum%s", [more]),
+        ("idle sleep allowed again; requests refused: %d in %.0f min", []),
         ("the Mac is going to sleep: fans to Apple", []),
         ("the Mac is going to sleep with Ftst at 1 and a fan NOT held at maximum: NOBODY drives it until wake", []),
         ("the Mac is going to sleep: Ftst cannot be cleared, fans left in manual at maximum", []),
         ("the Mac is going to sleep: could NOT give all the fans back to Apple", []),
-        ("full wake", []),
-        ("full wake (control had already resumed)", []),
-        ("woke after %.0f s of sleep: resuming", []),
-        ("the announced sleep did not arrive: resuming", []),
+        ("full wake: System Capabilities %s at the notification", [capabilities]),
+        ("full wake (control had already resumed): System Capabilities %s at the notification", [capabilities]),
+        ("woke after %.0f s of sleep: Power Nap rules until the full wake (System Capabilities %s)", [capabilities]),
+        ("the announced sleep did not arrive: Power Nap rules until the full wake (System Capabilities %s)", [capabilities]),
+        ("System Capabilities %s, %.1f s after the %s", [capabilities, "start|full-wake notification"]),
+        ("System Capabilities still %s %d s after the %s", [capabilities, "start|full-wake notification"]),
+        ("Power Nap rules end: a command from the app (System Capabilities %s)", [capabilities]),
         ("profile %s (%s)", [profile, "battery|charger"]),
         ("chip sensors: %d%s", [maybe(" (scan still incomplete)")]),
         ("fans found: %d", []),
@@ -74,8 +97,8 @@ enum DaemonLog {
         ("manual off: chip at %.0f °C, fans at maximum", []),
         ("fans to Apple: unlock removed (Ftst to 0)", []),
         ("fan %d: write failed, now %s", [fanMode]),
-        ("fan %d: driven again", []),
-        ("with Ftst at 1 a fan does not take the target, or its mode cannot be read or set: giving all of them back to Apple (Ftst to 0) and retrying", []),
+        ("fan %d: no longer in error, now %s", [fanMode]),
+        ("with Ftst at 1 a fan does not take the target, or its mode cannot be read or set: giving all of them back to Apple (Ftst to 0) and retrying%s", [more]),
         ("the SMC has not answered for a minute: reopening the connection", []),
         ("AppleSMC cannot be reopened: exiting, launchd restarts me", []),
         ("battery at %d %%: not keeping the Mac awake on battery", []),
@@ -114,7 +137,12 @@ enum DaemonLog {
         ]),
         ("SMC: %s", [smc]),
         ("start: Ftst is not 0 and the fans are in manual at maximum: holding them there until Ftst clears", []),
-        ("start: the Mac is not fully awake (Power Nap), or macOS does not say: Power Nap rules until the full wake", []),
+        ("start: System Capabilities %s: Power Nap rules until the full wake", [capabilities]),
+        ("start: System Capabilities %s: full wake rules", [capabilities]),
+        ("fancurve.err was %lld bytes: it is now fancurve.err.old and a new one starts", []),
+        ("fancurve.err was %lld bytes and could not become fancurve.err.old (%s): emptied", [systemError]),
+        ("%s was %lld bytes: it is now %s.old and a new one starts", [#"fancurve\.log"#, #"fancurve\.log"#]),
+        ("%s was %lld bytes and could not become %s.old (%s): emptied", [#"fancurve\.log"#, #"fancurve\.log"#, systemError]),
         ("fan %d: could NOT put it back on automatic, now %s", [fanMode]),
         ("Ftst stayed at 1: fans left in manual at maximum. If I do not start again, reboot the Mac", []),
         ("Ftst stayed at 1 and fan %d is NOT at maximum: NOBODY drives it. Reboot the Mac", []),
@@ -131,7 +159,8 @@ enum DaemonLog {
             out += NSRegularExpression.escapedPattern(for: String(rest[..<percent]))
             rest = rest[rest.index(after: percent)...]
             let conversions: [(String, String?)] = [
-                ("%", "%"), ("s", fields.first.map { "(?:\($0))" }), ("d", #"-?\d{1,7}"#), ("u", #"\d{1,7}"#), (".0f", #"-?\d{1,7}"#),
+                ("%", "%"), ("s", fields.first.map { "(?:\($0))" }), ("d", #"-?\d{1,7}"#), ("u", #"\d{1,7}"#), ("lld", #"-?\d{1,19}"#),
+                (".0f", #"-?\d{1,7}"#),
                 (".1f", #"-?\d{1,5}\.\d"#),
             ]
             guard let (conversion, pattern) = conversions.first(where: { rest.hasPrefix($0.0) }), let pattern else { return "(?!)" }

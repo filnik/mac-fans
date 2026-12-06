@@ -81,7 +81,11 @@ Curves (average temperature → rpm; `-1` = each fan's maximum):
   A daemon that starts during a DarkWake (launchd runs it again after a crash, or after it left because the SMC
   could not be opened again) saw no sleep, so at start it asks macOS once, before the first cycle: when
   IOPMrootDomain's `System Capabilities` lack the graphics bit, or cannot be read, `dark` is true from the first
-  cycle (in doubt, DarkWake) and the log says so.
+  cycle (in doubt, DarkWake). The log gives the value and the rules chosen (`start: System Capabilities 9, graphics
+  off: Power Nap rules until the full wake`); every wake and the full-wake notification give it too. After the start
+  and after the full-wake notification the daemon watches the value for up to 120 s and logs once when graphics
+  appear, with the delay (`System Capabilities 15, graphics on, 1.5 s after the full-wake notification`), or once
+  that they did not (`System Capabilities still … 120 s after the …`).
 ## Manual mode
 
 - Set by the app: one value for both fans, `percent` 0–100 of each fan's own range (min → max), and a duration in
@@ -150,7 +154,12 @@ mode saved before the call. A confirmed choice needs no further write. The daemo
 until read-back confirms the restoration. If macOS refuses a choice, the status names the source and mode,
 and a saved mode is still available to restore. Failed restores are retried on the next minute's read.
 A write killed at the deadline is not a refusal: the choice stays queued, the status says `pmset timed out`
-and keeps the target in `energy_mode_pending`, and the write is tried again on the next minute's read.
+and keeps the target in `energy_mode_pending`, and the write is tried again on the next minute's read. The error
+stays in the status until that target is in effect or no longer wanted, not only for the pass that timed out. The
+log has the first attempt and the first timeout of a target (`power mode (ac): pmset timed out writing powermode 2
+(attempt 1): tried again at the next read, in 55 s`), then one line when the run ends, with the attempts and the
+timeouts: `… powermode 2 in effect after 3 attempts (2 timed out) in 120 s`, or `… stopped writing powermode 2 after
+… : <why>`.
 A missing `powermode` line means unknown (-1) and leaves outstanding work on disk.
 
 ### Energy mode changed outside fancurve
@@ -171,7 +180,9 @@ A daemon that died during a call starts with that call's mode still saved. Its f
 call's Automatic or the saved mode in macOS, the saved mode is put back as before. Any other mode was chosen by
 somebody meanwhile: it stays, as the user's choice, and the saved one is discarded. The settings file needs no
 field for this. When the app renews the call before that first read, the call goes on with its saved mode, and a
-mode chosen meanwhile is not recognized.
+mode chosen meanwhile is not recognized. The first read logs one line per source with what macOS has and what the
+daemon does with it, and why: `power mode (ac) at start: macOS has powermode 1: adopted as the choice: a call had
+saved powermode 2, and macOS has neither it nor Automatic`, or `…: putting back powermode 2, saved before a call`.
 
 ### When the daemon stops
 

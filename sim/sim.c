@@ -395,7 +395,7 @@ static int sim_spawn(pid_t *pid, const char *path, const posix_spawn_file_action
   int rc = posix_spawn(pid, path, fa, at, argv, envp);
   for (int i = 0; !rc && hung_write && i < 20000 && access(RUN_DIR "/pm_hang_write", F_OK) == 0; i++) usleep(500);
   if (rc || !sim_virtual || hung_write || access(RUN_DIR "/pm_hang", F_OK) == 0) return rc;
-  if (strcmp(argv[1], "-g") && access(RUN_DIR "/pm_hold_write", F_OK) == 0) return rc;
+  if (strcmp(argv[1], "-g") && (access(RUN_DIR "/pm_hold_write", F_OK) == 0 || access(RUN_DIR "/pm_hang_writes", F_OK) == 0)) return rc;
   for (int i = 0; i < 20000; i++) {
     siginfo_t si; memset(&si, 0, sizeof si);
     if (waitid(P_PID, (id_t)*pid, &si, WEXITED | WNOHANG | WNOWAIT) || si.si_pid) break;
@@ -767,7 +767,7 @@ static void test_m4(pthread_t th) {
   CHECK(sim_smc_writes == writes && ftst() == 0 && has(BOTH_ERROR));
   // 7. a command from the app makes it retry at once
   sim_refuse = 0; CHECK(!strcmp(ask("profile ac aggressive"), "ok\n")); wait_s(12);
-  CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1 && tg(0) > 0 && has(BOTH_OK) && logged("driven again") == 2);
+  CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1 && tg(0) > 0 && has(BOTH_OK) && logged("no longer in error, now in MANUAL") == 2);  // was "driven again" (6 Dec log audit)
   // 8. fan 1 does not take the target: with Ftst at 1 it would stay in manual with a target that is not ours, and on automatic
   // nobody would drive it. All go back to Apple at once, with Ftst at 0; when the 30 s of the unlock are over they stay Apple's
   sim_tg_drop = 1; macos_takes(); wait_s(15);
@@ -1159,6 +1159,8 @@ static void test_quiet2(pthread_t th) {
   sim_temp = 77; wait_s(12);
   CHECK(has("\"quiet\":{\"active\":false,\"until\":null}") && has("\"profile\":\"aggressive\"") && quiet_is("curve", 2, 0));
   CHECK(md(0) == 1 && tg(0) == 4300 && strstr(settings_file(), "saved_powermode_ac=-1\n") && read_file(RUN_DIR "/pm_ac")[0] == '2');
+  // (6 Dec, log audit, E02) macOS has the call's Automatic: the mode saved before the call goes back, and the log says why
+  CHECK(logged("power mode (ac) at start: macOS has powermode 0: putting back powermode 2, saved before a call") == 1);
   CHECK(!strcmp(ask("quiet 150"), "ok\n"));
   wait_s(4);
   CHECK(md(0) == 0 && quiet_is("quiet", 0, 0) && strstr(settings_file(), "saved_powermode_ac=2\n"));
@@ -1336,6 +1338,8 @@ static void test_energy(void) {
 static void test_energy2(pthread_t th) {
   wait_s(12);
   CHECK(pm_is('2', '2') && keys_are("-1", "-1", "2", "2") && has("\"energy_override\":{\"ac\":null,\"battery\":null}"));
+  // (6 Dec, log audit, E02) the first read after the restart says it kept the user's choice, and why
+  CHECK(logged("power mode (ac) at start: macOS has powermode 0: the choice powermode 2 was not confirmed before the stop: writing it") == 1);
   CHECK(has("\"quiet\":{\"active\":false,\"until\":null}") && !strcmp(ask("quiet 600"), "ok\n"));
   wait_s(4);
   CHECK(pm_is('0', '2') && keys_are("2", "-1", "2", "2") && !strcmp(ask("energy-mode all 1"), "ok pending\n"));
@@ -1949,6 +1953,9 @@ static void test_stuck2(pthread_t th) {
   CHECK(logged("fan 1 is NOT held at maximum") == 2);
   on_power(NULL, 0, kIOMessageCanSystemSleep, NULL);
   CHECK(sim_sleep_vetoed == 1 && sim_sleep_allowed == 0 && logged("idle sleep refused") == 1);
+  // (6 Dec, log audit) macOS asks again and again: the refusals after the first are counted, not logged
+  on_power(NULL, 0, kIOMessageCanSystemSleep, NULL); on_power(NULL, 0, kIOMessageCanSystemSleep, NULL);
+  CHECK(sim_sleep_vetoed == 3 && logged("idle sleep refused") == 1 && logged("NOBODY drives it (now in MANUAL, for ") >= 1);
   // a forced sleep cannot be refused: about 10 s of retries, then it is let through and the log says what is left
   double t0 = vnow();
   on_power(NULL, 0, kIOMessageSystemWillSleep, NULL); vt_sync();
@@ -1960,7 +1967,9 @@ static void test_stuck2(pthread_t th) {
   CHECK(MD(1) == 1 && tg(1) == 6100 && logged("fan 1: held at maximum again") == 1);
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL); wait_s(7);
   on_power(NULL, 0, kIOMessageCanSystemSleep, NULL);
-  CHECK(sim_sleep_vetoed == 1 && sim_sleep_allowed == 2);  // every fan at maximum: idle sleep is let through
+  // every fan at maximum: idle sleep is let through. Three refusals: two more were added on 6 Dec (log audit), and
+  // the end of the run says how many there were
+  CHECK(sim_sleep_vetoed == 3 && sim_sleep_allowed == 2 && logged("idle sleep allowed again; requests refused: 3 in ") == 1);
   // F17. Ftst gives way: it is cleared with the fans still at maximum (the one allowed case), and they go back
   // to macOS; then the curve takes them again the usual way
   int clears = sim_recover_clears, back = logged("Ftst back to 0");
@@ -2183,10 +2192,15 @@ static void test_pm_timeout(pthread_t th) {
   size_t writes = pm_sets();
   wait_s(20);  // not at once: a pmset that hangs every time is started once a minute
   CHECK(writes && pm_sets() == writes && pm_is('0', '0'));
+  // (6 Dec, log audit) the error stays while the write waits for its next try: it used to flip to null and back
+  // every minute, with two lines each time
+  CHECK(has("\"error\":\"pmset timed out\"") && logged("power mode (ac): pmset timed out writing powermode 2 (attempt 1): tried again at the next read, in ") == 1);
   wait_s(45);
   CHECK(pm_is('2', '0') && keys_are("-1", "-1", "2", "-1") && strstr(settings_file(), "pending_powermode_ac=0\n"));
   CHECK(pm_sets() == 2 * writes && has("\"energy_mode\":{\"ac\":2,\"battery\":0,\"error\":null}"));
   CHECK(has("\"energy_mode_pending\":{\"ac\":null,") && logged("changed outside fancurve") == 0);
+  CHECK(logged("power mode (ac): powermode 2, was 0") == 1 && logged("power mode (ac): powermode 2 in effect after 2 attempts (1 timed out) in ") == 1);
+  CHECK(logged("power mode: pmset timed out") == 1 && logged("power mode: back to normal after ") == 1);
   term(th);
   CHECK(pm_is('2', '0') && keys_are("-1", "-1", "2", "-1") && md(0) == 0);
 }
@@ -2265,12 +2279,22 @@ static void test_wake_start(pthread_t th, int unsure) {
   wait_s(12);
   CHECK(has("\"dark\":true") && has("\"profile\":\"apple\"") && has("\"reason\":\"curve\"") && !has("\"reason\":\"apple\""));
   CHECK(md(0) == 1 && md(1) == 1 && tg(0) == 4000 && tg(1) == 4000 && logged("-> 4000 rpm, rpm 4000/4000 (written) (Power Nap: moderate curve)") == 1);
-  CHECK(logged("start: the Mac is not fully awake (Power Nap), or macOS does not say") == 1);
+  // (6 Dec, log audit) the start line gives the value read and the rules chosen; it used to say only "not fully awake"
+  CHECK(logged(unsure ? "start: System Capabilities not readable: Power Nap rules until the full wake"
+                      : "start: System Capabilities 9, graphics off: Power Nap rules until the full wake") == 1);
   CHECK(sim_assertions == 0 && logged("keeping the Mac awake") == 0 && has("\"keep_awake\":{\"enabled\":true,\"active\":false}"));
   if (unsure) CHECK(!strcmp(ask("keep-awake on"), "ok\n"));  // a command from the app: somebody is at the Mac
   else on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
-  wait_s(7);
+  wait_s(1.5);
+  if (!unsure) sim_caps = 15;  // the property catches up with the notification
+  wait_s(5.5);
   CHECK(has("\"dark\":false") && has("\"reason\":\"apple\"") && md(0) == 0 && md(1) == 0 && sim_assertions == 1);
+  if (unsure) CHECK(logged("Power Nap rules end: a command from the app (System Capabilities not readable)") == 1);
+  else CHECK(logged("full wake (control had already resumed): System Capabilities 9, graphics off at the notification") == 1 &&
+             logged("System Capabilities 15, graphics on, 1.") == 1 && logged("s after the full-wake notification") == 1 &&
+             logged("after the start") == 0);
+  wait_s(110);  // unsure: the watch from the start ends at two minutes, once; it ended at the full wake otherwise
+  CHECK(logged("System Capabilities") == 3 && (!unsure || logged("System Capabilities still not readable 120 s after the start") == 1));
   term(th);
   CHECK(md(0) == 0 && md(1) == 0 && sim_assertions == 0);
 }
@@ -2288,6 +2312,8 @@ static void test_energy_crash(pthread_t th) {
   CHECK(pm_is('1', '0') && pm_sets() == 0 && keys_are("-1", "-1", "1", "-1") && strstr(settings_file(), "pending_powermode_ac=0\n"));
   CHECK(has("\"energy_mode\":{\"ac\":1,\"battery\":0,\"error\":null}") && has("\"energy_mode_pending\":{\"ac\":null,"));
   CHECK(logged("power mode (ac): changed outside fancurve to powermode 1: left as it is") == 1);
+  CHECK(logged("power mode (ac) at start: macOS has powermode 1: adopted as the choice: a call had saved powermode 2, and macOS has neither it nor Automatic") == 1);
+  CHECK(logged("power mode (battery) at start: macOS has powermode 0: no choice made: left as it is") == 1);
   wait_s(70);  // the next minute's read leaves it too
   CHECK(pm_is('1', '0') && pm_sets() == 0);
   term(th);
@@ -2331,6 +2357,12 @@ static void test_errcap(pthread_t th, const char *kind) {
     CHECK(S_ISREG(err.st_mode) && err.st_ino == now.st_ino && now.st_size == 1 && (err.st_mode & 0777) == 0644);
     CHECK(S_ISREG(old.st_mode) && old.st_size == ERR_BIG && (old.st_mode & 0777) == 0600);
   }
+  // (6 Dec, log audit) what the cap did, with the size before: in the log, or in the new fancurve.err when the log
+  // cannot be opened
+  if (!strcmp(kind, "")) CHECK(logged("fancurve.err was 1048577 bytes: it is now fancurve.err.old and a new one starts") == 1);
+  else if (!strcmp(kind, "dir")) CHECK(logged("fancurve.err was 1048577 bytes and could not become fancurve.err.old (Is a directory): emptied") == 1);
+  else if (!strcmp(kind, "fallback")) CHECK(strstr(read_file(RUN_DIR "/fancurve.err"), "bytes: it is now fancurve.err.old and a new one starts\n") != NULL);
+  else CHECK(logged("fancurve.err was") == 0);
   term(th);
   dup2(real_stderr, 2); close(real_stderr);
   CHECK(md(0) == 0 && md(1) == 0);
@@ -2351,8 +2383,55 @@ static void test_logcap(pthread_t th, int fails) {
   CHECK(stat(RUN_DIR "/fancurve.log", &log) == 0 && log.st_size > 0 && log.st_size < 1 << 20 && logged("start: 2 fans") == 1);
   if (fails) CHECK(stat(RUN_DIR "/fancurve.log.old", &old) != 0);
   else CHECK(stat(RUN_DIR "/fancurve.log.old", &old) == 0 && old.st_size == LOG_BIG);
+  // (6 Dec, log audit) the new file starts by saying why, with the size and the error
+  CHECK(logged(fails ? "fancurve.log was 52428801 bytes and could not become fancurve.log.old (Permission denied): emptied"
+                     : "fancurve.log was 52428801 bytes: it is now fancurve.log.old and a new one starts") == 1);
   term(th);
   CHECK(logged("stopped: fans on automatic") == 1 && stat(RUN_DIR "/fancurve.log", &log) == 0 && log.st_size < 1 << 20);
+}
+
+// The size of the log over a day (6 Dec, log audit): 17 hours awake, each with half an hour of a build at 86 °C and
+// the rest idle between 46 and 58 °C, a call of 40 minutes, a profile switched and back, two energy choices, two hours
+// on battery, then 7 hours of sleep with a DarkWake of two minutes in the middle. "day-faults": the same day on a Mac
+// whose fans macOS never gives up, with a pmset whose writes all hang. Prints the lines and bytes the log got.
+static void test_day(pthread_t th, int faults) {
+  struct stat sb;
+  wait_s(12);
+  if (faults) { sim_refuse = 1; fclose(fopen(RUN_DIR "/pm_hang_writes", "w")); CHECK(!strcmp(ask("energy-mode ac 2"), "ok pending\n")); }
+  unsigned seed = 7;
+  for (int h = 0; h < 17; h++) {
+    if (h == 5) CHECK(!strcmp(ask("profile ac aggressive"), "ok\n"));
+    if (h == 9) CHECK(!strcmp(ask("profile ac moderate"), "ok\n"));
+    if (h == 6) CHECK(!strcmp(ask("energy-mode ac 1"), "ok pending\n"));
+    if (h == 10) CHECK(!strcmp(ask("energy-mode ac 0"), "ok pending\n"));
+    if (h == 8) sim_battery = 1;
+    if (h == 10) sim_battery = 0;
+    for (int m = 0; m < 60; m++) {
+      seed = seed * 1103515245 + 12345;
+      int build = m >= 25 && m < 55;
+      sim_temp = build ? 84 + (float)(seed >> 16 & 3) : 46 + (float)(seed >> 16 & 7) + (m >= 55 ? 4 : 0);
+      if (m == 25) sim_proc(0, "compiler", 6);
+      if (m == 55) sim_proc(0, "compiler", -1);
+      if (h == 3 && m < 40) CHECK(!strcmp(ask("quiet 150"), "ok\n"));
+      if (h == 3 && m == 40) CHECK(!strcmp(ask("quiet off"), "ok\n"));
+      wait_s(60);
+    }
+  }
+  sim_temp = 50;
+  on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+  sim_slept += 3.5 * 3600; wait_s(120);  // a DarkWake: no notification, the clocks tell
+  on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+  sim_slept += 3.5 * 3600; wait_s(2);
+  on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+  wait_s(10);
+  int lines = logged("\n");
+  // The budget: about 45 KB a day on the owner's Mac. The faults day used to write 132 KB, 1686 lines of them from a
+  // pmset that timed out every minute.
+  CHECK(stat(RUN_DIR "/fancurve.log", &sb) == 0 && sb.st_size <= (faults ? 64000 : 45000));
+  if (faults) CHECK(logged("power mode (ac): powermode 2, was 0") <= 3 && logged("macOS does not give up the fans") <= 20);
+  printf("%s: %d lines, %lld bytes in a day\n", faults ? "day-faults" : "day", lines, (long long)sb.st_size);
+  unlink(RUN_DIR "/pm_hang_writes");
+  term(th);
 }
 
 #include "soak.inc"
@@ -2439,6 +2518,7 @@ int main(int argc, char **argv) {
     }
     else if (!strcmp(machine, "wake-start") || !strcmp(machine, "wake-unsure")) test_wake_start(th, !strcmp(machine, "wake-unsure"));
     else if (!strcmp(machine, "energy-crash")) test_energy_crash(th);
+    else if (!strcmp(machine, "day") || !strcmp(machine, "day-faults")) test_day(th, machine[3] != 0);
     else if (!strncmp(machine, "errcap", 6)) test_errcap(th, machine[6] ? machine + 7 : "");
     else if (!strcmp(machine, "logcap") || !strcmp(machine, "logcap-fail")) test_logcap(th, !strcmp(machine, "logcap-fail"));
     else if (!strcmp(machine, "pm-stall")) test_pm_stall(th);
@@ -2627,8 +2707,10 @@ int main(int argc, char **argv) {
   wait_s(8);
   CHECK(md(0) == 0 && has("\"state\":\"asleep\""));  // while "asleep" the cycle does not touch the fans
   CHECK(!strcmp(ask("procs x"), "error malformed\n"));  // the socket answers all the same
-  sim_slept += 600;
+  sim_slept += 600; sim_caps = kIOPMSystemCapabilityCPU | kIOPMSystemCapabilityNetwork;  // what a DarkWake powers
   wait_s(12);
+  CHECK(logged("woke after 600 s of sleep: Power Nap rules until the full wake (System Capabilities 9, graphics off)") == 1);
+  sim_caps = 15;
   // DarkWake (no full-wake notification): manual is suspended and the curve drives (probe C of the review)
   CHECK(has("\"state\":\"running\"") && has("\"type\":\"wake\"") && md(0) == 1 && tg(0) == 5700 && tg(1) == 6100);
   CHECK(has("\"dark\":true") && has("\"manual\":{\"active\":true,\"percent\":30") && has("\"reason\":\"curve\""));
@@ -2636,6 +2718,7 @@ int main(int argc, char **argv) {
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
   wait_s(7);
   CHECK(sim_assertions == 1 && has("\"active\":true}") && has("\"dark\":false") && fabsf(tg(0) - 2550) < 1 && has("\"reason\":\"manual\""));
+  CHECK(logged("start: System Capabilities 15, graphics on: full wake rules") == 1 && logged("full wake (control had already resumed): System Capabilities 15, graphics on at the notification") == 1);
   // the same with a cold chip and manual at 100 %: in DarkWake the fans stay with Apple
   sim_temp = 50; CHECK(!strcmp(ask("manual 100 0"), "ok\n"));
   wait_s(100);

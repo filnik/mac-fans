@@ -259,6 +259,55 @@ int take_lost(Take *t, double now) {
   return 0;
 }
 
+// --- Lines that would repeat ----------------------------------------------------------------------------------
+// An event that can come back many times while nothing else changes (macOS refusing the fans every 10 minutes, idle
+// sleep refused at every request) is logged the first time, then at most once every `every` seconds, and that line
+// says how many were not logged since the one before (repeat_more). repeat_end closes the run: the total and how long
+// it lasted, for a last line.
+typedef struct { int on, total, unsaid; double first, said; } Repeat;
+static int repeat_hit(Repeat *r, double now, double every) {
+  if (!r->on) { *r = (Repeat){1, 1, 0, now, now}; return 1; }
+  r->total++;
+  if (now - r->said < every) { r->unsaid++; return 0; }
+  return 1;
+}
+// After a hit that is logged: " (N more times in the last M min)" when some were not, else "". Then counts from here.
+static void repeat_more(Repeat *r, double now, char *buf, size_t n) {
+  if (r->unsaid) snprintf(buf, n, " (%d more times in the last %.0f min)", r->unsaid, (now - r->said) / 60);
+  else if (n) buf[0] = 0;
+  r->unsaid = 0; r->said = now;
+}
+// 0 if no run was open; else how many hits it had (*minutes: how long since the first), and it is closed.
+static int repeat_end(Repeat *r, double now, double *minutes) {
+  int total = r->on ? r->total : 0;
+  if (minutes) *minutes = r->on ? (now - r->first) / 60 : 0;
+  *r = (Repeat){0};
+  return total;
+}
+
+// The writes of one power mode that did not take at once (6 Dec, E01): a pmset that times out is tried again at every
+// minute's read for as long as the mode is wanted, and only the first attempt and the first timeout are logged; the
+// end of the run says how many there were. target -1: no run.
+typedef struct { int target, tries, timeouts; double since; } PmTries;
+enum { PM_KEEP, PM_DONE, PM_DROPPED };
+// A write of target starts: 1 if it is the first of its run, the one to log.
+static int pm_tries_write(PmTries *t, int target, double now) {
+  if (t->target == target) { t->tries++; return 0; }
+  *t = (PmTries){target, 1, 0, now};
+  return 1;
+}
+// The write was killed at its deadline: 1 for the first timeout of the run.
+static int pm_tries_timeout(PmTries *t) { return t->target >= 0 && ++t->timeouts == 1; }
+// A completed read: cur is the mode macOS has, pending the one still to be written (-1: none). PM_DONE when the target
+// is in effect, PM_DROPPED when it is no longer to be written: the run is closed and *ended holds it. *ended->tries > 1
+// or a timeout make it worth a line. PM_KEEP while it waits for the next attempt.
+static int pm_tries_read(PmTries *t, int cur, int pending, PmTries *ended) {
+  if (t->target < 0 || (cur != t->target && pending == t->target)) return PM_KEEP;
+  *ended = *t;
+  *t = (PmTries){-1, 0, 0, 0};
+  return cur == ended->target ? PM_DONE : PM_DROPPED;
+}
+
 // Sensor reading, one value at a time: keeps the hottest among the plausible ones (10-130 °C). A sensor that does not
 // answer, or gives 130 °C or more or a non-number (NaN, plus or minus infinity), counts as faulty. One at 10 °C or less
 // is off: on M2 Pro/Max, M3 and M4 the sensors of idle cores sit at 0 or a few degrees above or below, even a third of
@@ -1663,6 +1712,38 @@ static void test_resp(void) {
   assert(!resp_pick(&r, dust, 100) && PICK_CPU == 5);
 }
 
+// The lines that would repeat (Repeat) and the power-mode writes tried again (PmTries).
+static void test_repeats(void) {
+  Repeat r = {0};
+  char more[64];
+  double minutes;
+  assert(repeat_end(&r, 5, &minutes) == 0 && minutes == 0);
+  assert(repeat_hit(&r, 100, 3600));  // the first one is logged
+  repeat_more(&r, 100, more, sizeof more);
+  assert(!strcmp(more, ""));
+  for (int i = 1; i <= 5; i++) assert(!repeat_hit(&r, 100 + 600 * i, 3600));  // every 10 minutes: counted
+  assert(repeat_hit(&r, 3700, 3600));  // an hour later: logged, with the five in between
+  repeat_more(&r, 3700, more, sizeof more);
+  assert(!strcmp(more, " (5 more times in the last 60 min)"));
+  assert(!repeat_hit(&r, 4300, 3600) && repeat_end(&r, 4400, &minutes) == 8 && fabs(minutes - 4300.0 / 60) < 1e-9);
+  assert(repeat_hit(&r, 5000, 3600));  // closed: a new run starts with its first line
+  repeat_more(&r, 5000, more, sizeof more);
+  assert(!strcmp(more, "") && repeat_end(&r, 5000, NULL) == 1);
+
+  PmTries t = {-1, 0, 0, 0}, ended;
+  assert(pm_tries_read(&t, 0, 2, &ended) == PM_KEEP && !pm_tries_timeout(&t));  // no run
+  assert(pm_tries_write(&t, 2, 10) && pm_tries_timeout(&t));                     // the first attempt and timeout
+  assert(pm_tries_read(&t, 0, 2, &ended) == PM_KEEP);                            // still wanted: tried again
+  for (int i = 0; i < 4; i++) { assert(!pm_tries_write(&t, 2, 70 + 60 * i) && !pm_tries_timeout(&t)); }
+  assert(!pm_tries_write(&t, 2, 310));
+  assert(pm_tries_read(&t, 2, -1, &ended) == PM_DONE && ended.target == 2 && ended.tries == 6 && ended.timeouts == 5 &&
+         ended.since == 10 && t.target == -1);
+  assert(pm_tries_write(&t, 1, 400) && pm_tries_timeout(&t));                    // another run
+  assert(pm_tries_write(&t, 2, 460) && t.tries == 1 && t.timeouts == 0);          // another target: a run of its own
+  assert(pm_tries_read(&t, 0, -1, &ended) == PM_DROPPED && ended.target == 2 && ended.tries == 1);  // refused
+  assert(pm_tries_write(&t, 1, 500) && pm_tries_read(&t, 0, 0, &ended) == PM_DROPPED);  // another mode is wanted
+}
+
 static void test_procs(void) {
   // consumption from the counters: same process, reused pid, born inside the interval, never seen before
   Proc prev = {.pid = 10, .start = 500, .energy_nj = 1000000000, .cpu_ns = 2000000000};
@@ -2141,6 +2222,7 @@ int main(void) {
   test_commands();
   test_rings();
   test_procs();
+  test_repeats();
   printf("ok\n");
   return 0;
 }
@@ -2208,32 +2290,58 @@ static double wall(void) { return clock_s(CLOCK_REALTIME); }
 // The app's service has no newsyslog rule, so stderr gets its cap here: when it is the regular file ERR_PATH itself
 // (never through a link, never another path) and is over 1 MB, the file becomes .old, replacing the one before, and
 // stderr goes on in a new one. If that fails the file is emptied where it is: the cap holds all the same.
+// What the last cap did, for errcap_note: the size the file had (0: nothing was done) and the errno that kept it from
+// becoming .old (0: it did).
+static long long errcap_size;
+static int errcap_errno;
 static void cap_stderr(void) {
   struct stat err, file;
   if (fstat(STDERR_FILENO, &err) || !S_ISREG(err.st_mode) || err.st_size <= (1 << 20)) return;
   if (lstat(ERR_PATH, &file) || !S_ISREG(file.st_mode) || file.st_dev != err.st_dev || file.st_ino != err.st_ino) return;
   int fd = rename(ERR_PATH, ERR_PATH ".old") ? -1 : open(ERR_PATH, O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
-  if (fd < 0 || fchmod(fd, 0644) || dup2(fd, STDERR_FILENO) < 0) ftruncate(STDERR_FILENO, 0);
+  int why = fd < 0 ? errno : 0;
+  if (fd < 0 || fchmod(fd, 0644) || dup2(fd, STDERR_FILENO) < 0) {
+    if (!why) why = errno;
+    ftruncate(STDERR_FILENO, 0);
+  }
   if (fd >= 0) close(fd);
+  errcap_size = (long long)err.st_size; errcap_errno = why;
 }
 
 // Log to stdout, or to a file (--log). The file is opened and closed on every line, so newsyslog can rotate it
 // without telling the process.
 static const char *log_path;
+static void logf_(const char *fmt, ...);
+// The line that says what cap_stderr did: in the log, or in the new fancurve.err when the log cannot be opened.
+static void errcap_note(void) {
+  long long size = errcap_size;
+  errcap_size = 0;
+  if (!size) return;
+  if (!errcap_errno) logf_("fancurve.err was %lld bytes: it is now fancurve.err.old and a new one starts", size);
+  else logf_("fancurve.err was %lld bytes and could not become fancurve.err.old (%s): emptied", size, strerror(errcap_errno));
+}
 static void logf_(const char *fmt, ...) {
   FILE *out = stdout;
+  long long rotated = 0;
+  int why = 0;
   if (log_path) {
     struct stat st;
     int kept = 0;
     // The real rotation is done by newsyslog (install.sh: one file a day, 3 weeks). This is the net under it, and the
     // only rotation of the app's service: over 50 MB the file becomes .old and it starts over. A file that cannot
-    // become .old is emptied, so the cap holds all the same.
+    // become .old is emptied, so the cap holds all the same. Either way the new file starts with a line that says so.
     if (stat(log_path, &st) == 0 && st.st_size > (50 << 20)) {
-      char old[1024]; snprintf(old, sizeof old, "%s.old", log_path); kept = rename(log_path, old) != 0;
+      char old[1024]; snprintf(old, sizeof old, "%s.old", log_path);
+      kept = rename(log_path, old) != 0; why = kept ? errno : 0; rotated = (long long)st.st_size;
     }
     int fd = open(log_path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
     if (fd >= 0 && kept) ftruncate(fd, 0);
-    if (fd < 0 || !(out = fdopen(fd, "a"))) { if (fd >= 0) close(fd); out = stderr; cap_stderr(); }
+    if (fd < 0 || !(out = fdopen(fd, "a"))) { if (fd >= 0) close(fd); out = stderr; cap_stderr(); errcap_note(); }
+  }
+  if (rotated && out != stderr) {  // never on stderr: the file is still over the cap there, and the note would loop
+    const char *name = strrchr(log_path, '/') ? strrchr(log_path, '/') + 1 : log_path;
+    if (!why) logf_("%s was %lld bytes: it is now %s.old and a new one starts", name, rotated, name);
+    else logf_("%s was %lld bytes and could not become %s.old (%s): emptied", name, rotated, name, strerror(why));
   }
   char ts[20]; time_t now = time(NULL); strftime(ts, sizeof ts, "%d/%m %H:%M:%S", localtime(&now));
   fprintf(out, "%s ", ts);
@@ -2390,8 +2498,10 @@ static int settings_save(void) {
   static int failed;
   char buf[512];
   int n = settings_format(buf, sizeof buf, &settings);
+  if (n < 0) errno = EOVERFLOW;
   int bad = n < 0 || replace_file(SETTINGS_DIR, SETTINGS_DIR "/settings", SETTINGS_DIR "/settings.tmp", buf, (size_t)n, 1);
-  if (bad && !failed) logf_("cannot write %s/settings: after a restart the previous settings come back", SETTINGS_DIR);
+  if (bad && !failed) logf_("cannot write %s/settings (%s): after a restart the previous settings come back", SETTINGS_DIR, strerror(errno));
+  if (!bad && failed) logf_("%s/settings written again", SETTINGS_DIR);
   failed = bad;
   return bad ? -1 : 0;
 }
@@ -2494,13 +2604,14 @@ static int hold_max(void) {
 // retried on every call, and idle sleep is refused meanwhile (on_power).
 static int ftst_stuck, unheld;
 static void stuck_hold(void) {
-  static double said;
+  static double said, since[FAN_MAX_COUNT];
   int missed = hold_max(), remind = mono() - said >= 60, logged = 0;
   for (int f = 0; f < nfans; f++) {
     int bad = missed >> f & 1, was = unheld >> f & 1;
+    if (bad && !was) since[f] = mono();
     if (bad && (!was || remind)) {
-      logf_("fan %d is NOT held at maximum and Ftst cannot be cleared: NOBODY drives it (now %s). Retrying every cycle; "
-            "if it lasts, restart the Mac", f, mode_name(f));
+      logf_("fan %d is NOT held at maximum and Ftst cannot be cleared: NOBODY drives it (now %s, for %.0f s). Retrying "
+            "every cycle; if it lasts, restart the Mac", f, mode_name(f), mono() - since[f]);
       logged = 1;
     }
     if (!bad && was) logf_("fan %d: held at maximum again", f);
@@ -2609,11 +2720,21 @@ static int apply(int f, int act, float value, int unl, int *by_apple, float *tar
 static void take_after(int act, int refused, int ftst, double now) {
   static int top_said;
   static double asked_since = -1;
+  // The 10-minute pauses in a row: macOS may refuse the fans all through a long build. The first is logged, then one
+  // line an hour with the count, and one when they are taken or no longer needed.
+  static Repeat yields;
   int top = act == ACT_MAX;
-  if (!refused) top_said = 0;
+  double minutes;
+  if (!refused) {
+    top_said = 0;
+    int n = repeat_end(&yields, now, &minutes);
+    if (n > 1) logf_("macOS kept the fans %d times in a row over %.0f min: %s", n, minutes,
+                     act == ACT_APPLE ? "now they are not needed" : "now they are driven");
+  }
   int todo = fan_lost && !top && take_lost(&take, now) ? TAKE_YIELD : take_step(&take, refused, ftst, top, now);
   if (todo == TAKE_UNLOCK) {
-    int first = take.since != asked_since;  // one line per wait, also when the write is tried again
+    // One line per wait, also when the write is tried again; none for the waits of a run of pauses already logged.
+    int first = take.since != asked_since && !yields.on;
     asked_since = take.since;
     if (!top_said && first) logf_("macOS holds the fans: requesting unlock (Ftst to 1) and retrying for %d s", UNLOCK_MAX);
     if (!fan_ftst_set(1)) take.asked = 1;
@@ -2622,8 +2743,16 @@ static void take_after(int act, int refused, int ftst, double now) {
     int ours = ftst == FTST_ABSENT;
     for (int f = 0; f < nfans; f++) ours |= held[f];
     int bad = top && ours ? 0 : release_all();
-    if (!top) logf_("macOS does not give up the fans: they stay with Apple, retrying in %d minutes%s", YIELD_FOR / 60,
-                    bad ? " (could NOT give them all back)" : "");
+    if (!top) {
+      int say = repeat_hit(&yields, now, 3600);
+      if (!say && bad) { yields.unsaid--; say = 1; }  // fans not all given back: always said
+      char more[48];
+      if (say) {
+        repeat_more(&yields, now, more, sizeof more);
+        logf_("macOS does not give up the fans: they stay with Apple, retrying in %d minutes%s%s", YIELD_FOR / 60,
+              bad ? " (could NOT give them all back)" : "", more);
+      }
+    }
     else if (!top_said) logf_("macOS does not give up the fans and they are needed at maximum: no pause, retrying every cycle");
     if (top) top_said = 1;
   }
@@ -2719,8 +2848,14 @@ static void write_status(const char *state) {
                .man = &manual, .quiet = &quiet, .awake = awake_held, .dark = dark, .ev_seq = ev_seq, .ev_type = ev_type, .ev_time = ev_time,
                .pending = energy_pending, .resp = &resp, .battery_low = battery_low, .energy_yield = {energy_yield[0], energy_yield[1]}};
   int n = status_json(js, sizeof js, &st);
+  static double failed_at;
+  if (n <= 0) errno = EOVERFLOW;
   int ok = n > 0 && replace_file(RUN_DIR, RUN_DIR "/fancurve.json", RUN_DIR "/fancurve.json.tmp", js, (size_t)n, 0) == 0;
-  if (!ok && !status_failed) logf_("cannot write %s/fancurve.json: the Fan Monitor app will not see the state", RUN_DIR);
+  if (!ok && !status_failed) {
+    logf_("cannot write %s/fancurve.json (%s): the Fan Monitor app will not see the state", RUN_DIR, strerror(errno));
+    failed_at = mono();
+  }
+  if (ok && status_failed) logf_("%s/fancurve.json written again after %.0f s", RUN_DIR, mono() - failed_at);
   status_failed = !ok;
 }
 
@@ -2792,9 +2927,17 @@ static int pm_poll(void) {
   return w > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 && !pm.overflow ? 1 : -1;
 }
 
-static void energy_publish(void) {
-  if (strcmp(pass_error, energy_error))
-    logf_(*pass_error ? "power mode: %s" : "power mode: back to normal%s", pass_error);
+// pass_end: a pass of reads and writes is over (a timeout in the middle of one also publishes). How long an error
+// lasted, and how many passes had one, is said when it is over.
+static void energy_publish(int pass_end) {
+  static double since;
+  static int passes;
+  if (*pass_error && !*energy_error) { since = mono(); passes = 0; }
+  if (*pass_error && pass_end) passes++;
+  if (strcmp(pass_error, energy_error)) {
+    if (*pass_error) logf_("power mode: %s", pass_error);
+    else logf_("power mode: back to normal after %d passes with errors in %.0f s", passes, mono() - since);
+  }
   snprintf(energy_error, sizeof energy_error, "%s", pass_error);
   if (cur_profile >= 0) write_status(asleep ? "asleep" : "running");
 }
@@ -2803,19 +2946,60 @@ static void read_failed(int rc) {
   snprintf(pass_error, sizeof pass_error, rc == -2 ? "pmset timed out" : "pmset -g custom failed");
   energy_cur[0] = energy_cur[1] = -1;
   last_energy_read = mono();
-  energy_publish();
+  energy_publish(1);
+}
+
+// The writes of each source's mode that did not take at once (E01). kept_error: pass_error says "pmset timed out" only
+// because a write that timed out is being tried again; it goes when that run ends.
+static PmTries pm_tries[2] = {{-1, 0, 0, 0}, {-1, 0, 0, 0}};
+static int kept_error;
+
+// What the first read after a start decided for one source (E02), with why. branch: which rule of energy_observed
+// took it; before: the settings found at start.
+enum { OBS_NONE, OBS_RELEASED, OBS_LATER, OBS_REFUSED, OBS_ADOPTED_CALL, OBS_FOLLOWED };
+static void energy_start_line(int i, int cur, int branch, int call, int target, const Settings *before) {
+  char why[160];
+  int user = before->user_powermode[i], saved = before->saved_powermode[i];
+  if (branch == OBS_ADOPTED_CALL)
+    snprintf(why, sizeof why, "adopted as the choice: a call had saved powermode %d, and macOS has neither it nor Automatic", saved);
+  else if (branch == OBS_FOLLOWED)
+    snprintf(why, sizeof why, "adopted as the choice: changed in System Settings while fancurve was stopped (the choice was powermode %d)", user);
+  else if (call) snprintf(why, sizeof why, "a call is on: Automatic until it ends");
+  else if (target < 0) snprintf(why, sizeof why, user >= 0 ? "the choice, in effect" : "no choice made: left as it is");
+  else if (target == cur) snprintf(why, sizeof why, "the choice, in effect");
+  else if (before->pending[i] && target == user) snprintf(why, sizeof why, "the choice powermode %d was not confirmed before the stop: writing it", target);
+  else if (saved >= 0 && target == saved) snprintf(why, sizeof why, "putting back powermode %d, saved before a call", target);
+  else snprintf(why, sizeof why, "writing powermode %d", target);
+  logf_("power mode (%s) at start: macOS has powermode %d: %s", source_name[i], cur, why);
+}
+
+// One run of writes of a source (E01): its end, when it is worth a line.
+static void pm_tries_end(int i, int outcome, const PmTries *t) {
+  if (t->tries < 2 && !t->timeouts) return;  // one attempt: its line and the error line say it all
+  double secs = mono() - t->since;
+  char why[64];
+  if (refused[i]) snprintf(why, sizeof why, "macOS refused it");
+  else if (energy_pending[i] >= 0) snprintf(why, sizeof why, "powermode %d is wanted now", energy_pending[i]);
+  else snprintf(why, sizeof why, "macOS already has the mode wanted now (powermode %d)", energy_cur[i]);
+  if (outcome == PM_DONE)
+    logf_("power mode (%s): powermode %d in effect after %d attempts (%d timed out) in %.0f s", source_name[i], t->target,
+          t->tries, t->timeouts, secs);
+  else
+    logf_("power mode (%s): stopped writing powermode %d after %d attempts (%d timed out) in %.0f s: %s", source_name[i],
+          t->target, t->tries, t->timeouts, secs, why);
 }
 
 // Reconcile a complete read against the latest settings. A write of ours (even one that timed out)
 // retains its source until we get a usable read-back. The other source can still change externally.
 static void energy_observed(void) {
+  static int seen;  // a read was completed since the start
   int cur[2], next_write = -1;
   parse_powermode(pm.output, cur);
   Settings before = settings;
   for (int i = 0; i < 2; i++) {
     int call = quiet.active && i == cur_battery && !energy_yield[i];
     int target = desired_mode(&settings, i, call);
-    int own = verifying[i] >= 0, later = 0;
+    int own = verifying[i] >= 0, later = 0, branch = OBS_NONE;
     energy_absent[i] = cur[i] < 0;
     if (energy_absent[i]) {
       if (target >= 0 && !*pass_error) snprintf(pass_error, sizeof pass_error, "no powermode for %s", source_name[i]);
@@ -2826,14 +3010,15 @@ static void energy_observed(void) {
     if (!own && last_call_mode[i] >= 0 && cur[i] != last_call_mode[i]) {
       energy_yield[i] = quiet.active;
       settings.saved_powermode[i] = settings.user_powermode[i] = -1;
-      settings.pending[i] = 0; call = 0;
+      settings.pending[i] = 0; call = 0; branch = OBS_RELEASED;
       logf_("power mode (%s): changed outside fancurve to powermode %d: left as it is", source_name[i], cur[i]);
     } else if (own && timed_out[i] && cur[i] != verifying[i] && target == verifying[i]) {
       // A pmset killed at its deadline gave no answer, so macOS refused nothing: the target waits for the next read.
       if (!*pass_error) snprintf(pass_error, sizeof pass_error, "pmset timed out");
-      later = 1;
+      later = 1; branch = OBS_LATER;
     } else if (own && cur[i] != verifying[i] && target == verifying[i]) {
       if (!*pass_error) snprintf(pass_error, sizeof pass_error, "powermode %d not in effect on %s", target, source_name[i]);
+      branch = OBS_REFUSED;
       if (!call && settings.pending[i]) {
         // The rejected choice must not displace the mode saved before a call.
         settings.pending[i] = 0;
@@ -2844,11 +3029,12 @@ static void energy_observed(void) {
       // A mode is still saved from a call, and macOS has neither it nor the call's Automatic: the daemon died during
       // the call and somebody chose this mode since. It stays, as the choice (it used to be written over).
       settings.saved_powermode[i] = -1; settings.pending[i] = 0;
-      settings.user_powermode[i] = cur[i];
+      settings.user_powermode[i] = cur[i]; branch = OBS_ADOPTED_CALL;
       logf_("power mode (%s): changed outside fancurve to powermode %d: left as it is", source_name[i], cur[i]);
     } else if (!own && !settings.pending[i] && settings.saved_powermode[i] < 0 && last_call_mode[i] < 0 &&
                settings.user_powermode[i] >= 0 && settings.user_powermode[i] != cur[i]) {
       settings.user_powermode[i] = cur[i];  // System Settings, including changes while the daemon was stopped
+      branch = OBS_FOLLOWED;
     }
     verifying[i] = -1; timed_out[i] = 0;
     energy_cur[i] = cur[i]; last_call_mode[i] = call ? cur[i] : -1;
@@ -2857,7 +3043,19 @@ static void energy_observed(void) {
     if (!call && target == cur[i]) { settings.pending[i] = 0; settings.saved_powermode[i] = -1; }
     energy_pending[i] = target == cur[i] || refused[i] ? -1 : target;
     if (energy_pending[i] >= 0 && !later && next_write < 0) next_write = i;
+    PmTries ended;
+    int outcome = pm_tries_read(&pm_tries[i], cur[i], energy_pending[i], &ended);
+    if (outcome != PM_KEEP) {
+      pm_tries_end(i, outcome, &ended);
+      if (kept_error) { pass_error[0] = 0; kept_error = 0; }
+    } else if (pm_tries[i].timeouts && !*pass_error) {
+      // Still to be tried again after a timeout: the status keeps saying so until the mode is in effect or dropped.
+      snprintf(pass_error, sizeof pass_error, "pmset timed out");
+      kept_error = 1;
+    }
+    if (!seen) energy_start_line(i, cur[i], branch, call, target, &before);
   }
+  seen = 1;
   if ((energy_settings_dirty || memcmp(&before, &settings, sizeof settings)) && settings_save()) {
     // Retain the observation and retry the durable save before any write, even if an external
     // change just ended quiet's ownership and there will be no second change to observe.
@@ -2867,11 +3065,13 @@ static void energy_observed(void) {
     energy_settings_dirty = 0;
     if (next_write >= 0) {
       int mode = energy_pending[next_write];
-      logf_("power mode (%s): powermode %d, was %d", source_name[next_write], mode, cur[next_write]);
+      // The first attempt at a mode; the ones after a timeout are counted, and said when the run ends.
+      if (pm_tries_write(&pm_tries[next_write], mode, mono()))
+        logf_("power mode (%s): powermode %d, was %d", source_name[next_write], mode, cur[next_write]);
       if (pm_start(next_write, mode)) snprintf(pass_error, sizeof pass_error, "pmset failed");
     }
   }
-  energy_publish();
+  energy_publish(1);
 }
 
 // Called with smc_lock, between fan cycles and socket polls. No sleep, blocking pipe read or blocking waitpid.
@@ -2882,13 +3082,17 @@ static void energy_tick(int allow_start) {
     if (!rc) {
       if (!was_killed && pm.killed) {
         snprintf(pass_error, sizeof pass_error, "pmset timed out");
-        energy_publish();
+        energy_publish(0);
       }
       return;
     }
     if (pm.source >= 0) {
       verifying[pm.source] = pm.target; timed_out[pm.source] = rc == -2;
-      if (rc == -2) snprintf(pass_error, sizeof pass_error, "pmset timed out");
+      if (rc == -2) { snprintf(pass_error, sizeof pass_error, "pmset timed out"); kept_error = 0; }
+      // The first timeout of a run (E01): which mode, which attempt, and when the next one is due (the next minute's read).
+      if (rc == -2 && pm_tries_timeout(&pm_tries[pm.source]))
+        logf_("power mode (%s): pmset timed out writing powermode %d (attempt %d): tried again at the next read, in %.0f s",
+              source_name[pm.source], pm.target, pm_tries[pm.source].tries, fmax(0, last_energy_read + 60 - mono()));
       if (pm_start(-1, 0)) read_failed(-1);
     } else if (rc < 0) read_failed(rc);
     // A command or source switch during this read requires a fresh snapshot. Keep the write
@@ -2899,7 +3103,7 @@ static void energy_tick(int allow_start) {
   if (!allow_start || (!energy_due && mono() - last_energy_read < 60)) return;
   energy_due = 0; last_energy_read = mono();
   memset(refused, 0, sizeof refused);
-  pass_error[0] = 0;
+  pass_error[0] = 0; kept_error = 0;
   if (pm_start(-1, 0)) read_failed(-1);
 }
 
@@ -3033,19 +3237,71 @@ static void resumed(int no_sleep) {
   temp_acc_reset(&acc_5s, mono()); temp_acc_reset(&acc_1m, mono());
 }
 
+// The root domain publishes what is powered ("System Capabilities", IOPMrootDomain.cpp), and graphics is on only when
+// the Mac is fully awake. -1 when it cannot be read.
+static int system_caps(void) {
+  int caps = 0, known = 0;
+  io_service_t root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"));
+  CFTypeRef value = root ? IORegistryEntryCreateCFProperty(root, CFSTR("System Capabilities"), kCFAllocatorDefault, 0) : NULL;
+  if (value && CFGetTypeID(value) == CFNumberGetTypeID()) known = CFNumberGetValue(value, kCFNumberIntType, &caps);
+  if (value) CFRelease(value);
+  if (root) IOObjectRelease(root);
+  return known && caps >= 0 ? caps : -1;
+}
+static int caps_graphics(int caps) { return caps >= 0 && (caps & kIOPMSystemCapabilityGraphics); }
+// "15, graphics on" as the log writes it: the number as ioreg shows it.
+static const char *caps_text(char *buf, size_t n, int caps) {
+  if (caps < 0) snprintf(buf, n, "not readable");
+  else snprintf(buf, n, "%d, graphics %s", caps, caps_graphics(caps) ? "on" : "off");
+  return buf;
+}
+
+// After a start or a full-wake notification without graphics in System Capabilities, the main loop reads it every
+// quarter of a second for up to two minutes and logs once when graphics shows, or that it did not: on a real Mac it
+// says whether the start was a DarkWake and how far the property lags behind the notification. From: what started it.
+enum { CAPS_WATCH_FOR = 120 };
+static double caps_watch_at;
+static const char *caps_watch_from;
+static void caps_watch(const char *from, int caps) {
+  caps_watch_from = caps_graphics(caps) ? NULL : from;
+  caps_watch_at = mono();
+}
+// With smc_lock.
+static void caps_watch_poll(void) {
+  if (!caps_watch_from) return;
+  int caps = system_caps();
+  double after = mono() - caps_watch_at;
+  char text[40];
+  if (caps_graphics(caps)) logf_("System Capabilities %s, %.1f s after the %s", caps_text(text, sizeof text, caps), after, caps_watch_from);
+  else if (after >= CAPS_WATCH_FOR)
+    logf_("System Capabilities still %s %d s after the %s", caps_text(text, sizeof text, caps), CAPS_WATCH_FOR, caps_watch_from);
+  else return;
+  caps_watch_from = NULL;
+}
+
 static void on_power(void *ref, io_service_t svc, uint32_t msg, void *arg) {
   (void)ref; (void)svc;
   if (msg == kIOMessageCanSystemSleep) {
     // Idle sleep is the one macOS lets us refuse: not with Ftst stuck and a fan nobody drives. The cycle keeps retrying.
+    // macOS asks again and again while the Mac is idle: one line, then one an hour with the count, and one at the end.
+    static Repeat refusals;
     pthread_mutex_lock(&smc_lock);
     int veto = ftst_stuck && unheld;
-    if (veto) logf_("idle sleep refused: Ftst cannot be cleared and a fan is NOT held at maximum");
+    char more[48];
+    double minutes;
+    if (veto && repeat_hit(&refusals, mono(), 3600)) {
+      repeat_more(&refusals, mono(), more, sizeof more);
+      logf_("idle sleep refused: Ftst cannot be cleared and a fan is NOT held at maximum%s", more);
+    }
+    int refused = veto ? 0 : repeat_end(&refusals, mono(), &minutes);
+    if (refused) logf_("idle sleep allowed again; requests refused: %d in %.0f min", refused, minutes);
     pthread_mutex_unlock(&smc_lock);
     if (veto) IOCancelPowerChange(pm_root, (intptr_t)arg);
     else IOAllowPowerChange(pm_root, (intptr_t)arg);
   } else if (msg == kIOMessageSystemWillSleep) {
     pthread_mutex_lock(&smc_lock);
     asleep = 1; asleep_mono = mono(); asleep_up = uptime();
+    caps_watch_from = NULL;  // a wake that ends in sleep has no graphics to wait for
     // A forced sleep (lid, menu) cannot be refused, only delayed, 30 s at most: a fan nobody drives is retried for 10.
     int ok = last_tries(!release_all());
     logf_(ok ? "the Mac is going to sleep: fans to Apple"
@@ -3059,31 +3315,33 @@ static void on_power(void *ref, io_service_t svc, uint32_t msg, void *arg) {
     IOAllowPowerChange(pm_root, (intptr_t)arg);  // after: sleep waits for the fans to have been given back
   } else if (msg == kIOMessageSystemHasPoweredOn) {
     pthread_mutex_lock(&smc_lock);
-    logf_(asleep ? "full wake" : "full wake (control had already resumed)");
+    char text[40];
+    int caps = system_caps();
+    logf_(asleep ? "full wake: System Capabilities %s at the notification"
+                 : "full wake (control had already resumed): System Capabilities %s at the notification",
+          caps_text(text, sizeof text, caps));
+    caps_watch("full-wake notification", caps);
     if (asleep) resumed(0);
     asleep = 0; dark = 0;
     pthread_mutex_unlock(&smc_lock);
   }
 }
 
-// A daemon that starts inside a DarkWake saw no sleep: launchd restarts it after a crash, or after it left because
-// the SMC could not be reopened. The root domain publishes what is powered ("System Capabilities", IOPMrootDomain.cpp)
-// and graphics is on only when the Mac is fully awake. 1 in a DarkWake, and when that cannot be read: in doubt, DarkWake.
-static int dark_at_start(void) {
-  int caps = 0, known = 0;
-  io_service_t root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"));
-  CFTypeRef value = root ? IORegistryEntryCreateCFProperty(root, CFSTR("System Capabilities"), kCFAllocatorDefault, 0) : NULL;
-  if (value && CFGetTypeID(value) == CFNumberGetTypeID()) known = CFNumberGetValue(value, kCFNumberIntType, &caps);
-  if (value) CFRelease(value);
-  if (root) IOObjectRelease(root);
-  return !known || !(caps & kIOPMSystemCapabilityGraphics);
-}
-
-// With asleep = 1: 1 if the Mac slept and is awake again (DarkWake too), 2 if the sleep did not arrive.
+// With asleep = 1: 1 if the Mac slept and is awake again (DarkWake too), 2 if the sleep did not arrive. Either way the
+// Power Nap rules apply until the full-wake notification; the log says what System Capabilities say meanwhile.
 static int woke_up(void) {
   double slept = (mono() - asleep_mono) - (uptime() - asleep_up);
-  if (slept > 0.5) { logf_("woke after %.0f s of sleep: resuming", slept); return 1; }
-  if (mono() - asleep_mono > 60) { logf_("the announced sleep did not arrive: resuming"); return 2; }
+  char text[40];
+  if (slept > 0.5) {
+    logf_("woke after %.0f s of sleep: Power Nap rules until the full wake (System Capabilities %s)", slept,
+          caps_text(text, sizeof text, system_caps()));
+    return 1;
+  }
+  if (mono() - asleep_mono > 60) {
+    logf_("the announced sleep did not arrive: Power Nap rules until the full wake (System Capabilities %s)",
+          caps_text(text, sizeof text, system_caps()));
+    return 2;
+  }
   return 0;
 }
 
@@ -3182,7 +3440,7 @@ static int cycle(void) {
   if (giving && !gave && !was_stuck) logf_("fans to Apple: unlock removed (Ftst to 0)");
   fan_lost = 0;
   int low = 0;
-  static int low_said;
+  static Repeat low_said;
   for (int f = 0; f < nfans; f++) {
     float target = 0;
     fan_apple[f] = 0;
@@ -3201,7 +3459,7 @@ static int cycle(void) {
     int late = take.waiting && now - take.since >= UNLOCK_GRACE;
     int err = r == -1 || yielded || (r == -2 && (ftst == FTST_ABSENT || last_err[f] || late));
     if (err && !last_err[f]) logf_("fan %d: write failed, now %s", f, mode_name(f));
-    if (!err && last_err[f]) logf_("fan %d: driven again", f);
+    if (!err && last_err[f]) logf_("fan %d: no longer in error, now %s", f, mode_name(f));
     last_err[f] = err;
     changed |= r > 0;
     if (!err) all_bad = 0;
@@ -3210,11 +3468,13 @@ static int cycle(void) {
   // One minute (12 cycles at 5 s: with failed readings the loop does not run at 1 s) without managing to read or write:
   // if the SMC does not even give the number of fans the connection may be dead. It reopens it; if it cannot be
   // reopened it exits with an error and launchd restarts it.
-  if (low) {
-    if (!low_said) logf_("with Ftst at 1 a fan does not take the target, or its mode cannot be read or set: giving all of them back to Apple (Ftst to 0) and retrying");
-    give_back();
+  // It can come back every few cycles while macOS and the unlock take turns: the first, then one an hour with the count.
+  if (low && repeat_hit(&low_said, now, 3600)) {
+    char more[48];
+    repeat_more(&low_said, now, more, sizeof more);
+    logf_("with Ftst at 1 a fan does not take the target, or its mode cannot be read or set: giving all of them back to Apple (Ftst to 0) and retrying%s", more);
   }
-  low_said = low;
+  if (low) give_back();
   if (nfans && !yielded) take_after(act, refused, ftst, now);
   if (!all_bad) dead = 0;
   else if (++dead >= 12 && fan_count() >= 0) dead = 0;  // the SMC answers: it is not the connection
@@ -3578,6 +3838,10 @@ static const char *command(const Command *c) {
   }
   // An accepted command comes from the app, that is from someone at the Mac: if the full-wake notification had been
   // lost, manual does not stay suspended forever. And if macOS was not giving up the fans, it tries again now.
+  if (dark) {
+    char text[40];
+    logf_("Power Nap rules end: a command from the app (System Capabilities %s)", caps_text(text, sizeof text, system_caps()));
+  }
   dark = 0; take.until = 0;
   return NULL;
 }
@@ -3715,6 +3979,7 @@ int main(int argc, char **argv) {
     log_path = LOG_PATH;
     logf_("--log with another file ignored: as root the log is %s", LOG_PATH);
   }
+  errcap_note();  // the cap above ran before the log had its place
   if (smc_open()) { logf_("AppleSMC cannot be opened"); return 1; }
   nfans = fan_count();
   // On an error exit launchd restarts it: if the SMC was not ready at startup, it retries by itself. Without fans (MacBook
@@ -3779,8 +4044,15 @@ int main(int argc, char **argv) {
   smc_summary(found, sizeof found);
   logf_("SMC: %s", found);
   if ((ftst_stuck = stuck_at_start())) logf_("start: Ftst is not 0 and the fans are in manual at maximum: holding them there until Ftst clears");
-  // After the registration above: a full wake from here on is announced, and ends it.
-  if ((dark = dark_at_start())) logf_("start: the Mac is not fully awake (Power Nap), or macOS does not say: Power Nap rules until the full wake");
+  // A daemon that starts inside a DarkWake saw no sleep: launchd restarts it after a crash, or after it left because
+  // the SMC could not be reopened. Without graphics in System Capabilities, or when they cannot be read, it is a
+  // DarkWake (in doubt, DarkWake). After the registration above: a full wake from here on is announced, and ends it.
+  int caps = system_caps();
+  char caps_said[40];
+  dark = !caps_graphics(caps);
+  logf_(dark ? "start: System Capabilities %s: Power Nap rules until the full wake" : "start: System Capabilities %s: full wake rules",
+        caps_text(caps_said, sizeof caps_said, caps));
+  caps_watch("start", caps);
   pthread_mutex_unlock(&smc_lock);
 
   double next = 0, last = 0;
@@ -3811,9 +4083,11 @@ int main(int argc, char **argv) {
     }
     pthread_mutex_lock(&smc_lock);
     energy_tick(!asleep);
+    caps_watch_poll();
     pthread_mutex_unlock(&smc_lock);
     double wait = (kick && last + 1 < next ? last + 1 : next) - mono();
     if (pm.pid && wait > 0.05) wait = 0.05;
+    if (caps_watch_from && wait > 0.25) wait = 0.25;
     if (serve(wait)) kick = 1;
   }
 

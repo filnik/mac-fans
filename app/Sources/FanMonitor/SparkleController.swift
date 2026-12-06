@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import Security
 import Sparkle
@@ -10,6 +11,8 @@ final class SparkleController {
     private(set) var settings = UpdateSettings()
     @ObservationIgnored private var controller: SPUStandardUpdaterController?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
+    /// Sparkle holds its delegate weakly.
+    @ObservationIgnored private let log = UpdateLog()
 
     /// Match the release identity trusted by fancurve. Re-signing a release ad hoc also disables updates.
     static func isDistribution() -> Bool {
@@ -27,7 +30,7 @@ final class SparkleController {
 
     func start() {
         guard controller == nil, Self.isDistribution() else { return }
-        let controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil)
+        let controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: log, userDriverDelegate: nil)
         self.controller = controller
         let updater = controller.updater
         updater.userAgentString = "Fan Monitor"
@@ -61,5 +64,64 @@ final class SparkleController {
     func check() {
         guard let controller, controller.updater.canCheckForUpdates else { return }
         controller.checkForUpdates(nil)
+    }
+}
+
+/// Sparkle's checks, finds, installs and failures in the unified log. It only listens: every answer is Sparkle's default.
+/// Versions go out as build numbers; the appcast's other text stays out.
+@MainActor
+final class UpdateLog: NSObject, SPUUpdaterDelegate {
+    nonisolated static func name(_ check: SPUUpdateCheck) -> String {
+        switch check {
+        case .updates: "by the user"
+        case .updatesInBackground: "in the background"
+        case .updateInformation: "for information"
+        @unknown default: "kind \(check.rawValue)"
+        }
+    }
+
+    nonisolated static func name(noUpdate reason: Int?) -> String {
+        switch reason.flatMap({ SPUNoUpdateFoundReason(rawValue: OSStatus($0)) }) {
+        case .onLatestVersion?: "on the latest version"
+        case .onNewerThanLatestVersion?: "newer than the latest"
+        case .systemIsTooOld?: "macOS too old for the latest"
+        case .systemIsTooNew?: "macOS too new for the latest"
+        case .hardwareDoesNotSupportARM64?: "hardware without arm64"
+        default: "reason unknown"
+        }
+    }
+
+    func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
+        AppLog.updates.notice("check started \(Self.name(updateCheck), privacy: .public)")
+    }
+
+    func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        AppLog.updates.notice("update found: build \(Int(item.versionString) ?? -1, privacy: .public)")
+    }
+
+    func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: any Error) {
+        let reason = (error as NSError).userInfo[SPUNoUpdateFoundReasonKey] as? Int
+        AppLog.updates.notice("no update: \(Self.name(noUpdate: reason), privacy: .public)")
+    }
+
+    func updater(_ updater: SPUUpdater, didDownloadUpdate item: SUAppcastItem) {
+        AppLog.updates.notice("downloaded build \(Int(item.versionString) ?? -1, privacy: .public)")
+    }
+
+    func updater(_ updater: SPUUpdater, failedToDownloadUpdate item: SUAppcastItem, error: any Error) {
+        AppLog.updates.error("download of build \(Int(item.versionString) ?? -1, privacy: .public) failed: \(LogCode(error).description, privacy: .public)")
+    }
+
+    func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) {
+        AppLog.updates.notice("installing build \(Int(item.versionString) ?? -1, privacy: .public)")
+    }
+
+    func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
+        AppLog.updates.error("update aborted: \(LogCode(error).description, privacy: .public)")
+    }
+
+    func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
+        guard let error else { return }
+        AppLog.updates.notice("check \(Self.name(updateCheck), privacy: .public) ended: \(LogCode(error).description, privacy: .public)")
     }
 }

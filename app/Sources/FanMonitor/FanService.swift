@@ -326,15 +326,26 @@ final class ServiceController {
     }
 
     @ObservationIgnored private var attemptedAutomaticUpdate = false
+    @ObservationIgnored private var automaticSkip = LogChanges<String>()
 
     func updateAutomatically(when safe: @escaping @MainActor @Sendable () -> Bool) {
-        guard embedded, !attemptedAutomaticUpdate, activity == nil, state == .unavailable || state == .enabled,
-              FanService.canInstall(), !FanService.isLegacy() else { return }
+        let skip = !embedded ? "the service is not in the bundle" : attemptedAutomaticUpdate ? "already tried since the app started"
+            : activity != nil ? "busy: \(activity.map { "\($0)" } ?? "")" : !(state == .unavailable || state == .enabled) ? "service \(state)"
+            : !FanService.canInstall() ? "the app is not in Applications" : FanService.isLegacy() ? "a legacy service is installed" : nil
+        if let skip {
+            if automaticSkip.changed(skip) { AppLog.service.notice("automatic service update skipped: \(skip, privacy: .public)") }
+            return
+        }
+        automaticSkip = LogChanges()
         activity = .updating
+        AppLog.service.notice("automatic service update: begins")
         Task {
-            await reinstall {
+            await reinstall(step: "automatic update") {
                 // Check the fresh fan and microphone state again after the asynchronous registration lookup.
-                guard safe() else { return false }
+                guard safe() else {
+                    AppLog.service.notice("automatic service update: no longer safe after the status lookup, waits")
+                    return false
+                }
                 self.attemptedAutomaticUpdate = true
                 return true
             }
@@ -364,7 +375,7 @@ final class ServiceController {
             attemptedAutomaticUpdate = true
             activity = action == .update ? .updating : .repairing
             Task {
-                await reinstall()
+                await reinstall(step: action == .update ? "update" : "repair")
                 await finish()
             }
         }
@@ -385,14 +396,21 @@ final class ServiceController {
     }
 
     private func install() async {
-        guard await Self.read() == .notInstalled else { return }
+        let before = await Self.read()
+        guard before == .notInstalled else {
+            AppLog.service.notice("install: nothing to do, service \("\(before)", privacy: .public)")
+            return
+        }
         guard FanService.canInstall() else {
+            AppLog.service.error("install: the app is not in Applications")
             problem = Self.moveFirst
             return
         }
         // Waiting for the approval, register throws and the status says requiresApproval: only the status counts.
         let failure = await Self.register()
-        if await Self.read() == .notInstalled { problem = Self.notRegistered(failure) }
+        let after = await Self.read()
+        AppLog.service.notice("install: service \("\(after)", privacy: .public)")
+        if after == .notInstalled { problem = Self.notRegistered(failure) }
     }
 
     private static var moveFirst: String {
@@ -410,10 +428,13 @@ final class ServiceController {
 
     private nonisolated static func register() async -> String? {
         await Task.detached { () -> String? in
+            let service = SMAppService.daemon(plistName: FanService.plistName)
             do {
-                try SMAppService.daemon(plistName: FanService.plistName).register()
+                try service.register()
+                ServiceLog.step("register", nil, status: service.status)
                 return nil
             } catch {
+                ServiceLog.step("register", error, status: service.status)
                 return error.localizedDescription
             }
         }.value
@@ -421,10 +442,13 @@ final class ServiceController {
 
     private nonisolated static func unregister() async -> String? {
         await Task.detached { () -> String? in
+            let service = SMAppService.daemon(plistName: FanService.plistName)
             do {
-                try await SMAppService.daemon(plistName: FanService.plistName).unregister()
+                try await service.unregister()
+                ServiceLog.step("unregister", nil, status: service.status)
                 return nil
             } catch {
+                ServiceLog.step("unregister", error, status: service.status)
                 return error.localizedDescription
             }
         }.value
@@ -432,33 +456,49 @@ final class ServiceController {
 
     /// Update and Repair. The energy mode needs nothing here: fancurve puts it back when it stops, and the new one
     /// sets the profile's again.
-    private func reinstall(canBegin: @MainActor @Sendable () -> Bool = { true }) async {
+    private func reinstall(step: String, canBegin: @MainActor @Sendable () -> Bool = { true }) async {
         guard FanService.canInstall() else {
+            AppLog.service.error("\(step, privacy: .public): the app is not in Applications")
             problem = Self.moveFirst
             return
         }
         let system = ServiceReinstall.System(
             state: { await Self.read() }, unregister: { await Self.unregister() }, register: { await Self.register() },
-            handback: { await FanHandback.wait(read: { await SMCReader.shared.handback() }) })
-        if case .failed(let failure, let held, let notRemoved) = await ServiceReinstall.run(system, running: FancurveStatus.load(now: .now) != nil, canBegin: canBegin) {
+            handback: {
+                let last = await FanHandback.wait(read: { await SMCReader.shared.handback() })
+                ServiceLog.handback(last)
+                return last
+            })
+        let outcome = await ServiceReinstall.run(system, running: FancurveStatus.load(now: .now) != nil, canBegin: canBegin)
+        AppLog.service.notice("\(step, privacy: .public): \(ServiceLog.name(outcome), privacy: .public)")
+        if case .failed(let failure, let held, let notRemoved) = outcome {
             problem = held.map(FanHandback.problem) ?? (notRemoved ? failure.map(Self.notRemoved) : nil) ?? Self.notRegistered(failure)
         }
     }
 
     private func remove() async {
         let before = await Self.read()
-        guard before == .enabled || before == .needsApproval else { return }
+        guard before == .enabled || before == .needsApproval else {
+            AppLog.service.notice("remove: nothing to do, service \("\(before)", privacy: .public)")
+            return
+        }
         let failure = await Self.unregister()
         if let failure, await Self.read() != .notInstalled {
+            AppLog.service.error("remove: the service is still registered")
             problem = Self.notRemoved(failure)
             return
         }
         endQuiet?()
         activity = .handingBack
-        if case let last = await FanHandback.wait(read: { await SMCReader.shared.handback() }), !last.handedBack {
+        let last = await FanHandback.wait(read: { await SMCReader.shared.handback() })
+        ServiceLog.handback(last)
+        if !last.handedBack {
             problem = FanHandback.problem(last)
         } else if !(await ServiceSettings.waitForEnergy()) {
+            AppLog.service.error("remove: fancurve did not confirm the final power mode in time")
             problem = String(localized: "Removed. Check the energy mode in System Settings › Battery. fancurve could not confirm the final mode.")
+        } else {
+            AppLog.service.notice("remove: done, fans and power mode back to macOS")
         }
     }
 
@@ -466,5 +506,41 @@ final class ServiceController {
         let fresh = await Self.read()
         activity = nil
         state = fresh
+    }
+}
+
+/// The service steps in the unified log (S01): SMAppService's status and error codes as names and numbers; macOS's
+/// message stays private.
+enum ServiceLog {
+    static func name(_ status: SMAppService.Status) -> String {
+        switch status {
+        case .notRegistered: "notRegistered"
+        case .enabled: "enabled"
+        case .requiresApproval: "requiresApproval"
+        case .notFound: "notFound"
+        @unknown default: "status \(status.rawValue)"
+        }
+    }
+
+    static func name(_ outcome: ServiceReinstall.Outcome) -> String {
+        switch outcome {
+        case .registered: "registered again"
+        case .skipped: "skipped: not an enabled service, or no longer safe to begin"
+        case .failed(_, let held, let notRemoved):
+            "failed" + (notRemoved ? ", the old service refused to go and still has the fans" : "")
+                + (held != nil ? ", the fans were not confirmed back with macOS" : "")
+        }
+    }
+
+    static func step(_ step: String, _ error: (any Error)?, status: SMAppService.Status) {
+        if let error {
+            AppLog.service.error("\(step, privacy: .public) failed: \(LogCode(error).description, privacy: .public), status \(name(status), privacy: .public), \(error.localizedDescription)")
+        } else {
+            AppLog.service.notice("\(step, privacy: .public) ok: status \(name(status), privacy: .public)")
+        }
+    }
+
+    static func handback(_ last: FanHandback.Reading) {
+        AppLog.service.notice("fans back to macOS: \(last.handedBack ? "confirmed" : "NOT confirmed", privacy: .public), Ftst \(last.ftst, privacy: .public), modes \(last.modes.map(String.init).joined(separator: " "), privacy: .public)")
     }
 }

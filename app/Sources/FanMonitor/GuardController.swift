@@ -297,6 +297,8 @@ final class GuardController {
 
     /// At launch and when the panel opens: memguard may have been started or stopped meanwhile. The check runs off the
     /// main thread; the settings follow when it answers.
+    @ObservationIgnored private var memguardSeen = LogChanges<Bool>()
+
     @discardableResult
     func refresh() -> Task<Void, Never> {
         memguardCheck?.cancel()
@@ -304,6 +306,9 @@ final class GuardController {
         let check = Task { [weak self] in
             let running = await Task.detached { probe() }.value
             guard !Task.isCancelled, let self else { return }
+            if self.memguardSeen.changed(running) {
+                AppLog.memguard.notice("memguard \(running ? "running: its rules apply and the first switch stays off" : "not running", privacy: .public)")
+            }
             self.memguardRunning = running
             self.resolve()
         }

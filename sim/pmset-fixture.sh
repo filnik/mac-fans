@@ -1,5 +1,5 @@
 # fake pmset: keeps the power mode in two files; pm_hang, pm_hang_write (the next write only: it changes nothing and
-# hangs), pm_noline, pm_refuse and pm_no2 (a Mac without High Power: only powermode 2 is refused) simulate the faults.
+# hangs), pm_hang_writes (every write, while the file is there), pm_noline, pm_refuse and pm_no2 (a Mac without High Power: only powermode 2 is refused) simulate the faults.
 # pmset_fake FILE FOLDER: the one for the tests is in $W, the one for the other Macs in $W/o.
 pmset_fake() {
 cat > "$1" <<EOS
@@ -17,6 +17,7 @@ if [ "\$1" = -g ]; then
 fi
 echo "\$* saved:\$(/usr/bin/grep saved_powermode_ $2/set/settings | /usr/bin/tr '\n' ' ')" >> \$R/pm_log
 [ -f \$R/pm_hang_write ] && { /bin/rm -f \$R/pm_hang_write; exec /bin/sleep 3; }
+[ -f \$R/pm_hang_writes ] && exec /bin/sleep 3
 [ -f \$R/pm_refuse ] && exit 1
 [ -f \$R/pm_no2 ] && [ "\$3" = 2 ] && exit 1
 case "\$1" in -c) echo "\$3" > \$R/pm_ac;; -b) echo "\$3" > \$R/pm_batt;; *) exit 1;; esac
