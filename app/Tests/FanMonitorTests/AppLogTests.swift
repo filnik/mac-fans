@@ -84,13 +84,14 @@ struct AppLogTests {
         #expect(LogCode(NSError(domain: "Alice's own domain", code: 7)).description == "other 7")
     }
 
-    @MainActor @Test func `Sparkle finds every callback the update log listens to`() {
+    @MainActor @Test func `Sparkle finds every callback the update log listens to, and the question at the first launch`() {
         let log = UpdateLog()
         let selectors = [
             #selector(SPUUpdaterDelegate.updater(_:mayPerform:)), #selector(SPUUpdaterDelegate.updater(_:didFindValidUpdate:)),
             #selector(SPUUpdaterDelegate.updaterDidNotFindUpdate(_:error:)), #selector(SPUUpdaterDelegate.updater(_:didDownloadUpdate:)),
             #selector(SPUUpdaterDelegate.updater(_:failedToDownloadUpdate:error:)), #selector(SPUUpdaterDelegate.updater(_:willInstallUpdate:)),
             #selector(SPUUpdaterDelegate.updater(_:didAbortWithError:)), #selector(SPUUpdaterDelegate.updater(_:didFinishUpdateCycleFor:error:)),
+            #selector(SPUUpdaterDelegate.updaterShouldPromptForPermissionToCheck(forUpdates:)),
         ]
         for selector in selectors { #expect(log.responds(to: selector)) }
     }

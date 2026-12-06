@@ -1,8 +1,8 @@
 # Settings
 
-Click the gear at the bottom of the panel. Settings has five tabs, **General**, **Energy**, **Processes**,
-**Service** and **About**; ⌘1 to ⌘5 switch between them and **Back** returns to the panel. The gear opens the tab you
-used last, **Set up…** in the footer opens **Service**, and **Settings…** in the profile menu opens **Energy**.
+Click the gear at the bottom of the panel. Settings has four tabs, **General**, **Energy**, **Processes** and
+**About**; ⌘1 to ⌘4 switch between them and **Back** returns to the panel. The gear opens the tab you used last,
+**Set up…** in the footer opens **About**, and **Settings…** in the profile menu opens **Energy**.
 Back to the [guide](../README.md#user-guide).
 
 Where each choice is kept matters when you update or remove the app: the service keeps its own in
@@ -55,21 +55,15 @@ Where each choice is kept matters when you update or remove the app: the service
 
 See [runaway processes](behaviours.md#runaway-processes).
 
-## Service
-
-<img src="../img/settings-service-light.png" width="400" alt="Settings, Service tab: Fan service Running with a Remove button, and Updates with Automatic updates, Version 0.1.0 (1) and Check for Updates…">
-
-- **Fan service** shows the state of `fancurve` and the buttons that apply: **Install…**, **Login Items…**,
-  **Update**, **Repair** or **Remove**. See [the fan service](service.md).
-- **Updates**: **Automatic updates**, the app's **Version** and **Check for Updates…**. Off until you allow update
-  checks; see [updates](behaviours.md#updates). A build that isn't the Developer ID release says **Updates are
-  available in the Developer ID release.**
-
 ## About
 
-<img src="../img/settings-about-light.png" width="400" alt="Settings, About tab: Fan Monitor Version 0.1.0 (1), Donations with a Donate 1 € button, and Help with Report a Problem…">
+<img src="../img/settings-about-light.png" width="400" alt="Settings, About tab: Fan Monitor Version 0.1.0 (1) with Check for Updates…, Fan service Running with a Remove button, Updates with Automatic updates, Donations with a Donate 1 € button, and Help with Report a Problem…">
 
-- **Fan Monitor** and its **Version**.
+- **Fan Monitor**, its **Version** with the build in brackets, and **Check for Updates…**.
+- **Fan service** shows the state of `fancurve` and the buttons that apply: **Install…**, **Login Items…**,
+  **Update**, **Repair** or **Remove**. See [the fan service](service.md).
+- **Updates**: **Automatic updates**, off until you allow update checks; see [updates](behaviours.md#updates). A
+  build that isn't the Developer ID release says **Updates are available in the Developer ID release.**
 - **Donations**: **Donate 1 €** opens PayPal in your browser. See [donations](behaviours.md#donations).
 - **Help**: **Report a Problem…** prepares a report you read before anything is sent. See
   [reporting a problem](behaviours.md#reporting-a-problem).
@@ -77,7 +71,7 @@ See [runaway processes](behaviours.md#runaway-processes).
 ## When a control is grey
 
 - **Needs fancurve running.** The service isn't running: see [the fan service](service.md).
-- **Needs a newer fancurve.** The service is older than the app: **Settings › Service › Update**.
+- **Needs a newer fancurve.** The service is older than the app: **Settings › About › Update**.
 - **This build of Fan Monitor is not authorized to change settings.** Only the Developer ID release, or a build a
   source install names with `--trust-app`, may change the service's settings ([building](../BUILDING.md)).
 - **Energy mode**: **This Mac does not report an energy mode for this power source.**

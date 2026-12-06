@@ -12,7 +12,7 @@ Back to the [guide](../README.md#user-guide).
 2. macOS shows **Background item added** and waits for an administrator. Meanwhile the panel's footer says
    **Waiting for approval**; its **Login Items…** button opens the right page.
 3. Turn Fan Monitor on in **System Settings › General › Login Items & Extensions** (on macOS 14, **Login Items**).
-   `fancurve` starts, and **Settings › Service** says **Running**.
+   `fancurve` starts, and **Settings › About** says **Running**.
 
 <img src="../img/first-launch-approval-light.png" width="400" alt="Overview while the service waits for approval: a yellow card saying fancurve isn't running and Apple controls the fans, the By hand slider greyed out with Needs fancurve running, and the footer showing Waiting for approval with a Login Items… button">
 
@@ -21,7 +21,7 @@ The app registers the service on its own only when all of these hold:
 - it is the Developer ID release, the one on GitHub Releases;
 - it runs from the Applications folder;
 - no service installed from source (`install.sh`) is on the Mac, and no service is registered yet;
-- you have never pressed **Remove** on this Mac. After a Remove it waits for **Install…** in **Settings › Service**,
+- you have never pressed **Remove** on this Mac. After a Remove it waits for **Install…** in **Settings › About**,
   even if you delete the app and install it again.
 
 `fancurve` lives inside the app (`Contents/MacOS/fancurve`), and macOS starts it from there at every boot. Keep the app
@@ -30,7 +30,7 @@ starts the service from where the app is.**
 
 ## The states
 
-**Settings › Service › Fan service** shows the state and the buttons that apply.
+**Settings › About › Fan service** shows the state and the buttons that apply.
 
 | State | What it means | Buttons |
 |---|---|---|
@@ -51,7 +51,7 @@ this app; macOS has the fans in between.
 With **Automatic updates** on, the updated app does this by itself, once per launch, through the same Update. It
 waits while the microphone is in use or a call is quiet, and while the fans are set by hand, so neither is cut
 short. With automatic updates off,
-press **Update** in **Settings › Service**.
+press **Update** in **Settings › About**.
 
 A service installed from source is updated from the source tree: the app shows the command, `sudo ./install.sh`.
 

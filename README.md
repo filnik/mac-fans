@@ -20,8 +20,8 @@ A menu bar fan control for Apple Silicon Macs: the fans start earlier than macOS
    Extensions** (on macOS 14, **Login Items**); it takes an administrator. Until then the panel says **Waiting for
    approval**, and its **Login Items…** button opens that page.
 
-Needs a Mac with Apple Silicon and macOS 14 or later. Updates come through Sparkle (**Settings › Service ›
-Updates**). To uninstall, **Settings › Service › Remove**, which hands the fans back to macOS, then move the app to
+Needs a Mac with Apple Silicon and macOS 14 or later. Updates come through Sparkle (**Settings › About ›
+Updates**). To uninstall, **Settings › About › Remove**, which hands the fans back to macOS, then move the app to
 the Trash; [to remove everything](docs/FAQ.md#how-do-i-uninstall-everything).
 
 ## Features
@@ -49,9 +49,9 @@ Every tab and setting, with screenshots, is in the [user guide](docs/README.md#u
 
 ### The menu bar shows a triangle and the panel says "fancurve isn't running"
 
-The service that runs the fans is not running, so macOS has the fans. **Settings › Service › Fan service** says why.
+The service that runs the fans is not running, so macOS has the fans. **Settings › About › Fan service** says why.
 
-**Solution:** open **Settings › Service** and press the button it offers: **Install…** when it says **Not
+**Solution:** open **Settings › About** and press the button it offers: **Install…** when it says **Not
 installed**, **Login Items…** when it says **Waiting for approval**, **Repair** when it says
 **Installed, not running**, **Update** when it says **Update needed**. If the app is not in the Applications folder,
 move it there and open it again: macOS starts the service only from there.

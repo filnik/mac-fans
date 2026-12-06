@@ -6,7 +6,7 @@ struct SettingsTabsTests {
         for section in SettingsSection.allCases {
             #expect(SettingsTab.allCases.filter { $0.sections.contains(section) } == [section.tab])
         }
-        #expect(SettingsEntry.serviceSetup.tab(remembered: .about) == .service)
+        #expect(SettingsEntry.serviceSetup.tab(remembered: .energy) == .about)
         #expect(SettingsEntry.profileMenu.tab(remembered: .about) == .energy)
         for entry in SettingsEntry.allCases {
             if let section = entry.section {
@@ -16,15 +16,15 @@ struct SettingsTabsTests {
         #expect(SettingsEntry.gear.tab(remembered: .processes) == .processes)
     }
 
-    @Test func `the tabs keep the order of the toolbar and ⌘1…⌘5, and the sections the order of the spec`() {
-        #expect(SettingsTab.allCases == [.general, .energy, .processes, .service, .about])
+    @Test func `the tabs keep the order of the toolbar and ⌘1…⌘4, and the sections the order of the spec`() {
+        #expect(SettingsTab.allCases == [.general, .energy, .processes, .about])
         #expect(SettingsTab.allCases.flatMap(\.sections) == SettingsSection.allCases)
     }
 
-    @Test func `a missing or unknown stored tab falls back to General`() {
+    @Test func `a missing or unknown stored tab falls back to General, and the old Service tab opens About`() {
         #expect(SettingsTab(stored: nil) == .general)
         #expect(SettingsTab(stored: "display") == .general)
         #expect(SettingsTab(stored: "") == .general)
-        #expect(SettingsTab(stored: "service") == .service)
+        #expect(SettingsTab(stored: "service") == .about)
     }
 }

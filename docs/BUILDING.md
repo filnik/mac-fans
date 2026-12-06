@@ -60,7 +60,7 @@ Use the disk image or the source, not both: the two services share the label `de
 with install.sh** and leaves it alone; to let the app install its own, run `sudo ./uninstall.sh` first. The other
 way round, `install.sh` refuses to replace a service installed by the app, also one that is registered and not
 running yet (waiting for approval in Login Items, or turned off there; it reads `sfltool dumpbtm` for that): remove
-it from the app's **Settings › Service › Remove** first. If the app is gone and only its entry is left,
+it from the app's **Settings › About › Remove** first. If the app is gone and only its entry is left,
 `sudo ./install.sh --ignore-app`.
 
 ## Uninstall a source install

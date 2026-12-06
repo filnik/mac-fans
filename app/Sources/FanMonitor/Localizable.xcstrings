@@ -934,7 +934,7 @@
       }
     },
     "About" : {
-      "comment" : "A tab of Settings: the app's version, donations and help",
+      "comment" : "A tab of Settings: the app's version, the fan service, updates, donations and help",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -6402,29 +6402,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "I sensori non rispondono: ventole al massimo"
-          }
-        }
-      }
-    },
-    "Service" : {
-      "comment" : "A tab of Settings: the fan service and updates",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dienst"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Service"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Servizio"
           }
         }
       }

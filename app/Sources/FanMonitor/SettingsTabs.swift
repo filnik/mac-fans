@@ -2,27 +2,26 @@ import SwiftUI
 
 /// The sections of Settings, each shown in exactly one tab.
 enum SettingsSection: CaseIterable {
-    case language, sleep, calls, profiles, energyMode, runaway, fanService, updates, about, donations, help
+    case language, sleep, calls, profiles, energyMode, runaway, about, fanService, updates, donations, help
 
     var tab: SettingsTab { SettingsTab.allCases.first { $0.sections.contains(self) } ?? .general }
 }
 
 /// The tabs of Settings, in the order of the toolbar. The raw value is what `settingsTab` stores.
 enum SettingsTab: String, CaseIterable {
-    case general, energy, processes, service, about
+    case general, energy, processes, about
 
     static let storageKey = "settingsTab"
 
-    /// The stored tab, or General when the value is missing or unknown.
-    init(stored: String?) { self = stored.flatMap(SettingsTab.init(rawValue:)) ?? .general }
+    /// The stored tab, or General when the value is missing or unknown. "service" was a tab of its own until 0.1.1.
+    init(stored: String?) { self = stored == "service" ? .about : stored.flatMap(SettingsTab.init(rawValue:)) ?? .general }
 
     var sections: [SettingsSection] {
         switch self {
         case .general: [.language, .sleep, .calls]
         case .energy: [.profiles, .energyMode]
         case .processes: [.runaway]
-        case .service: [.fanService, .updates]
-        case .about: [.about, .donations, .help]
+        case .about: [.about, .fanService, .updates, .donations, .help]
         }
     }
 
@@ -31,8 +30,7 @@ enum SettingsTab: String, CaseIterable {
         case .general: String(localized: "General", comment: "A tab of Settings")
         case .energy: String(localized: "Energy")
         case .processes: String(localized: "Processes")
-        case .service: String(localized: "Service", comment: "A tab of Settings: the fan service and updates")
-        case .about: String(localized: "About", comment: "A tab of Settings: the app's version, donations and help")
+        case .about: String(localized: "About", comment: "A tab of Settings: the app's version, the fan service, updates, donations and help")
         }
     }
 
@@ -41,7 +39,6 @@ enum SettingsTab: String, CaseIterable {
         case .general: "gearshape"
         case .energy: "bolt"
         case .processes: "list.bullet.rectangle"
-        case .service: "wrench.and.screwdriver"
         case .about: "info.circle"
         }
     }
@@ -67,11 +64,11 @@ enum SettingsEntry: CaseIterable {
     func tab(remembered: SettingsTab) -> SettingsTab { section?.tab ?? remembered }
 }
 
-/// The toolbar of Settings, as in System Settings windows: a symbol over a label, five equal items.
+/// The toolbar of Settings, as in System Settings windows: a symbol over a label, four equal items.
 struct SettingsTabBar: View {
     let selected: SettingsTab
     let t: Theme
-    /// ⌘1…⌘5, off while a dialog covers Settings.
+    /// ⌘1…⌘4, off while a dialog covers Settings.
     var shortcuts = true
     let pick: (SettingsTab) -> Void
 

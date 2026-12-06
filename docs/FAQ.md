@@ -25,9 +25,9 @@ Each entry is titled by what you see. Back to the [documentation](README.md).
 
 ## The menu bar shows a triangle and the panel says "fancurve isn't running"
 
-The service that runs the fans is not running, so macOS has the fans. **Settings › Service › Fan service** says why.
+The service that runs the fans is not running, so macOS has the fans. **Settings › About › Fan service** says why.
 
-**Solution:** open **Settings › Service** and press the button it offers: **Install…** when it says **Not
+**Solution:** open **Settings › About** and press the button it offers: **Install…** when it says **Not
 installed**, **Login Items…** when it says **Waiting for approval**, **Repair** when it says
 **Installed, not running**, **Update** when it says **Update needed**. If the app is not in the Applications folder,
 move it there and open it again: macOS starts the service only from there.
@@ -39,7 +39,7 @@ macOS registers the service only from the notarized release, run from the Applic
 is.** or fails to register.
 
 **Solution:** download the release from [GitHub Releases](https://github.com/filnik/mac-fans/releases/latest), move it
-to Applications, open it from there and press **Settings › Service › Install…** again. If it still fails,
+to Applications, open it from there and press **Settings › About › Install…** again. If it still fails,
 **Settings › About › Help › Report a Problem…**.
 
 ## Settings are grey: "Needs fancurve running" or "not authorized"
@@ -49,7 +49,7 @@ to Applications, open it from there and press **Settings › Service › Install
 - **This build of Fan Monitor is not authorized to change settings.** Only the release from GitHub, or a build a
   source install names, may change the service's settings.
 
-**Solution:** **Settings › Service › Update** for an older service; for the others, install the release from
+**Solution:** **Settings › About › Update** for an older service; for the others, install the release from
 [GitHub Releases](https://github.com/filnik/mac-fans/releases/latest) and approve its service.
 
 ## The panel says "Waiting for approval"
@@ -58,7 +58,7 @@ macOS registered the service and waits for an administrator to allow it.
 
 **Solution:** press **Login Items…** in the panel's footer, or open **System Settings › General › Login Items &
 Extensions** (on macOS 14, **Login Items**), and turn Fan Monitor on. It takes an administrator's password.
-**Settings › Service** then says **Running**.
+**Settings › About** then says **Running**.
 
 ## The fans stay at a fixed speed after Remove or a crash
 
@@ -144,7 +144,7 @@ says **Fan Monitor couldn't restart itself.**, quit it with ⌘Q and open it aga
 
 **Solution:**
 
-1. **Settings › Service › Remove**, and wait until it says the fans are back with macOS.
+1. **Settings › About › Remove**, and wait until it says the fans are back with macOS.
 2. Quit Fan Monitor and move it from Applications to the Trash.
 3. To delete what stays on disk too (the service's settings, the history, the logs, the app's preferences and its own
    files):
@@ -167,7 +167,7 @@ service's settings.
 
 After **Remove**, Fan Monitor never installs the service by itself again, even after you delete and reinstall the app.
 
-**Solution:** to install it again, **Settings › Service › Install…**. To start over from the defaults, delete the
+**Solution:** to install it again, **Settings › About › Install…**. To start over from the defaults, delete the
 files listed in [How do I uninstall everything?](#how-do-i-uninstall-everything).
 
 ## What does Fan Monitor send over the network?
@@ -181,8 +181,8 @@ Nothing on its own, and there are no analytics. It connects only:
 
 The service makes no network connections. Temperatures, fan speeds and process names stay on your Mac.
 
-**Solution:** for no connection at all, choose not to check in the window Sparkle shows on the second launch, and
-keep **Settings › Service › Updates › Automatic updates** off.
+**Solution:** for no connection at all, choose not to check in the window Sparkle shows on the first launch, and
+keep **Settings › About › Updates › Automatic updates** off.
 
 ## Why does it need a service that runs as root?
 
@@ -191,7 +191,7 @@ closed and during Power Nap. So `fancurve` is a small service that macOS starts 
 approves it. Reading temperatures needs no rights; changing a setting is accepted only from the Developer ID release
 of the app ([who may change what](guide/service.md#who-may-change-what)).
 
-**Solution:** without the service, don't approve it, or **Settings › Service › Remove**: the app still shows the
+**Solution:** without the service, don't approve it, or **Settings › About › Remove**: the app still shows the
 temperatures, the sensors and the fans, and macOS runs the fans.
 
 ## Does it work on an Intel Mac?

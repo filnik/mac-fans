@@ -67,8 +67,9 @@ final class SparkleController {
     }
 }
 
-/// Sparkle's checks, finds, installs and failures in the unified log. It only listens: every answer is Sparkle's default.
-/// Versions go out as build numbers; the appcast's other text stays out.
+/// Sparkle's checks, finds, installs and failures in the unified log. It answers one question, when to ask about
+/// automatic updates; every other answer is Sparkle's default. Versions go out as build numbers; the appcast's other
+/// text stays out.
 @MainActor
 final class UpdateLog: NSObject, SPUUpdaterDelegate {
     nonisolated static func name(_ check: SPUUpdateCheck) -> String {
@@ -89,6 +90,13 @@ final class UpdateLog: NSObject, SPUUpdaterDelegate {
         case .hardwareDoesNotSupportARM64?: "hardware without arm64"
         default: "reason unknown"
         }
+    }
+
+    /// Sparkle asks about automatic updates from the second launch; the user (6/12) wants it asked at the first.
+    /// Not called once the question has been answered, or after **Automatic updates** was set in Settings.
+    func updaterShouldPromptForPermissionToCheck(forUpdates updater: SPUUpdater) -> Bool {
+        AppLog.updates.notice("asking about automatic updates")
+        return true
     }
 
     func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {

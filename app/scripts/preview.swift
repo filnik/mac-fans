@@ -468,12 +468,12 @@ enum Preview {
             ("removed-energy-unconfirmed", overview[15].1, .make(state: .notInstalled, running: false,
                 problem: String(localized: "Removed. Check the energy mode in System Settings › Battery. fancurve could not confirm the final mode."))),
         ]
-        // The tallest Service tab: the longest problem the service section shows, over Updates.
+        // The tallest About tab: the longest problem the service section shows, between the version and Updates.
         shots.append(Shot(
-            name: "settings-service-tallest", model: working, settings: true, settingsTab: .service,
+            name: "settings-service-tallest", model: working, settings: true, settingsTab: .about,
             service: .make(state: .enabled, running: true, problem: FanHandback.problem(FanHandback.Reading(modes: [1], ftst: -1)))))
         for (name, model, service) in services {
-            shots.append(Shot(name: "settings-service-\(name)", model: model, settings: true, settingsTab: .service, service: service))
+            shots.append(Shot(name: "settings-service-\(name)", model: model, settings: true, settingsTab: .about, service: service))
         }
         shots.append(Shot(name: "overview-service-not-installed", model: overview[15].1, service: services[0].2))
         shots.append(Shot(name: "overview-service-approval", model: overview[15].1, service: services[1].2))
@@ -545,7 +545,7 @@ enum Preview {
         ]
         for tab in SettingsTab.allCases {
             shots.append(Shot(name: "settings-tab-\(tab.rawValue)", model: working, settings: true, settingsTab: tab,
-                              service: tab == .service ? .make(state: .enabled, running: true) : .hidden))
+                              service: tab == .about ? .make(state: .enabled, running: true) : .hidden))
         }
         shots.append(Shot(name: "settings-runaway-panel", model: working, settings: true, settingsTab: .processes, runaway: guards[1].1))
         shots.append(Shot(name: "settings-language-failed-panel", model: working, settings: true, language: LanguageSetting(choice: .german, failed: true)))
@@ -582,8 +582,8 @@ enum Preview {
         // A fancurve from before the app was replaced: no `quiet`, no `service`.
         let old = model(["quiet": NSNull(), "service": NSNull(), "energy_override": NSNull()], smc([4012, 3994], manual: true, top: 85.0))
         shots.append(Shot(name: "overview-needs-update", model: old, service: .make(state: .enabled, running: true, outdated: true)))
-        shots.append(Shot(name: "settings-needs-update", model: old, settings: true, settingsTab: .service, service: .make(state: .enabled, running: true, outdated: true)))
-        shots.append(Shot(name: "settings-needs-update-legacy", model: old, settings: true, settingsTab: .service, service: .make(state: .legacy, running: true, outdated: true)))
+        shots.append(Shot(name: "settings-needs-update", model: old, settings: true, settingsTab: .about, service: .make(state: .enabled, running: true, outdated: true)))
+        shots.append(Shot(name: "settings-needs-update-legacy", model: old, settings: true, settingsTab: .about, service: .make(state: .legacy, running: true, outdated: true)))
         // The energy mode macOS reports is not the one asked for: changed outside fancurve, or pmset failed.
         let highPower: [String: Any] = ["energy_mode": ["ac": 2, "battery": 0, "error": NSNull()]]
         shots.append(Shot(name: "call-quiet-high-power", model: model(with(quietStatus, highPower), smc([1420, 1533], manual: false, top: 79.0))))
@@ -688,10 +688,10 @@ enum Preview {
             write(render(donations, scheme), to: folder.appendingPathComponent("settings-donations-\(suffix).png"))
             for (name, runaway) in guards { whole("settings-runaway-\(name)", .processes, runaway: runaway) }
             for (name, language) in languages { whole("settings-language-\(name)", .general, language: language) }
-            // Remove at work, stopped with its reason, and done with a note: the whole Service tab.
-            for (name, model, service) in removalStates { whole("settings-whole-service-\(name)", .service, model: model, service: service) }
-            for (name, service) in serviceStates { whole("settings-service-\(name)", .service, service: service) }
-            whole("settings-whole-needs-update", .service, model: old, service: .make(state: .enabled, running: true, outdated: true))
+            // Remove at work, stopped with its reason, and done with a note: the whole About tab.
+            for (name, model, service) in removalStates { whole("settings-whole-service-\(name)", .about, model: model, service: service) }
+            for (name, service) in serviceStates { whole("settings-service-\(name)", .about, service: service) }
+            whole("settings-whole-needs-update", .about, model: old, service: .make(state: .enabled, running: true, outdated: true))
         }
         write(menuBar(overview.map(\.1.menu)), to: folder.appendingPathComponent("menu-bar.png"))
         var manualAsking = asking.menu
@@ -749,8 +749,7 @@ enum Preview {
             ("settings-general", panel(working, settings: .general)),
             ("settings-energy", panel(working, settings: .energy)),
             ("settings-processes", panel(working, settings: .processes)),
-            ("settings-service", panel(working, settings: .service, service: .make(state: .enabled, running: true))),
-            ("settings-about", panel(working, settings: .about)),
+            ("settings-about", panel(working, settings: .about, service: .make(state: .enabled, running: true))),
             ("first-launch-approval", panel(notRunning, service: .make(state: .needsApproval, running: false))),
         ]
         let states: [(MenuBarState, String)] = [

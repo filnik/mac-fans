@@ -108,8 +108,8 @@ and the card in the panel still ask about calls.
 
 The Developer ID release, the one on GitHub Releases, updates itself with Sparkle.
 
-- On its second launch it asks whether it may check for updates. Until you agree, only **Settings › Service ›
-  Updates › Check for Updates…** starts a check. That button shows the new release and lets you choose when to
+- On its first launch it asks whether it may check for updates. Until you agree, only **Settings › About ›
+  Check for Updates…** starts a check. That button shows the new release and lets you choose when to
   install it.
 - **Automatic updates** checks, downloads and installs updates on a schedule, and then updates the fan service too
   ([update](service.md#update)). Turned off, there are no checks and no downloads in the background. If you chose

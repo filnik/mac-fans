@@ -126,18 +126,22 @@ struct SettingsView: View {
         }
     }
 
-    /// The app's name and version, from its bundle.
+    /// The app's name and version (with the build, as macOS's own About panel), from its bundle, and the update check.
     private var aboutSection: some View {
         HStack(spacing: 10) {
-            Text(verbatim: "Fan Monitor").font(.ui(13, .semibold)).foregroundStyle(t.fg)
-            Spacer(minLength: 0)
-            if let version = updates.version {
-                Text(String(localized: "Version \(version.version) (\(version.build.formatted(.number.grouping(.never))))"))
-                    .font(.ui(12)).foregroundStyle(t.fg2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: "Fan Monitor").font(.ui(13, .semibold)).foregroundStyle(t.fg)
+                if let version = updates.version {
+                    Text(String(localized: "Version \(version.version) (\(version.build.formatted(.number.grouping(.never))))"))
+                        .font(.ui(12)).foregroundStyle(t.fg2)
+                }
             }
+            Spacer(minLength: 0)
+            Button(String(localized: "Check for Updates…"), action: actions.checkForUpdates)
+                .controlSize(.small).disabled(!updates.canCheck)
         }
         .padding(.horizontal, 12)
-        .frame(minHeight: 40)
+        .frame(minHeight: 52)
         .background(t.group, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(t.groupBorder, lineWidth: 0.5))
     }
@@ -205,16 +209,6 @@ extension SettingsView {
                 }
                 Toggle(label, sources: flags, isOn: \.self)
                     .labelsHidden().toggleStyle(.checkbox).disabled(!updates.available)
-            }
-            t.sep.frame(height: 0.5).padding(.leading, 12)
-            row(height: 40) {
-                if let version = updates.version {
-                    Text(String(localized: "Version \(version.version) (\(version.build.formatted(.number.grouping(.never))))"))
-                        .font(.ui(12)).foregroundStyle(t.fg2)
-                }
-                Spacer(minLength: 0)
-                Button(String(localized: "Check for Updates…"), action: actions.checkForUpdates)
-                    .controlSize(.small).disabled(!updates.canCheck)
             }
         } note: {
             updates.available ? String(localized: "Checks contact GitHub. No Mac profile is sent.")

@@ -12,7 +12,7 @@ set -euo pipefail
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$(cd "$PROJECT_DIR/.." && pwd)/docs/img"
 BOTH=(overview sensors history processes settings-general settings-energy)
-LIGHT=(overview-by-hand call-ask settings-processes settings-service settings-about first-launch-approval)
+LIGHT=(overview-by-hand call-ask settings-processes settings-about first-launch-approval)
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 

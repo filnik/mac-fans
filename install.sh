@@ -34,7 +34,7 @@ managed_by_app() {  # $1: the output of 'launchctl print system/$LABEL'
 }
 if managed_by_app "$(launchctl print system/$LABEL 2>/dev/null)"; then
   echo "the running fancurve service is the one installed by the Fan Monitor app: I am not touching it."
-  echo "Remove it first from Fan Monitor › Settings › Service › Remove, then run install.sh again."
+  echo "Remove it first from Fan Monitor › Settings › About › Remove, then run install.sh again."
   exit 1
 fi
 # A registration of the app that launchd has not loaded (waiting for an administrator's approval, or turned off in
@@ -46,7 +46,7 @@ registered_by_app() {  # $1: the output of 'sfltool dumpbtm'
 if [ "$ignore_app" = 0 ] && registered_by_app "$(sfltool dumpbtm 2>/dev/null)"; then
   echo "the Fan Monitor app has registered its own fancurve service, not running yet: it waits for approval in"
   echo "System Settings › General › Login Items & Extensions, or it is turned off there."
-  echo "Remove it first from Fan Monitor › Settings › Service › Remove, then run install.sh again."
+  echo "Remove it first from Fan Monitor › Settings › About › Remove, then run install.sh again."
   echo "If Fan Monitor is no longer on this Mac the entry is a leftover: sudo ./install.sh --ignore-app"
   exit 1
 fi

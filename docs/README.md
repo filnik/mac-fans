@@ -8,7 +8,7 @@ Start with the [README](../README.md) to install Fan Monitor. Something not work
   Overview, Sensors, History and Processes.
 - [Profiles and the curve](guide/fans.md): Apple, Moderate and Aggressive, the curve's levels, how the fans come down,
   Max cooling, sleep and Power Nap, and setting the fans by hand.
-- [Settings](guide/settings.md): the five tabs, General, Energy, Processes, Service and About, every control and its
+- [Settings](guide/settings.md): the four tabs, General, Energy, Processes and About, every control and its
   default.
 - [What Fan Monitor does on its own](guide/behaviours.md): calls, keeping the Mac awake while it's hot, the energy
   mode, runaway processes, notifications, updates, donations and problem reports.

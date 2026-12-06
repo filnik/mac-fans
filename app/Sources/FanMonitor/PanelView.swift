@@ -104,7 +104,7 @@ struct PanelView: View {
         VStack(spacing: 0) {
             if settings {
                 settingsBar(t)
-                // Under a dialog ⌘1…⌘5 would switch the tab hidden behind it.
+                // Under a dialog ⌘1…⌘4 would switch the tab hidden behind it.
                 SettingsTabBar(selected: settingsTab, t: t, shortcuts: !asking && !crashOffer && report == nil) {
                     storedSettingsTab = $0.rawValue
                 }
@@ -147,9 +147,9 @@ struct PanelView: View {
         .overlay(alignment: .top) {
             if let call = model.call { CallBanner(card: call, t: t, answer: actions.answerCall).padding(.top, settings ? 122 : 48) }
         }
-        // A failed Install, Remove, Update or Repair explains itself on the Service tab: show it, wherever the user went.
+        // A failed Install, Remove, Update or Repair explains itself on the About tab: show it, wherever the user went.
         .onChange(of: service.report) { _, failed in
-            if failed, settings { storedSettingsTab = SettingsTab.service.rawValue }
+            if failed, settings { storedSettingsTab = SettingsTab.about.rawValue }
         }
         .overlay { if let sheet, tab == .processes, !settings { QuitDialog(sheet: sheet, t: t, actions: actions) } }
         .overlay { if asking { DonationDialog(t: t, answer: actions.donate) } }
@@ -213,7 +213,7 @@ struct PanelView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                    } else if service.needsSetup || model.link == .needsUpdate, !(settings && settingsTab == .service) {
+                    } else if service.needsSetup || model.link == .needsUpdate, !(settings && settingsTab == .about) {
                         Button { openSettings(.serviceSetup) } label: {
                             Text("Set up…").font(.ui(11, .medium)).foregroundStyle(t.fg)
                                 .padding(.horizontal, 8)
