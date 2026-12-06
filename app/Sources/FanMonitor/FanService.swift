@@ -9,7 +9,7 @@ enum ServiceState: Sendable, Equatable {
     /// install.sh's service is installed: the app leaves it alone.
     case legacy
     case notInstalled
-    /// Registered, waiting for an administrator to allow it in System Settings › Login Items.
+    /// Registered, waiting for an administrator to allow it in System Settings › General › Login Items & Extensions.
     case needsApproval
     /// Registered and allowed: launchd starts it with the Mac.
     case enabled
@@ -53,75 +53,43 @@ enum FanService {
     }
 }
 
-/// What removing the service needs from fancurve's settings file (PROTOCOL.md): the profiles, and the energy mode
-/// fancurve found before a profile changed it.
+/// Durable work left by the daemon after a call or an interrupted command.
 struct ServiceSettings: Sendable, Equatable {
-    var profiles: [StatusV2.PowerSource: Profile] = [:]
-    /// Only the power sources with a mode to put back.
-    var savedModes: [StatusV2.PowerSource: Int] = [:]
+    var pending = Set<String>()
 
-    static func parse(_ text: String) -> ServiceSettings {
-        var settings = ServiceSettings()
+    static func parse(_ text: String) -> Self {
+        var fields: [String: String] = [:]
         for line in text.split(separator: "\n") {
-            let pair = line.split(separator: "=", maxSplits: 1).map(String.init)
-            guard pair.count == 2 else { continue }
-            for source in [StatusV2.PowerSource.ac, .battery] {
-                if pair[0] == "profile_\(source.rawValue)" { settings.profiles[source] = Profile(rawValue: pair[1]) }
-                if pair[0] == "saved_powermode_\(source.rawValue)", let mode = Int(pair[1]), (0...2).contains(mode) {
-                    settings.savedModes[source] = mode
-                }
+            let pair = line.split(separator: "=", maxSplits: 1)
+            if pair.count == 2 { fields[String(pair[0])] = String(pair[1]) }
+        }
+        var result = Self()
+        for source in ["ac", "battery"] {
+            let legacy = Profile.isRetiredEnergyProfile(fields["profile_\(source)"] ?? "")
+            let saved = fields["saved_powermode_\(source)"].map { ["0", "1", "2"].contains($0) } ?? false
+            if (saved && !legacy) || fields["pending_powermode_\(source)"] == "1" {
+                result.pending.insert(source)
             }
         }
-        return settings
+        return result
     }
 
-    static func load() -> ServiceSettings {
-        parse(DaemonFile.read(FanService.settingsPath, limit: 4096).map { String(decoding: $0, as: UTF8.self) } ?? "")
+    /// nil when the file is there and could not be read: what waits in it is not known. A file that is not there is
+    /// fancurve's defaults, with nothing saved.
+    static func load(from path: String = FanService.settingsPath) -> ServiceSettings? {
+        if let data = DaemonFile.read(path, limit: 4096) { return parse(String(decoding: data, as: UTF8.self)) }
+        return access(path, F_OK) != 0 && errno == ENOENT ? ServiceSettings() : nil
     }
 
-    /// fancurve puts a saved mode back when the source's profile sets none: Apple in place of Low Power and High
-    /// Power, which leave the fans to macOS too. A profile that already sets none is sent again, to make it retry.
-    var restoreCommands: [String] {
-        [StatusV2.PowerSource.ac, .battery].filter { savedModes[$0] != nil }.map { source in
-            let profile = profiles[source] ?? .moderate
-            return DaemonClient.profile(source, profile.powermode == nil ? profile : .apple)
-        }
-    }
-}
-
-/// Before the service goes, fancurve puts back the energy mode a profile changed, as uninstall.sh does with pmset:
-/// afterwards nobody would.
-enum EnergyRestore {
-    enum Outcome: Sendable, Equatable {
-        case nothingToRestore, restored
-        /// fancurve isn't running: the mode stays as the profile set it.
-        case unreachable
-        /// fancurve answered but the mode is still to put back: the service stays.
-        case failed
-    }
-
-    /// `limit` covers fancurve's next cycle and its 5 s for pmset.
-    static func run(
-        client: DaemonClient, settings: @Sendable () -> ServiceSettings = ServiceSettings.load, limit: Duration = .seconds(10),
-        poll: Duration = .milliseconds(300)
-    ) async -> Outcome {
-        let commands = settings().restoreCommands
-        guard !commands.isEmpty else { return .nothingToRestore }
-        for command in commands {
-            do {
-                try await client.command(command)
-            } catch DaemonClient.Failure.unavailable {
-                return .unreachable
-            } catch {
-                return .failed
-            }
-        }
+    /// SIGTERM gives the fans back first. The daemon then has five seconds to finish its energy work.
+    static func waitForEnergy(settings: @Sendable () -> Self? = { load() }, limit: Duration = .seconds(5.5),
+                              poll: Duration = .milliseconds(100)) async -> Bool {
         let deadline = ContinuousClock.now + limit
-        while !settings().savedModes.isEmpty {
-            guard ContinuousClock.now < deadline else { return .failed }
+        while settings()?.pending.isEmpty != true {
+            guard ContinuousClock.now < deadline else { return false }
             try? await Task.sleep(for: poll)
         }
-        return .restored
+        return true
     }
 }
 
@@ -131,26 +99,35 @@ enum FanHandback {
     struct Reading: Sendable, Equatable {
         /// Each fan's mode: 0 automatic, 1 manual, -1 not readable.
         var modes: [Int32]
-        /// 1 while macOS has let the fans go; -1 on a Mac without the key.
+        /// 1 while macOS has let the fans go; -1 on a Mac without the key; -2 when it could not be read.
         var ftst: Int32
-        /// false when the SMC could not be opened: then nothing is known, and nothing counts as handed back.
+        /// false when the SMC could not be opened or the fans not counted: then nothing is known.
         var readable = true
 
-        var handedBack: Bool { readable && !modes.contains(1) && ftst != 1 }
+        /// Proven, never assumed: every fan reads automatic, and `Ftst` reads 0 or this Mac has none. A fan or an
+        /// `Ftst` that could not be read is not handed back. A Mac without fans has none to hold.
+        var handedBack: Bool { readable && modes.allSatisfy { $0 == 0 } && (ftst == 0 || ftst == -1) }
+        /// Read, and still with fancurve: a fan in manual, or `Ftst` at 1.
+        var held: Bool { readable && (modes.contains(1) || ftst == 1) }
+    }
+
+    /// From the SMC's answers: `count` as `csmc_fan_count` gives it (below 0: not readable), `ftst` as `csmc_ftst`.
+    static func reading(count: Int32, ftst: Int32, mode: (Int32) -> Int32) -> Reading {
+        guard count >= 0 else { return Reading(modes: [], ftst: ftst, readable: false) }
+        return Reading(modes: (0..<count).map(mode), ftst: ftst)
     }
 
     static func problem(_ last: Reading) -> String {
-        last.readable
-            ? "Removed, but the fans are still held at a fixed speed: fancurve was stopped before it could "
-                + "hand them back to macOS. They may stay like that until the Mac restarts, so restart it now."
-            : "Removed, but Fan Monitor couldn’t read the fans to check they are back with macOS. "
-                + "If they stay at a fixed speed, restart the Mac."
+        last.held
+            ? String(localized: "Removed, but the fans are still held at a fixed speed: fancurve was stopped before it could hand them back to macOS. They may stay like that until the Mac restarts, so restart it now.")
+            : String(localized: "Removed, but Fan Monitor couldn’t read the fans to check they are back with macOS. If they stay at a fixed speed, restart the Mac.")
     }
 
-    /// The last reading: handed back, or what was still wrong when `limit` ran out. `limit` covers the 30 s launchd
-    /// gives fancurve to stop (`ExitTimeOut`): killed after that, it hands nothing back.
+    /// The last reading: handed back, or what was still wrong when `limit` ran out. `limit` covers the 90 s launchd
+    /// gives fancurve to stop (`ExitTimeOut`): killed after that, it hands nothing back. A stop takes a few seconds as
+    /// a rule; the whole time only with fans that do not answer.
     static func wait(
-        read: @Sendable () async -> Reading, limit: Duration = .seconds(35), poll: Duration = .milliseconds(500)
+        read: @Sendable () async -> Reading, limit: Duration = .seconds(95), poll: Duration = .milliseconds(500)
     ) async -> Reading {
         let deadline = ContinuousClock.now + limit
         var last = await read()
@@ -162,10 +139,57 @@ enum FanHandback {
     }
 }
 
+/// Update and Repair: the registered service is taken out and the one inside this app registered again, so launchd
+/// starts the binary that is in the bundle now. The steps are those of Stats' helper update (Kit/helpers.swift,
+/// `reinstall` and `install`; MIT, Copyright © 2019 Serhiy Mytrovtsiy).
+enum ServiceReinstall {
+    struct System: Sendable {
+        var state: @Sendable () async -> ServiceState
+        /// nil, or what macOS answered.
+        var unregister: @Sendable () async -> String?
+        var register: @Sendable () async -> String?
+        /// Waits for macOS to have the fans back (`FanHandback.wait`).
+        var handback: @Sendable () async -> FanHandback.Reading
+    }
+
+    enum Outcome: Sendable, Equatable {
+        /// Registered again: enabled, or waiting for the approval.
+        case registered
+        /// Not a service the app registered and macOS allowed: nothing was done.
+        case skipped
+        /// The replacement could not take over. `held` records an unconfirmed handback to macOS. `notRemoved`: the
+        /// old service refused to go and still has the fans, and the text is macOS's answer to unregister.
+        case failed(String?, held: FanHandback.Reading?, notRemoved: Bool = false)
+    }
+
+    /// `running`: fancurve's status is fresh, so there is a fancurve to stop and fans to wait for.
+    static func run(_ system: System, running: Bool, canBegin: @MainActor @Sendable () -> Bool = { true }) async -> Outcome {
+        guard await system.state() == .enabled, await canBegin() else { return .skipped }
+        // A service launchd has lost may refuse to go: registering it again is what counts.
+        let refusal = await system.unregister()
+        // launchd stops fancurve, which hands the fans back; the new one takes them whatever this reads.
+        let last = running ? await system.handback() : nil
+        var failure = await system.register()
+        // Waiting for the approval, register throws and the status says so: only the status counts.
+        if failure != nil, await system.state() == .notInstalled {
+            _ = await system.unregister()
+            failure = await system.register()
+        }
+        switch await system.state() {
+        // A fancurve that refused to go and still has the fans was not replaced, whatever the registration reads.
+        case .enabled where refusal != nil && last?.handedBack == false: return .failed(refusal, held: nil, notRemoved: true)
+        case .enabled: return .registered
+        case .needsApproval where last?.handedBack != false: return .registered
+        default: return .failed(failure, held: last.flatMap { $0.handedBack ? nil : $0 })
+        }
+    }
+}
+
 /// The Fan service section of Settings, and the footer's way to it.
 struct ServiceModel: Sendable, Equatable {
-    enum Action: Sendable, Equatable { case install, remove, openLoginItems }
-    enum Activity: Sendable, Equatable { case installing, removing }
+    enum Action: Sendable, Equatable { case install, remove, openLoginItems, update, repair }
+    /// `handingBack`: removed, waiting for macOS to take the fans back (`FanHandback.wait`).
+    enum Activity: Sendable, Equatable { case installing, removing, handingBack, updating, repairing }
     struct Button: Sendable, Equatable {
         var title: String
         var action: Action
@@ -180,53 +204,88 @@ struct ServiceModel: Sendable, Equatable {
     var busy = false
     /// The footer offers Settings while the service still needs the user.
     var needsSetup = false
+    /// The note says what went wrong: it offers the problem report.
+    var report = false
 
     static let hidden = ServiceModel()
 
-    /// `running`: fancurve's status file is fresh. `problem`: what went wrong with the last Install or Remove.
-    static func make(state: ServiceState, running: Bool, activity: Activity? = nil, problem: String? = nil) -> ServiceModel {
+    /// `running`: fancurve's status file is fresh. `outdated`: the fancurve that is running is older than this app.
+    /// `problem`: what went wrong with the last Install, Remove, Update or Repair.
+    static func make(
+        state: ServiceState, running: Bool, outdated: Bool = false, activity: Activity? = nil, problem: String? = nil
+    ) -> ServiceModel {
         var model = ServiceModel(visible: true)
+        let outdated = running && outdated
+        // A service the app did not register is updated where it came from: there is no button for it.
+        let fromSource = String(localized: "The fan service that is running is older than this app. It comes from a source build: run sudo ./install.sh again to update it.")
         switch state {
         case .unavailable:
-            return .hidden
+            guard outdated else { return .hidden }
+            model.title = String(localized: "Update needed", comment: "The fan service is older than the app")
+            model.note = fromSource
         case .legacy:
-            model.title = "Installed with install.sh"
-            model.healthy = running
-            model.note = "This service comes from a source build, so Fan Monitor leaves it alone. "
-                + "To let the app install it instead, run sudo ./uninstall.sh first."
+            model.title = String(localized: "Installed with install.sh")
+            model.healthy = running && !outdated
+            model.note = outdated ? fromSource
+                : String(localized: "This service comes from a source build, so Fan Monitor leaves it alone. To let the app install it instead, run sudo ./uninstall.sh first.")
         case .notInstalled:
-            model.title = "Not installed"
-            model.note = "fancurve is the background service that runs the fan curve and the profiles, as root. "
-                + "After Install, macOS asks an administrator to allow it in System Settings › Login Items."
-            model.buttons = [Button(title: "Install…", action: .install, primary: true)]
+            model.title = String(localized: "Not installed")
+            model.note = String(localized: "fancurve is the background service that runs the fan curve and the profiles, as root. After Install, macOS asks an administrator to allow it in System Settings › General › Login Items & Extensions.")
+            model.buttons = [Button(title: String(localized: "Install…"), action: .install, primary: true)]
             model.needsSetup = true
         case .needsApproval:
-            model.title = "Waiting for approval"
-            model.note = "Allow Fan Monitor in System Settings › General › Login Items. It takes an administrator."
+            model.title = String(localized: "Waiting for approval")
+            model.note = String(localized: "Allow Fan Monitor in System Settings › General › Login Items & Extensions. It takes an administrator.")
             model.buttons = [
-                Button(title: "Login Items…", action: .openLoginItems, primary: true), Button(title: "Remove", action: .remove),
+                Button(title: String(localized: "Login Items…"), action: .openLoginItems, primary: true),
+                Button(title: String(localized: "Remove"), action: .remove),
             ]
             model.needsSetup = true
         case .enabled:
-            model.title = running ? "Running" : "Installed, not running"
-            model.healthy = running
-            model.note = running
-                ? "fancurve starts with the Mac. Remove stops it, hands the fans back to macOS and puts back the energy mode a profile changed."
-                : "It should start within seconds. If you moved or updated Fan Monitor, remove the service and install it again."
-            model.buttons = [Button(title: "Remove", action: .remove)]
+            let remove = Button(title: String(localized: "Remove"), action: .remove)
+            if outdated {
+                model.title = String(localized: "Update needed", comment: "The fan service is older than the app")
+                model.note = String(localized: "The fan service that is running is older than this app. Update stops it and starts the one inside this app; macOS has the fans in between.")
+                model.buttons = [Button(title: String(localized: "Update", comment: "Button: update the fan service"), action: .update, primary: true), remove]
+                model.needsSetup = true
+            } else if running {
+                model.title = String(localized: "Running", comment: "The fan service")
+                model.healthy = true
+                model.note = String(localized: "fancurve starts with the Mac. Remove stops it, hands the fans back to macOS and restores the energy mode after a call.")
+                model.buttons = [remove]
+            } else {
+                model.title = String(localized: "Installed, not running")
+                model.note = String(localized: "It should start within seconds. If it doesn’t, press Repair: macOS can lose the service when Fan Monitor is moved or updated.")
+                model.buttons = [Button(title: String(localized: "Repair", comment: "Button: register the fan service again"), action: .repair, primary: true), remove]
+            }
         }
         if let activity {
-            model.title = activity == .installing ? "Installing…" : "Removing…"
+            switch activity {
+            case .installing:
+                model.title = String(localized: "Installing…")
+            case .removing:
+                model.title = String(localized: "Removing…")
+                model.note = String(localized: "Stopping fancurve and returning the fans to macOS.")
+            case .handingBack:
+                model.title = String(localized: "Removing…")
+                model.note = String(localized: "Waiting for macOS to take the fans back from fancurve. This can take up to 95 seconds.")
+            case .updating, .repairing:
+                model.title = activity == .updating ? String(localized: "Updating…") : String(localized: "Repairing…")
+                model.note = String(localized: "Registering the fan service inside this app again. A fancurve that is running first hands the fans back to macOS: that can take up to 95 seconds.")
+            }
             model.busy = true
             model.needsSetup = false
         }
-        if let problem { model.note = problem }
+        if let problem {
+            model.note = problem
+            model.report = true
+        }
         return model
     }
 }
 
 /// Installs and removes fancurve with SMAppService: the service lives inside the app bundle, and an administrator
-/// allows it in System Settings › Login Items.
+/// allows it in System Settings › General › Login Items & Extensions.
 @MainActor
 @Observable
 final class ServiceController {
@@ -234,19 +293,27 @@ final class ServiceController {
     private(set) var activity: ServiceModel.Activity?
     private(set) var problem: String?
     @ObservationIgnored private let embedded = FanService.isEmbedded()
-    @ObservationIgnored private let client = DaemonClient()
     @ObservationIgnored private var watching: Task<Void, Never>?
+    /// Ends a call's quiet in the app as well, so a renewal can't take it again while the service is removed.
+    @ObservationIgnored var endQuiet: (@MainActor () -> Void)?
 
-    func model(running: Bool) -> ServiceModel {
-        ServiceModel.make(state: state, running: running, activity: activity, problem: problem)
+    func model(running: Bool, outdated: Bool) -> ServiceModel {
+        ServiceModel.make(state: state, running: running, outdated: outdated, activity: activity, problem: problem)
     }
 
     /// While the panel is open: the approval happens in System Settings, and nothing announces it.
     func panelOpened() {
-        guard embedded, watching == nil else { return }
-        watching = Task { [weak self] in
+        guard embedded else { return }
+        watchApproval { [weak self] in await self?.refresh() }
+    }
+
+    deinit { watching?.cancel() }
+
+    func watchApproval(_ refresh: @escaping @MainActor () async -> Void) {
+        guard watching == nil else { return }
+        watching = Task {
             while !Task.isCancelled {
-                await self?.refresh()
+                await refresh()
                 try? await Task.sleep(for: .seconds(2))
             }
         }
@@ -256,6 +323,23 @@ final class ServiceController {
         watching?.cancel()
         watching = nil
         problem = nil
+    }
+
+    @ObservationIgnored private var attemptedAutomaticUpdate = false
+
+    func updateAutomatically(when safe: @escaping @MainActor @Sendable () -> Bool) {
+        guard embedded, !attemptedAutomaticUpdate, activity == nil, state == .unavailable || state == .enabled,
+              FanService.canInstall(), !FanService.isLegacy() else { return }
+        activity = .updating
+        Task {
+            await reinstall {
+                // Check the fresh fan and microphone state again after the asynchronous registration lookup.
+                guard safe() else { return false }
+                self.attemptedAutomaticUpdate = true
+                return true
+            }
+            await finish()
+        }
     }
 
     func perform(_ action: ServiceModel.Action) {
@@ -274,6 +358,13 @@ final class ServiceController {
             activity = .removing
             Task {
                 await remove()
+                await finish()
+            }
+        case .update, .repair:
+            attemptedAutomaticUpdate = true
+            activity = action == .update ? .updating : .repairing
+            Task {
+                await reinstall()
                 await finish()
             }
         }
@@ -296,11 +387,29 @@ final class ServiceController {
     private func install() async {
         guard await Self.read() == .notInstalled else { return }
         guard FanService.canInstall() else {
-            problem = "Move Fan Monitor to the Applications folder and open it from there: macOS starts the service from where the app is."
+            problem = Self.moveFirst
             return
         }
         // Waiting for the approval, register throws and the status says requiresApproval: only the status counts.
-        let failure = await Task.detached { () -> String? in
+        let failure = await Self.register()
+        if await Self.read() == .notInstalled { problem = Self.notRegistered(failure) }
+    }
+
+    private static var moveFirst: String {
+        String(localized: "Move Fan Monitor to the Applications folder and open it from there: macOS starts the service from where the app is.")
+    }
+
+    private static func notRegistered(_ failure: String?) -> String {
+        failure.map { String(localized: "macOS did not register the fan service: \($0)") }
+            ?? String(localized: "macOS did not register the fan service.")
+    }
+
+    private static func notRemoved(_ failure: String) -> String {
+        String(localized: "macOS did not remove the fan service: \(failure)")
+    }
+
+    private nonisolated static func register() async -> String? {
+        await Task.detached { () -> String? in
             do {
                 try SMAppService.daemon(plistName: FanService.plistName).register()
                 return nil
@@ -308,20 +417,10 @@ final class ServiceController {
                 return error.localizedDescription
             }
         }.value
-        if await Self.read() == .notInstalled {
-            problem = "macOS did not register the fan service" + (failure.map { ": \($0)" } ?? ".")
-        }
     }
 
-    private func remove() async {
-        let before = await Self.read()
-        guard before == .enabled || before == .needsApproval else { return }
-        let restore = await EnergyRestore.run(client: client)
-        guard restore != .failed else {
-            problem = "fancurve could not put the energy mode back, so the service is still installed. Try again."
-            return
-        }
-        let failure = await Task.detached { () -> String? in
+    private nonisolated static func unregister() async -> String? {
+        await Task.detached { () -> String? in
             do {
                 try await SMAppService.daemon(plistName: FanService.plistName).unregister()
                 return nil
@@ -329,12 +428,37 @@ final class ServiceController {
                 return error.localizedDescription
             }
         }.value
+    }
+
+    /// Update and Repair. The energy mode needs nothing here: fancurve puts it back when it stops, and the new one
+    /// sets the profile's again.
+    private func reinstall(canBegin: @MainActor @Sendable () -> Bool = { true }) async {
+        guard FanService.canInstall() else {
+            problem = Self.moveFirst
+            return
+        }
+        let system = ServiceReinstall.System(
+            state: { await Self.read() }, unregister: { await Self.unregister() }, register: { await Self.register() },
+            handback: { await FanHandback.wait(read: { await SMCReader.shared.handback() }) })
+        if case .failed(let failure, let held, let notRemoved) = await ServiceReinstall.run(system, running: FancurveStatus.load(now: .now) != nil, canBegin: canBegin) {
+            problem = held.map(FanHandback.problem) ?? (notRemoved ? failure.map(Self.notRemoved) : nil) ?? Self.notRegistered(failure)
+        }
+    }
+
+    private func remove() async {
+        let before = await Self.read()
+        guard before == .enabled || before == .needsApproval else { return }
+        let failure = await Self.unregister()
         if let failure, await Self.read() != .notInstalled {
-            problem = "macOS did not remove the fan service: \(failure)"
-        } else if case let last = await FanHandback.wait(read: { await SMCReader.shared.handback() }), !last.handedBack {
+            problem = Self.notRemoved(failure)
+            return
+        }
+        endQuiet?()
+        activity = .handingBack
+        if case let last = await FanHandback.wait(read: { await SMCReader.shared.handback() }), !last.handedBack {
             problem = FanHandback.problem(last)
-        } else if restore == .unreachable {
-            problem = "Removed. fancurve wasn’t running, so the energy mode a profile set is still on: change it in System Settings › Battery."
+        } else if !(await ServiceSettings.waitForEnergy()) {
+            problem = String(localized: "Removed. Check the energy mode in System Settings › Battery. fancurve could not confirm the final mode.")
         }
     }
 

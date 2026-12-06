@@ -10,6 +10,8 @@ struct MenuBarState: Sendable, Equatable {
     var warning: Bool
     var accessibilityLabel: String
     var hand = false
+    /// A call waits for an answer: a small "1" next to the temperature.
+    var badge = false
 
     static func make(status: FancurveStatus?, hottest: Double?) -> MenuBarState {
         func degrees(_ value: Double?) -> String { value.map { Format.degrees($0) + "°" } ?? "—°" }
@@ -27,7 +29,8 @@ struct MenuBarState: Sendable, Equatable {
 
 struct StatusCard: Sendable, Equatable {
     enum Tone: Sendable { case orange, neutral, red, amber, blue }
-    enum Icon: Sendable { case fan, timer, alert, wake, hand }
+    enum Icon: Sendable { case fan, timer, alert, wake, hand, call }
+    enum Action: Sendable { case backToProfile, endQuiet }
     var tone: Tone
     var icon: Icon
     var title: String
@@ -36,6 +39,10 @@ struct StatusCard: Sendable, Equatable {
     var dots: Int?
     /// "Back to Moderate", in manual mode.
     var button: String?
+    /// fancurve isn't running or a fan write failed: the card offers the problem report.
+    var report = false
+    /// What the button does.
+    var action = Action.backToProfile
 }
 
 /// The Profile row of Overview and what its menu needs.
@@ -47,7 +54,7 @@ struct ProfileRow: Sendable, Equatable {
     /// Manual mode detaches the profile.
     var paused = false
     var disabled = false
-    /// Shown in place of the curve for the profiles that leave the fans to macOS.
+    /// Shown in place of the curve when Apple controls the fans.
     var text: String?
     /// "On battery: Apple", next to Settings… in the menu.
     var other = ""
@@ -95,11 +102,51 @@ enum ManualTimer: Sendable, Equatable {
 enum EnergyModeError {
     /// What the status file's `energy_mode.error` means, in words (PROTOCOL.md lists the strings).
     static func message(_ error: String) -> String {
-        if error.hasPrefix("powermode "), error.contains(" not in effect on ") { return "macOS did not apply the energy mode." }
-        if error.hasPrefix("no powermode for ") { return "This Mac does not report an energy mode for this power source." }
-        if error == "pmset -g custom failed" || error == "pmset timed out" { return "Could not read or change the energy mode (pmset)." }
-        if error == "cannot save settings" { return "fancurve could not save its settings." }
-        return "Energy mode: \(error)"
+        if error.hasPrefix("powermode "), error.contains(" not in effect on ") { return String(localized: "macOS did not apply the energy mode.") }
+        if error.hasPrefix("no powermode for ") { return String(localized: "This Mac does not report an energy mode for this power source.") }
+        if error == "pmset -g custom failed" || error == "pmset failed" || error == "pmset timed out" {
+            return String(localized: "Could not read or change the energy mode (pmset).")
+        }
+        if error == "cannot save settings" { return String(localized: "fancurve could not save its settings.") }
+        return String(localized: "Energy mode: \(error)", comment: "An energy-mode error the app has no words for: the daemon's English code")
+    }
+
+    /// The footer's words when fancurve refuses `energy-mode` because macOS reports no mode there; nil for any other failure.
+    static func notice(for error: any Error) -> String? {
+        guard case DaemonClient.Failure.refused("no powermode") = error else { return nil }
+        return message("no powermode for ")
+    }
+}
+
+/// macOS's energy mode for one power source, in the Energy mode section of Settings.
+struct EnergyRow: Sendable, Equatable {
+    var source: StatusV2.PowerSource
+    /// The mode in effect: 0 Automatic, 1 Low Power, 2 High Power; nil when macOS reports none for this source.
+    var mode: Int?
+    /// What the menu ticks: the mode in effect, the user's choice, or the one that comes back after a call.
+    var choice: Int?
+    /// Who holds the mode, or whose it is, and what comes back afterwards.
+    var caption: String?
+
+    /// Apple's own names, as in System Settings › Battery.
+    static func name(_ mode: Int) -> String {
+        mode == 1 ? String(localized: "Low Power") : mode == 2 ? String(localized: "High Power")
+            : String(localized: "Automatic", comment: "Apple's energy mode, as in System Settings › Battery")
+    }
+
+    static func make(_ source: StatusV2.PowerSource, _ v2: StatusV2) -> EnergyRow {
+        let mode = v2.energyMode?.mode(on: source)
+        var row = EnergyRow(source: source, mode: mode, choice: mode)
+        if let owner = v2.energyOverride?.owner(of: source) {
+            row.choice = owner.choice ?? owner.after
+            let after = name(owner.after)
+            row.caption = String(localized: "Automatic for the call. \(after) when it ends.")
+        }
+        if let target = v2.energyModePending?.mode(on: source) {
+            if v2.energyOverride?.owner(of: source) == nil { row.choice = target }
+            row.caption = String(localized: "Applying \(name(target))…")
+        }
+        return row
     }
 }
 
@@ -109,6 +156,30 @@ struct SettingsModel: Sendable, Equatable {
     var keepAwake = true
     var link = DaemonLink.notRunning
     var energyError: String?
+    /// "During calls", kept by the app.
+    var calls = CallSetting.ask
+    /// The power adapter, then the battery. Empty while fancurve isn't running.
+    var energy: [EnergyRow] = []
+    /// false with a fancurve from before `energy-mode`.
+    var energyAvailable = false
+    /// Keep-awake is on, but the battery is at 20 % or less.
+    var keepAwakeBatteryLow = false
+}
+
+/// Why the fans hold or come down, in a few words, when fancurve names the process behind the heat. Never its pid.
+enum DescentLine {
+    /// The fans wait for a process that is still at work; nil otherwise.
+    static func holding(_ descent: StatusV2.Descent?) -> String? {
+        guard let descent, descent.reason == .processBusy, let name = descent.process?.label else { return nil }
+        return String(localized: "Holding while \(name) is busy.", comment: "The fans; the argument is a process, like java or Gradle daemon")
+    }
+
+    /// While a step down is pending: slowly for a process still at work, sooner for one that is done.
+    static func pending(_ descent: StatusV2.Descent?) -> String? {
+        guard let descent, descent.reason != .noProcess, let name = descent.process?.label else { return nil }
+        return descent.reason == .processBusy ? holding(descent)
+            : String(localized: "Slowing down: \(name) has finished.", comment: "The fans; the argument is a process, like java or Gradle daemon")
+    }
 }
 
 struct Ladder: Sendable, Equatable {
@@ -156,6 +227,8 @@ struct PanelModel: Sendable, Equatable {
     var fans: [FanRow]
     var footer: String
     var footerIsWarning: Bool
+    /// A Mac without fans (MacBook Air): Overview leaves out the curve, the fan table and By hand.
+    var fanless = false
     var sensors: [SensorReading]
     var sensorsCaption: String
     var curve: Curve
@@ -167,47 +240,56 @@ struct PanelModel: Sendable, Equatable {
     var link = DaemonLink.notRunning
     /// fancurve holds the "chip is hot" sleep assertion.
     var keepingAwake = false
+    /// The chip is hot enough to keep the Mac awake, but the battery is at 20 % or less.
+    var awakeBlocked = false
     var source: StatusV2.PowerSource?
+    /// A call waits for an answer: the question over the top of the panel.
+    var call: CallCard?
 
     static let empty = make(status: nil, smc: SMCSample(), fallbackCurve: .standard, now: .now)
 
     /// `manualEnded`: when max cooling last turned manual mode off, as the app saw it in the events.
     static func make(
         status: FancurveStatus?, smc: SMCSample, fallbackCurve: Curve, now: Date, manualEnded: Date? = nil,
-        lastDuration: ManualDuration = .untilSwitchBack, calendar: Calendar = .current
+        lastDuration: ManualDuration = .untilSwitchBack, calendar: Calendar = .current, call: CallCard? = nil,
+        calls: CallSetting = .ask, app: AppVersion? = .bundle
     ) -> PanelModel {
         let v2 = status?.v2
         let active = v2?.profile ?? .moderate
         let runsFans = status?.profileRunsFans ?? true
         let curve = status?.curve ?? (v2 == nil ? fallbackCurve : Profile.moderate.curve ?? fallbackCurve)
-        let link: DaemonLink = status == nil ? .notRunning : v2 == nil ? .outdated : .ready
+        // Older than this app: no `quiet`, no `service`, or a service of a lower version or build.
+        let older = v2?.service.map { service in app.map(service.isOlder) ?? false } ?? true
+        let link: DaemonLink = status == nil ? .notRunning : v2 == nil ? .outdated
+            : v2?.quiet == nil || older ? .needsUpdate : .ready
         let manual = status?.isSafetyMaximum == true ? nil : status?.manual
-        var profile = ProfileRow(selected: active, disabled: link != .ready)
-        var hand = HandControl(percent: ManualSpeed.percent(of: smc.fans), enabled: link == .ready, caption: link.reason ?? "")
+        var profile = ProfileRow(selected: active, disabled: !link.takesCommands)
+        var hand = HandControl(percent: ManualSpeed.percent(of: smc.fans), enabled: link.takesCommands, caption: link.reason ?? "")
         if let v2 {
-            profile.source = v2.powerSource == .battery ? "Battery" : "Power adapter"
+            profile.source = v2.powerSource == .battery ? String(localized: "Battery") : String(localized: "Power adapter")
             profile.onBattery = v2.powerSource == .battery
             profile.other = v2.powerSource == .battery
-                ? "On power adapter: \(v2.profileAc.name)" : "On battery: \(v2.profileBattery.name)"
-            // in manuale cambia solo chi muove le ventole: la modalità energetica del profilo resta
-            let paused = runsFans ? active.name : "Apple's fan control"
-            let stays = active == .lowPower ? " Low Power Mode stays on." : active == .highPower ? " High Power Mode stays on." : ""
-            hand.caption = "Drag to set both fans yourself. \(paused) pauses until you switch back.\(stays)"
+                ? String(localized: "On power adapter: \(v2.profileAc.name)") : String(localized: "On battery: \(v2.profileBattery.name)")
+            // In manual mode only who drives the fans changes: the energy mode stays.
+            let paused = runsFans
+                ? String(localized: "Drag to set both fans yourself. \(active.name) pauses until you switch back.")
+                : String(localized: "Drag to set both fans yourself. Apple's fan control pauses until you switch back.")
+            hand.caption = paused
             if !runsFans { profile.text = active.body }
         }
         let hottest = smc.hottest
         var menu = MenuBarState.make(status: status, hottest: hottest?.value)
         let hottestNow = ReadingLabel(
-            value: (hottest?.value ?? status?.reading).map(Format.temperature) ?? "—",
-            label: "Hottest now on", key: hottest?.key ?? status?.sensor)
+            value: (hottest?.value ?? status?.reading).map { Format.temperature($0) } ?? "—",
+            label: String(localized: "Hottest now on", comment: "Followed by the sensor's key"), key: hottest?.key ?? status?.sensor)
         var hero = hottestNow
         var side: ReadingLabel?
         var ladder = Ladder(
             labels: curve.rpm.indices.map(curve.label), ticks: curve.thresholds.map { Format.degrees($0) + "°" },
             level: nil, style: .neutral, needle: nil)
         var card: StatusCard
-        var footer = "fancurve isn’t running"
-        var caption = "Hottest first; the top one is fancurve’s reading"
+        var footer = String(localized: "fancurve isn’t running")
+        var caption = String(localized: "Hottest first; the top one is fancurve’s reading")
         var level: Int?
 
         if let status {
@@ -215,33 +297,36 @@ struct PanelModel: Sendable, Equatable {
             let age = max(0, Int((now.timeIntervalSince1970 - status.updated).rounded()))
             level = applied
             ladder.level = applied
-            footer = "fancurve running, last reading \(age) s ago"
+            footer = String(localized: "fancurve running, last reading \(Format.seconds(age)) ago")
             if let average = status.average, !status.warming {
-                hero = ReadingLabel(value: Format.temperature(average), label: "Average, last \(active.averageSeconds) s", key: nil)
+                hero = ReadingLabel(
+                    value: Format.temperature(average), label: String(localized: "Average, last \(Format.seconds(active.averageSeconds))"), key: nil)
                 ladder.needle = Ladder.position(of: average, on: curve)
                 if let reading = status.reading ?? hottest?.value, let key = status.reading == nil ? hottest?.key : status.sensor {
-                    side = ReadingLabel(value: Format.temperature(reading), label: "Now on", key: key)
+                    side = ReadingLabel(value: Format.temperature(reading), label: String(localized: "Now on", comment: "Followed by the sensor's key"), key: key)
                 }
             }
 
             // The safety cards say the fans are at maximum only if fancurve could set them.
-            let fans = status.fans.contains(where: \.error) ? "fan write failed" : nil
+            let failed = status.fans.contains(where: \.error)
             if status.reason == .sensors {
-                let silent = status.failedReadings * 5
-                hero = ReadingLabel(value: "—", label: "No reading for \(silent) s", key: nil)
+                let silent = Format.seconds(status.failedReadings * 5)
+                hero = ReadingLabel(value: "—", label: String(localized: "No reading for \(silent)"), key: nil)
                 side = nil
                 ladder.needle = nil
                 ladder.level = curve.topLevel
                 ladder.style = .red
                 level = curve.topLevel
-                footer = "fancurve running, last good reading \(silent) s ago"
-                caption = "Not answering for \(silent) s"
+                footer = String(localized: "fancurve running, last good reading \(silent) ago")
+                caption = String(localized: "Not answering for \(silent)")
                 hand.enabled = false
                 hand.tone = .red
-                if link == .ready { hand.caption = "Not available while the sensors don’t answer." }
+                if link.takesCommands { hand.caption = String(localized: "Not available while the sensors don’t answer.") }
                 card = StatusCard(
-                    tone: .red, icon: .alert, title: "Sensors not answering: " + (fans ?? "fans at maximum"),
-                    detail: "\(status.failedReadings) readings in a row failed. Maximum until the sensors answer again.")
+                    tone: .red, icon: .alert,
+                    title: failed ? String(localized: "Sensors not answering: fan write failed")
+                        : String(localized: "Sensors not answering: fans at maximum"),
+                    detail: String(localized: "\(status.failedReadings) readings in a row failed. Maximum until the sensors answer again."))
             } else if status.isSafetyMaximum {
                 let on = Format.degrees(curve.emergencyOn), off = Format.degrees(curve.emergencyOff)
                 let ended = v2?.event.flatMap { $0.type == StatusV2.Event.manualOffMaxCooling ? Date(timeIntervalSince1970: $0.time) : nil }
@@ -251,26 +336,51 @@ struct PanelModel: Sendable, Equatable {
                 level = curve.topLevel
                 hand.enabled = false
                 hand.tone = .red
-                if link == .ready {
+                if link.takesCommands {
                     hand.caption = ended.map {
-                        "Turned off at \(Format.time($0, calendar)) by max cooling. You can take over again once the chip reads below \(off) °C."
-                    } ?? "Not available while the chip is at \(on) °C or more. Back once it reads below \(off) °C."
+                        String(localized: "Turned off at \(Format.time($0, calendar)) by max cooling. You can take over again once the chip reads below \(off) °C.")
+                    } ?? String(localized: "Not available while the chip is at \(on) °C or more. Back once it reads below \(off) °C.")
                 }
                 card = StatusCard(
-                    tone: .red, icon: .alert, title: "Max cooling: " + (fans ?? "fans at full speed"),
+                    tone: .red, icon: .alert,
+                    title: failed ? String(localized: "Max cooling: fan write failed") : String(localized: "Max cooling: fans at full speed"),
                     detail: ended == nil
-                        ? "The chip read \(on) °C or more twice in a row. Full speed until it reads below \(off) °C."
-                        : "The chip read \(on) °C or more twice in a row, so manual mode is off. "
-                            + "Full speed until it reads below \(off) °C, then \(active.name).")
+                        ? String(localized: "The chip read \(on) °C or more twice in a row. Full speed until it reads below \(off) °C.")
+                        : String(localized: "The chip read \(on) °C or more twice in a row, so manual mode is off. Full speed until it reads below \(off) °C, then \(active.name)."))
             } else if status.warming {
                 hero = hottestNow
                 side = nil
                 ladder.needle = nil
-                footer = "fancurve running, reading every second"
+                footer = String(localized: "fancurve running, reading every second")
                 card = StatusCard(
-                    tone: .neutral, icon: .wake, title: "Measuring after wake",
-                    detail: "\(FancurveStatus.warmTarget) readings, 1 s apart. Then fancurve sets the fans from their average.",
+                    tone: .neutral, icon: .wake, title: String(localized: "Measuring after wake"),
+                    detail: String(localized: "\(FancurveStatus.warmTarget) readings, 1 s apart. Then fancurve sets the fans from their average."),
                     dots: min(max(status.warmReadings, 0), FancurveStatus.warmTarget))
+            } else if let v2, v2.isQuiet, !v2.isDark {
+                // A call is on: the fans are with Apple until the app lets go. fancurve asks for Automatic; the card
+                // says the energy mode macOS reports for this power source.
+                ladder.style = .would
+                ladder.level = curve.clamped(status.curveLevel)
+                level = nil
+                profile.paused = true
+                let mode = v2.energyMode?.mode(on: v2.powerSource)
+                let target = v2.energyModePending?.mode(on: v2.powerSource)
+                let detail: String
+                if mode == 0 && target == nil {
+                    detail = runsFans ? String(localized: "Fans with Apple, energy mode Automatic until the call ends. Max cooling still applies.")
+                        : String(localized: "Fans with Apple, energy mode Automatic until the call ends.")
+                } else {
+                    let pending = target.map { String(localized: "Applying \(EnergyRow.name($0))…") }
+                    let stays = mode == 1 ? String(localized: "Low Power Mode stays on.")
+                        : mode == 2 ? String(localized: "High Power Mode stays on.") : nil
+                    detail = [
+                        String(localized: "Fans with Apple until the call ends."), pending ?? stays,
+                        runsFans ? String(localized: "Max cooling still applies.") : nil,
+                    ].compactMap(\.self).joined(separator: " ")
+                }
+                card = StatusCard(
+                    tone: .neutral, icon: .call, title: String(localized: "Quiet for your call"), detail: detail,
+                    button: String(localized: "End Now"), action: .endQuiet)
             } else if let manual {
                 let left = manual.until.map { max(0, $0 - now.timeIntervalSince1970) }
                 ladder.style = .would
@@ -281,46 +391,49 @@ struct PanelModel: Sendable, Equatable {
                 hand.percent = manual.percent
                 hand.tone = .blue
                 hand.duration = left.map { lastDuration == .untilSwitchBack ? ManualDuration.covering($0) : lastDuration } ?? .untilSwitchBack
-                hand.until = manual.until.map { "Back at " + Format.time(Date(timeIntervalSince1970: $0), calendar) } ?? ""
+                hand.until = manual.until.map { String(localized: "Back at \(Format.time(Date(timeIntervalSince1970: $0), calendar))") } ?? ""
                 hand.ends = manual.until.map { Date(timeIntervalSince1970: $0) }
+                let maximum = Format.degrees(curve.emergencyOn)
                 card = StatusCard(
-                    tone: .blue, icon: .hand, title: "Manual: both fans at \(manual.percent)%",
-                    detail: (left.map { "\(active.name) comes back in \(Format.countdown($0))." }
-                        ?? "\(active.name) is paused until you switch back.")
-                        + " Max cooling at \(Format.degrees(curve.emergencyOn)) °C turns manual mode off.",
-                    button: "Back to \(active.name)")
+                    tone: .blue, icon: .hand, title: String(localized: "Manual: both fans at \(manual.percent)%"),
+                    detail: left.map {
+                        String(localized: "\(active.name) comes back in \(Format.countdown($0)). Max cooling at \(maximum) °C turns manual mode off.")
+                    } ?? String(localized: "\(active.name) is paused until you switch back. Max cooling at \(maximum) °C turns manual mode off."),
+                    button: String(localized: "Back to \(active.name)"))
             } else if status.fans.isEmpty, smc.fans.isEmpty {
                 // A Mac without fans (MacBook Air): fancurve stays up for the sensors, the history and the processes.
                 level = nil
                 card = StatusCard(
-                    tone: .neutral, icon: .fan, title: "This Mac has no fans",
-                    detail: "fancurve records temperatures and processes. The profiles only change the energy mode.")
+                    tone: .neutral, icon: .fan, title: String(localized: "This Mac has no fans"),
+                    detail: String(localized: "fancurve records temperatures and processes."))
             } else if !runsFans, let v2 {
                 let stopped = !smc.fans.isEmpty && smc.fans.allSatisfy { $0.current < 1 }
                 let nearMaximum = !smc.fans.isEmpty && smc.fans.allSatisfy { $0.current >= $0.maximum * 0.9 }
                 let would = status.average.map { curve.level(for: $0) } ?? 0
-                // The profile text says what went wrong; the card only stops saying the mode is on.
-                let refused = active.powermode.map { v2.energyMode?.refused($0, on: v2.powerSource) == true } ?? false
+                // Describe the mode that macOS has confirmed for this power source.
                 var detail: String
-                switch active {
-                case .lowPower where !refused:
-                    detail = stopped ? "Low Power Mode is on. The Mac runs slower and stays cool with the fans off."
-                        : "Low Power Mode is on. The Mac runs slower and cooler."
-                case .highPower where !refused:
-                    detail = nearMaximum ? "High Power Mode is on. The Mac runs faster and hotter, so Apple has the fans near maximum."
-                        : "High Power Mode is on. The Mac runs faster and hotter."
+                switch v2.energyMode?.mode(on: v2.powerSource) {
+                case 1:
+                    detail = stopped ? String(localized: "Low Power Mode is on. The Mac runs slower and stays cool with the fans off.")
+                        : String(localized: "Low Power Mode is on. The Mac runs slower and cooler.")
+                case 2:
+                    detail = nearMaximum
+                        ? String(localized: "High Power Mode is on. The Mac runs faster and hotter, so Apple has the fans near maximum.")
+                        : String(localized: "High Power Mode is on. The Mac runs faster and hotter.")
                 default:
-                    detail = "This profile leaves them to macOS."
-                        + (would > 0 ? " \(Profile.moderate.name) would run them at \(speed(curve.rpm[would]))." : "")
+                    detail = would > 0
+                        ? String(localized: "This profile leaves them to macOS. \(Profile.moderate.name) would run them at \(speed(curve.rpm[would])).")
+                        : String(localized: "This profile leaves them to macOS.")
                 }
                 if v2.powerSource == .battery, v2.profileAc != active {
-                    detail = "On battery the profile is \(active.name). \(v2.profileAc.name) comes back when you plug in."
-                    profile.text = String(active.body.prefix { $0 != "." }) + ". On power adapter the profile is \(v2.profileAc.name)."
+                    detail = String(localized: "On battery the profile is \(active.name). \(v2.profileAc.name) comes back when you plug in.")
+                    profile.text = active.summary + " " + String(localized: "On power adapter the profile is \(v2.profileAc.name).")
                 }
                 if let error = v2.energyMode?.error { profile.text = EnergyModeError.message(error) }
                 level = nil
                 card = StatusCard(
-                    tone: .neutral, icon: .fan, title: stopped ? "Apple controls the fans. They are stopped." : "Apple controls the fans.",
+                    tone: .neutral, icon: .fan,
+                    title: stopped ? String(localized: "Apple controls the fans. They are stopped.") : String(localized: "Apple controls the fans."),
                     detail: detail)
             } else if applied == 0 || status.state == .asleep {
                 ladder.level = 0
@@ -328,59 +441,114 @@ struct PanelModel: Sendable, Equatable {
                 let stopped = !smc.fans.isEmpty && smc.fans.allSatisfy { $0.current < 1 }
                 card = StatusCard(
                     tone: .neutral, icon: .fan,
-                    title: stopped ? "Apple controls the fans. They are stopped." : "Apple controls the fans.",
-                    detail: "fancurve takes over when the average reaches \(Format.degrees(curve.thresholds[0])) °C.")
+                    title: stopped ? String(localized: "Apple controls the fans. They are stopped.") : String(localized: "Apple controls the fans."),
+                    detail: String(localized: "fancurve takes over when the average reaches \(Format.degrees(curve.thresholds[0])) °C."))
             } else if status.appleIsHigher {
                 card = StatusCard(
-                    tone: .neutral, icon: .fan, title: "Apple is spinning the fans faster",
-                    detail: "The curve asks for \(speed(curve.rpm[applied])). fancurve never goes below Apple, so Apple keeps them.")
+                    tone: .neutral, icon: .fan, title: String(localized: "Apple is spinning the fans faster"),
+                    detail: String(localized: "The curve asks for \(speed(curve.rpm[applied])). fancurve never goes below Apple, so Apple keeps them."))
             } else if let downIn = status.downIn {
                 let left = max(0, downIn - (now.timeIntervalSince1970 - status.updated))
                 let below = Format.degrees(curve.thresholds[applied - 1] - curve.hysteresis)
-                let destination = (status.downToRpm ?? 0) > 0 ? "Down to \(speed(status.downToRpm ?? 0))" : "Back to Apple"
+                let clock = Format.clock(left)
+                let target = (status.downToRpm ?? 0) > 0 ? speed(status.downToRpm ?? 0) : nil
                 ladder.style = .orange
-                card = StatusCard(
-                    tone: .orange, icon: .timer, title: "\(destination) in \(Format.clock(left))",
-                    detail: "The average has been below \(below) °C for \(Format.clock((status.downHold ?? curve.hold) - left)). "
-                        + "If it stays there, the fans slow down.")
+                if curve.step == nil {
+                    // A fancurve that still comes down in one jump.
+                    card = StatusCard(
+                        tone: .orange, icon: .timer,
+                        title: target.map { String(localized: "Down to \($0) in \(clock)") } ?? String(localized: "Back to Apple in \(clock)"),
+                        detail: String(localized: "The average has been below \(below) °C for \(Format.clock((status.downHold ?? curve.hold) - left)). If it stays there, the fans slow down."))
+                } else if downIn <= 0 {
+                    // The wait is over: only the reading of this moment still asks for this level.
+                    let reads = Format.degrees(curve.thresholds[applied - 1])
+                    card = StatusCard(
+                        tone: .orange, icon: .timer,
+                        title: target.map { String(localized: "Down to \($0) when the reading drops") } ?? String(localized: "Back to Apple when the reading drops"),
+                        detail: String(localized: "The average is low enough, but the hottest sensor still reads \(reads) °C or more."))
+                } else {
+                    card = StatusCard(
+                        tone: .orange, icon: .timer,
+                        title: target.map { String(localized: "Down to \($0) in \(clock)") } ?? String(localized: "Back to Apple in \(clock)"),
+                        detail: [DescentLine.pending(v2?.descent), String(localized: "The fans come down a level at a time while the average stays below \(below) °C.")]
+                            .compactMap(\.self).joined(separator: " "))
+                }
             } else {
                 let below = Format.degrees(curve.thresholds[applied - 1] - curve.hysteresis)
                 let band = applied == curve.topLevel
-                    ? "Above \(Format.degrees(curve.thresholds[applied - 1])) °C."
-                    : "Band \(Format.degrees(curve.thresholds[applied - 1]))–\(Format.degrees(curve.thresholds[applied])) °C."
+                    ? String(localized: "Above \(Format.degrees(curve.thresholds[applied - 1])) °C.")
+                    : String(localized: "Band \(Format.degrees(curve.thresholds[applied - 1]))–\(Format.degrees(curve.thresholds[applied])) °C.")
+                let hold = Format.duration(curve.hold)
+                let detail: String
+                if let step = curve.step {
+                    // The waits of PROTOCOL.md, Profiles: the pace depends on who made the heat.
+                    let holding = DescentLine.holding(v2?.descent)
+                    let reason = v2?.descent?.reason ?? .noProcess
+                    let rule: String
+                    if applied == 1 {
+                        let wait = Format.duration(reason == .processBusy ? curve.hold : curve.holdLast ?? curve.hold)
+                        rule = String(localized: "Below \(below) °C for \(wait) the fans go back to Apple.")
+                    } else if reason == .noProcess {
+                        rule = String(localized: "Below \(below) °C the fans come down a level at a time: after \(hold), then every \(Format.duration(curve.stepSlow ?? step)).")
+                    } else {
+                        rule = String(localized: "Below \(below) °C the fans come down a level every \(reason == .processBusy ? hold : Format.duration(step)).")
+                    }
+                    detail = (holding ?? band) + " " + rule
+                } else {
+                    // A fancurve that still comes down in one jump.
+                    let slow = curve.holdFar.map {
+                        String(localized: "The fans slow down after \(hold) below \(below) °C, or \(Format.duration($0)) after a big drop.")
+                    } ?? String(localized: "The fans slow down after \(hold) below \(below) °C.")
+                    detail = band + " " + slow
+                }
                 ladder.style = .orange
                 card = StatusCard(
-                    tone: .orange, icon: .fan, title: "fancurve holds the fans at \(speed(curve.rpm[applied]))",
-                    detail: "\(band) The fans slow down after \(Format.duration(curve.hold)) below \(below) °C"
-                        + (curve.holdFar.map { ", or \(Format.duration($0)) after a big drop." } ?? "."))
+                    tone: .orange, icon: .fan, title: String(localized: "fancurve holds the fans at \(speed(curve.rpm[applied]))"),
+                    detail: detail)
             }
         } else {
             let would = hottest.map { curve.level(for: $0.value) }
-            let owner = smc.fans.contains(where: \.isManual) ? "The fans are set manually." : "Apple controls the fans."
+            let owner = smc.fans.contains(where: \.isManual) ? String(localized: "The fans are set manually.") : String(localized: "Apple controls the fans.")
             ladder.level = would
             ladder.style = .would
             ladder.needle = hottest.map { Ladder.position(of: $0.value, on: curve) }
             card = StatusCard(
-                tone: .amber, icon: .alert, title: "fancurve isn’t running",
-                detail: would.map { $0 > 0 ? "\(owner) fancurve would run them at \(speed(curve.rpm[$0]))." : owner } ?? owner)
+                tone: .amber, icon: .alert, title: String(localized: "fancurve isn’t running"),
+                detail: would.map { $0 > 0 ? owner + " " + String(localized: "fancurve would run them at \(speed(curve.rpm[$0])).") : owner } ?? owner)
         }
 
-        if status?.manualSuspended == true { card.detail += " Manual resumes when the Mac wakes up fully." }
+        // The fans are quiet for a call whatever the card says: a manual set now would start when the call ends.
+        if v2?.isQuiet == true, hand.enabled {
+            hand.enabled = false
+            hand.caption = String(localized: "Not available while the fans are quiet for a call.")
+        }
+        // An older fancurve runs the fans as before; what it lacks (quiet during calls) waits for the update.
+        if link == .needsUpdate { footer = String(localized: "fancurve needs updating") }
+        if status?.manualSuspended == true {
+            card.detail += " " + (v2?.isDark == true ? String(localized: "Manual resumes when the Mac wakes up fully.")
+                : String(localized: "Manual resumes after the call."))
+        }
+        card.report = status.map { $0.fans.contains(where: \.error) } ?? true
         if hand.tone == .gray, card.tone == .orange { hand.tone = .orange }
-        menu.accessibilityLabel = "Chip \(menu.text). \(card.title)"
+        menu.badge = call != nil
+        menu.accessibilityLabel = String(localized: "Chip \(menu.text). \(card.title)") + (call.map { ". " + $0.title } ?? "")
         return PanelModel(
             now: now, menu: menu, hero: hero, side: side, card: card, ladder: ladder,
             fans: smc.fans.enumerated().map { fanRow($0.offset, $0.element, status: status, manual: manual != nil) },
-            footer: footer, footerIsWarning: status == nil,
+            footer: footer, footerIsWarning: status == nil || link == .needsUpdate, fanless: smc.fans.isEmpty && (status?.fans.isEmpty ?? true),
             sensors: smc.sensors, sensorsCaption: caption, curve: curve, level: level, profile: profile, hand: hand,
             settings: SettingsModel(
                 ac: v2?.profileAc ?? .moderate, battery: v2?.profileBattery ?? .moderate, keepAwake: v2?.keepAwake.enabled ?? true,
-                link: link, energyError: v2?.energyMode?.error.map(EnergyModeError.message)),
-            link: link, keepingAwake: v2?.keepAwake.active == true, source: v2?.powerSource)
+                link: link, energyError: v2?.energyMode?.error.map(EnergyModeError.message), calls: calls,
+                energy: v2.map { v2 in [.ac, .battery].map { EnergyRow.make($0, v2) } } ?? [],
+                energyAvailable: v2?.energyOverride != nil, keepAwakeBatteryLow: v2?.keepAwakeBatteryLow == true),
+            link: link, keepingAwake: v2?.keepAwake.active == true,
+            awakeBlocked: v2?.keepAwakeBatteryLow == true && (status?.average ?? 0) >= StatusV2.KeepAwake.hotAt,
+            source: v2?.powerSource, call: call)
     }
 
     /// "4,000 rpm", or "maximum" for the top of the curve.
-    private static func speed(_ rpm: Double) -> String { rpm < 0 ? "maximum" : "\(Format.rpm(rpm)) rpm" }
+    private static func speed(_ rpm: Double) -> String { rpm < 0 ? String(localized: "maximum", comment: "Fan speed: each fan's maximum") : Format.speed(rpm) }
 
     /// The SMC accelerates a fan gradually (from standstill to full speed takes about 8 s), so right after a new
     /// target the fan is still far below it: say so instead of looking as if nothing happened.
@@ -390,27 +558,30 @@ struct PanelModel: Sendable, Equatable {
 
     private static func fanRow(_ index: Int, _ fan: FanReading, status: FancurveStatus?, manual: Bool) -> FanRow {
         var row = FanRow(
-            name: "Fan \(index + 1)", minimum: Format.rpm(fan.minimum), current: Format.rpm(fan.current),
-            maximum: Format.rpm(fan.maximum), control: "Apple", detail: "automatic", dot: .gray)
+            name: String(localized: "Fan \(index + 1)"), minimum: Format.rpm(fan.minimum), current: Format.rpm(fan.current),
+            maximum: Format.rpm(fan.maximum), control: "Apple", detail: String(localized: "automatic", comment: "A fan Apple controls"), dot: .gray)
         let file = status.flatMap { $0.fans.indices.contains(index) ? $0.fans[index] : nil }
+        let failed = String(localized: "write failed", comment: "A fan the daemon could not set")
+        let spinning = String(localized: "spinning up…")
         if manual, fan.isManual {
-            row.control = "Manual"
-            row.detail = file?.error == true ? "write failed" : spinningUp(fan) ? "spinning up…" : "target \(Format.rpm(fan.target))"
+            row.control = String(localized: "Manual", comment: "Who controls a fan")
+            row.detail = file?.error == true ? failed : spinningUp(fan) ? spinning : String(localized: "target \(Format.rpm(fan.target))")
             row.dot = .blue
         } else if let status, fan.isManual {
             let maximum = status.isSafetyMaximum || status.targetRpm < 0
             row.control = "fancurve"
-            row.detail = file?.error == true ? "write failed"
-                : spinningUp(fan) ? "spinning up…" : maximum ? "maximum" : "curve \(Format.rpm(status.targetRpm))"
+            row.detail = file?.error == true ? failed
+                : spinningUp(fan) ? spinning : maximum ? String(localized: "maximum", comment: "Fan speed: each fan's maximum")
+                : String(localized: "curve \(Format.rpm(status.targetRpm))")
             row.dot = status.isSafetyMaximum ? .red : .orange
         } else if fan.isManual {
-            row.control = "Manual"
-            row.detail = "target \(Format.rpm(fan.target))"
+            row.control = String(localized: "Manual", comment: "Who controls a fan")
+            row.detail = String(localized: "target \(Format.rpm(fan.target))")
         } else if file?.error == true {
             // After a write that failed fancurve gives the fan back to Apple: the failure must still show.
-            row.detail = "write failed"
+            row.detail = failed
         } else if file?.byApple == true, status?.profileRunsFans == true {
-            row.detail = "higher than curve"
+            row.detail = String(localized: "higher than curve")
         }
         return row
     }

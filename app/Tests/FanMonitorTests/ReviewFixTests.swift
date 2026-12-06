@@ -28,6 +28,27 @@ struct ProcessIdentityTests {
         #expect(!identity.isStillAt(812) { _ in renamed })
     }
 
+    @Test func `a pid reused within a second of the sample by a process with another name is not captured`() {
+        // The list's time has one decimal, so a start up to a second after it is accepted: the name tells them apart.
+        let soon = changed { ($0.startSeconds, $0.startMicroseconds) = (1_764_000_100, 500_000) }
+        let other = changed { ($0.startSeconds, $0.startMicroseconds, $0.name) = (1_764_000_100, 500_000, "Safari") }
+        #expect(ProcessIdentity.capture(of: entry) { _ in soon } == soon)
+        #expect(ProcessIdentity.capture(of: entry) { _ in other } == nil)
+    }
+
+    @Test func `the listed name is the kernel's cut at 32 bytes and Claude Code keeps its prefix`() {
+        func listed(_ name: String, kernel: String) -> Bool { changed { $0.name = kernel }.isListed(as: name) }
+        #expect(listed("java", kernel: "java") && !listed("java", kernel: "jav") && !listed("jav", kernel: "java"))
+        #expect(listed("Claude Code 2.1.334", kernel: "2.1.334") && !listed("Claude Code 2.1.334", kernel: "2.1.335"))
+        // A name longer than the kernel keeps: both sides are cut where proc_name cuts.
+        let long = "com.apple.WebKit.WebContent.Development"
+        #expect(listed(long, kernel: String(long.prefix(32))) && listed(String(long.prefix(32)), kernel: String(long.prefix(32))))
+        #expect(!listed(long, kernel: String(long.prefix(31))))
+        // Eleven three-byte characters: the kernel keeps ten and two bytes, which the list shows as "??".
+        let ten = String(repeating: "\u{65E5}", count: 10)
+        #expect(listed(ten + "??", kernel: ten + "\u{FFFD}") && !listed("x" + ten, kernel: ten + "\u{FFFD}"))
+    }
+
     @Test func `a pid that is gone or belongs to another user is not captured`() {
         let root = changed { $0.uid = 0 }
         #expect(!identity.isStillAt(812) { _ in nil })
@@ -103,7 +124,7 @@ struct DefaultsAndTextsTests {
 
     @Test func `the energy mode error reaches the profile text and the settings note`() {
         let status = Samples.status(Samples.v2([
-            "profile": "high-power", "profile_ac": "high-power", "curve": NSNull(), "reason": "apple", "level": 0, "curve_level": 0,
+            "profile": "apple", "profile_ac": "apple", "curve": NSNull(), "reason": "apple", "level": 0, "curve_level": 0,
             "target_rpm": 0, "energy_mode": ["ac": 0, "battery": 0, "error": "pmset timed out"],
         ]))
         let model = PanelModel.make(status: status, smc: Samples.smc(manual: false), fallbackCurve: .standard, now: Samples.now)

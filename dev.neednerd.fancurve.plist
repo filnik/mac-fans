@@ -10,13 +10,16 @@
     <string>/var/log/fancurve.log</string>
   </array>
   <key>RunAtLoad</key><true/>
-  <!-- senza limiti di CPU: deve reagire proprio quando il Mac è sotto carico -->
+  <!-- no CPU limits: it must react exactly when the Mac is under load -->
   <key>ProcessType</key><string>Interactive</string>
-  <!-- tempo per rimettere le ventole in automatico prima che launchd lo uccida (gliene servono al più 12) -->
-  <key>ExitTimeOut</key><integer>30</integer>
-  <!-- riparte solo se esce per errore o va in crash, non quando lo si ferma -->
+  <!-- time to finish the cycle, put the fans back on automatic and restore the power mode before launchd kills it:
+       a few seconds as a rule, about a minute with ten fans whose SMC confirms the writes and changes nothing (the
+       "stop10" scenario of sim/run.sh measures it and checks this number) -->
+  <key>ExitTimeOut</key><integer>90</integer>
+  <!-- restarts only if it exits with an error or crashes, not when it is stopped -->
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-  <!-- il log normale lo scrive fancurve; qui finisce solo un eventuale crash. Li ruota newsyslog -->
+  <!-- the normal log is written by fancurve; only a possible crash ends up here. newsyslog rotates them, and
+       fancurve itself past 50 MB and, at start, this one past 1 MB -->
   <key>StandardErrorPath</key><string>/var/log/fancurve.err</string>
 </dict>
 </plist>

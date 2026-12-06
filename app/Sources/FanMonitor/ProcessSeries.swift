@@ -178,7 +178,8 @@ struct ProcessSeries: Sendable, Equatable {
             }
         if !records.isEmpty {
             table.append(ProcessTableRow(
-                slot: nil, name: "Other", hint: "the rest", energy: Format.energy(other.energyWh),
+                slot: nil, name: String(localized: "Other", comment: "Every process not shown by name"),
+                hint: String(localized: "the rest", comment: "Next to Other: every process not shown by name"), energy: Format.energy(other.energyWh),
                 peak: other.peakWatts < 0.05 ? "—" : Format.watts(other.peakWatts), onTop: ""))
         }
         return ProcessSeries(

@@ -1,0 +1,7 @@
+Battery Power:
+ sleep                1
+ powermode            1
+ lowpowermode         1
+AC Power:
+ Sleep On Power Button 1
+ powermode            2

@@ -189,15 +189,16 @@ struct ProfileAndManualModelTests {
         #expect(model.hand.tone == .orange)
         #expect(model.hand.caption == "Drag to set both fans yourself. Moderate pauses until you switch back.")
         #expect(model.keepingAwake)
-        #expect(model.settings == SettingsModel(ac: .moderate, battery: .apple, keepAwake: true, link: .ready))
+        let energy = [EnergyRow(source: .ac, mode: 0, choice: 0), EnergyRow(source: .battery, mode: 0, choice: 0)]
+        #expect(model.settings == SettingsModel(ac: .moderate, battery: .apple, keepAwake: true, link: .ready, energy: energy))
     }
 
-    @Test func `manual on low power says the energy mode stays`() {
+    @Test func `manual pauses Apple fan control`() {
         let model = model(
-            ["profile": "low-power", "profile_ac": "low-power", "curve": NSNull(), "reason": "apple", "level": 0, "curve_level": 0,
+            ["profile": "apple", "profile_ac": "apple", "curve": NSNull(), "reason": "apple", "level": 0, "curve_level": 0,
              "target_rpm": 0])
         #expect(model.hand.caption
-            == "Drag to set both fans yourself. Apple's fan control pauses until you switch back. Low Power Mode stays on.")
+            == "Drag to set both fans yourself. Apple's fan control pauses until you switch back.")
     }
 
     @Test func `aggressive averages over 15 s and shows its own curve`() {
@@ -252,7 +253,7 @@ struct ProfileAndManualModelTests {
             ["fans": [], "curve": NSNull(), "reason": "apple", "level": 0, "curve_level": 0, "target_rpm": 0],
             smc: SMCSample(sensors: [SensorReading(key: "TCMb", value: 85)]))
         #expect(model.card.title == "This Mac has no fans")
-        #expect(model.card.detail == "fancurve records temperatures and processes. The profiles only change the energy mode.")
+        #expect(model.card.detail == "fancurve records temperatures and processes.")
         #expect(model.fans.isEmpty)
         #expect(model.level == nil)
     }

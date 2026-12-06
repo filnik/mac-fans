@@ -1,0 +1,10 @@
+AC Power:
+ powermode 3
+ powermode -1
+	powermode 2
+UPS Power:
+ powermode 1
+Battery Power:
+ powermode 0 0
+ kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk 1
+ powermode

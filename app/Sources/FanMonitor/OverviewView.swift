@@ -4,6 +4,8 @@ struct OverviewView: View {
     let model: PanelModel
     let t: Theme
     var actions = PanelActions()
+    /// "Report…" after the card's text.
+    var report = false
     var openSettings: () -> Void = {}
     /// The slider's value while the pointer holds it, and until fancurve confirms it.
     @State private var pending: Int?
@@ -13,19 +15,28 @@ struct OverviewView: View {
             readings
             VStack(alignment: .leading, spacing: 8) {
                 card
-                if model.keepingAwake { awake }
+                if model.keepingAwake {
+                    awake("cup.and.saucer", String(localized: "Keeping the Mac awake while it’s hot"))
+                } else if model.awakeBlocked {
+                    awake("battery.25percent", String(localized: "Not keeping the Mac awake: battery at 20% or less"))
+                }
             }
             profile
-            fans
-            hand
+            if !model.fanless {
+                fans
+                hand
+            }
         }
+        // The scrolling fan rows take all the room there is: this keeps By hand off the footer.
+        .padding(.bottom, model.fans.count > 2 ? 12 : 0)
     }
 
-    private var awake: some View {
+    /// Keep-awake under the card: held while the chip is hot, or held back by a low battery.
+    private func awake(_ symbol: String, _ text: String) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "cup.and.saucer").font(.system(size: 12)).foregroundStyle(t.neutralIcon).frame(width: 18)
+            Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(t.neutralIcon).frame(width: 18)
                 .accessibilityHidden(true)
-            Text("Keeping the Mac awake while it’s hot").font(.ui(12)).foregroundStyle(t.fg2)
+            Text(text).font(.ui(12)).foregroundStyle(t.fg2)
         }
         .padding(.horizontal, 12)
     }
@@ -53,7 +64,7 @@ struct OverviewView: View {
             .frame(minHeight: 24)
             if let text = row.text {
                 Text(text).font(.ui(12)).lineSpacing(1.5).foregroundStyle(t.fg2).fixedSize(horizontal: false, vertical: true)
-            } else {
+            } else if !model.fanless {
                 curve
             }
         }
@@ -68,7 +79,7 @@ struct OverviewView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("By hand").font(.ui(13, .semibold)).foregroundStyle(t.fg)
                 Spacer()
-                Text(manual ? "\(percent)%" : "Off").font(.ui(13, manual ? .semibold : .medium)).monospacedDigit()
+                Text(manual ? "\(percent)%" : String(localized: "Off")).font(.ui(13, manual ? .semibold : .medium)).monospacedDigit()
                     .foregroundStyle(manual ? t.fg : t.fg2)
             }
             HandSlider(percent: percent, fill: fill, track: t.track, enabled: control.enabled) { pending = $0 } commit: {
@@ -77,7 +88,7 @@ struct OverviewView: View {
             }
             .accessibilityElement()
             .accessibilityLabel("By hand")
-            .accessibilityValue(manual ? "\(percent) percent, both fans" : "Off, fans at \(percent) percent")
+            .accessibilityValue(manual ? String(localized: "\(percent) percent, both fans") : String(localized: "Off, fans at \(percent) percent"))
             .accessibilityAdjustableAction { direction in
                 guard control.enabled else { return }
                 actions.setManual(min(max(percent + (direction == .increment ? 5 : -5), 0), 100), control.timer(now: .now))
@@ -127,7 +138,7 @@ struct OverviewView: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text(model.hero.value).font(.ui(34, .semibold)).tracking(-0.68).monospacedDigit().foregroundStyle(t.fg)
-                    Text("°C").font(.ui(17, .medium)).foregroundStyle(t.fg2)
+                    Text(verbatim: "°C").font(.ui(17, .medium)).foregroundStyle(t.fg2)
                 }
                 caption(model.hero)
             }
@@ -136,7 +147,7 @@ struct OverviewView: View {
                 VStack(alignment: .trailing, spacing: 5) {
                     HStack(alignment: .firstTextBaseline, spacing: 2) {
                         Text(side.value).font(.ui(20, .medium)).monospacedDigit().foregroundStyle(t.fg)
-                        Text("°C").font(.ui(13)).foregroundStyle(t.fg2)
+                        Text(verbatim: "°C").font(.ui(13)).foregroundStyle(t.fg2)
                     }
                     caption(side)
                 }
@@ -166,6 +177,7 @@ struct OverviewView: View {
         case .alert: "exclamationmark.triangle"
         case .wake: "hourglass"
         case .hand: "hand.raised"
+        case .call: "phone"
         }
         return HStack(alignment: .top, spacing: 10) {
             Image(systemName: symbol)
@@ -176,10 +188,10 @@ struct OverviewView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(model.card.title).font(.ui(13, .semibold)).monospacedDigit().foregroundStyle(tone.title)
                     .frame(minHeight: 18)
-                Text(model.card.detail.replacingOccurrences(of: " °C", with: "\u{A0}°C")).font(.ui(12)).lineSpacing(1.5).monospacedDigit().foregroundStyle(t.fg2)
+                Text(ReportLink.text(model.card.detail.replacingOccurrences(of: " °C", with: "\u{A0}°C"), linked: report)).font(.ui(12)).lineSpacing(1.5).monospacedDigit().foregroundStyle(t.fg2)
                     .fixedSize(horizontal: false, vertical: true)
                 if let button = model.card.button {
-                    Button { actions.backToProfile() } label: {
+                    Button { model.card.action == .endQuiet ? actions.endQuiet() : actions.backToProfile() } label: {
                         Text(button).font(.ui(12, .semibold)).foregroundStyle(.white)
                             .padding(.horizontal, 12)
                             .frame(height: 26)
@@ -270,6 +282,21 @@ struct OverviewView: View {
             .font(.ui(11)).foregroundStyle(t.fg2)
             .padding(.bottom, 6)
             t.sep.frame(height: 0.5)
+            if model.fans.count > 2 {
+                // More fans than the panel has room for: the rows scroll in what is left, and the tabs, the
+                // readings, By hand and the footer stay where they are.
+                ScrollView { fanRows }
+                    .frame(minHeight: 40, maxHeight: Double(model.fans.count) * 40.5)
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollIndicatorsFlash(onAppear: true)
+            } else {
+                fanRows
+            }
+        }
+    }
+
+    private var fanRows: some View {
+        VStack(spacing: 0) {
             ForEach(model.fans.indices, id: \.self) { index in
                 let fan = model.fans[index]
                 row(height: 40) {
@@ -277,9 +304,9 @@ struct OverviewView: View {
                 } rpm: {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(fan.minimum).foregroundStyle(t.fg2).fixedSize().frame(width: 38, alignment: .trailing)
-                        Text("—").foregroundStyle(t.fg3)
+                        Text(verbatim: "—").foregroundStyle(t.fg3)
                         Text(fan.current).fontWeight(.bold).foregroundStyle(t.fg).fixedSize().frame(width: 42, alignment: .trailing)
-                        Text("—").foregroundStyle(t.fg3)
+                        Text(verbatim: "—").foregroundStyle(t.fg3)
                         Text(fan.maximum).foregroundStyle(t.fg2).fixedSize().frame(width: 38, alignment: .trailing)
                     }
                     .font(.ui(13)).monospacedDigit().lineLimit(1)
@@ -305,7 +332,13 @@ struct OverviewView: View {
         @ViewBuilder control: () -> some View
     ) -> some View {
         HStack(spacing: 12) {
-            name().frame(width: 44, alignment: .leading)
+            // As wide as the longest fan name, so the rows line up whatever the language.
+            ZStack(alignment: .leading) {
+                ForEach(model.fans.indices, id: \.self) { Text(model.fans[$0].name).font(.ui(13)).fixedSize().frame(height: 0).hidden() }
+                Color.clear.frame(width: 44, height: 0)
+                name()
+            }
+            .fixedSize()
             rpm().frame(width: 164, alignment: .leading)
             control().frame(maxWidth: .infinity, alignment: .leading)
         }

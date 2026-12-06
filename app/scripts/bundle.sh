@@ -2,10 +2,17 @@
 VERSION=0.1.0     # CFBundleShortVersionString, and the name of the dmg
 BUILD=1           # CFBundleVersion: raise it at every release
 MIN_MACOS=14.0    # as Package.swift; fancurve inside the release is built for it too
+UPDATE_FEED=https://updates.neednerd.dev/fan-monitor/appcast.xml
+UPDATE_PUBLIC_KEY="GmHV6BlcejAzeoDD6gID7fcDywLWj4iargkbT+f3fvo="
+
+# The languages of the UI: the catalog's, English first (the source and the fallback).
+LANGUAGES=(en it fr de)
+CATALOG="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/Sources/FanMonitor/Localizable.xcstrings"
 
 # make_bundle APP BINARY: a menu bar app, no dock icon, no App Sandbox (a sandboxed app cannot open AppleSMC).
+# The string catalog becomes Contents/Resources/<language>.lproj, where SwiftUI and String(localized:) look.
 make_bundle() {
-  python3 - "$1" "$2" "$VERSION" "$BUILD" "$MIN_MACOS" <<'PY'
+  python3 - "$1" "$2" "$VERSION" "$BUILD" "$MIN_MACOS" "$UPDATE_FEED" "$UPDATE_PUBLIC_KEY" "${LANGUAGES[@]}" <<'PY'
 from pathlib import Path
 import plistlib
 import shutil
@@ -14,9 +21,17 @@ import sys
 contents = Path(sys.argv[1]) / "Contents"
 (contents / "MacOS").mkdir(parents=True, exist_ok=True)
 shutil.copy2(sys.argv[2], contents / "MacOS" / "FanMonitor")
+framework = contents / "Frameworks" / "Sparkle.framework"
+if framework.exists():
+    shutil.rmtree(framework)
+# The two sandbox XPC services are optional for an unsandboxed host. Omit their top-level symlink too.
+shutil.copytree(Path(sys.argv[2]).parent / framework.name, framework, symlinks=True,
+                ignore=shutil.ignore_patterns("XPCServices"))
 with (contents / "Info.plist").open("wb") as handle:
     plistlib.dump({
+        "CFBundleDevelopmentRegion": sys.argv[8],
         "CFBundleExecutable": "FanMonitor",
+        "CFBundleLocalizations": sys.argv[8:],
         "CFBundleIdentifier": "dev.neednerd.fanmonitor",
         "CFBundleName": "Fan Monitor",
         "CFBundlePackageType": "APPL",
@@ -25,6 +40,36 @@ with (contents / "Info.plist").open("wb") as handle:
         "LSMinimumSystemVersion": sys.argv[5],
         "LSUIElement": True,
         "NSHighResolutionCapable": True,
+        "SUFeedURL": sys.argv[6],
+        "SUPublicEDKey": sys.argv[7],
+        "SUEnableSystemProfiling": False,
+        "SUVerifyUpdateBeforeExtraction": True,
     }, handle)
 PY
+  rm -rf "$1/Contents/Resources/"*.lproj
+  mkdir -p "$1/Contents/Resources"
+  xcrun xcstringstool compile "$CATALOG" -o "$1/Contents/Resources" >/dev/null
+  local language
+  for language in "${LANGUAGES[@]}"; do
+    [[ -d "$1/Contents/Resources/$language.lproj" ]] || { echo "bundle.sh: no $language.lproj from $CATALOG" >&2; return 1; }
+  done
+}
+
+# The signing order is shared with the development bundle. SIGN selects Developer ID or ad-hoc.
+sign_sparkle() {
+  local framework="$1/Contents/Frameworks/Sparkle.framework" nested
+  for nested in "$framework/Autoupdate" "$framework/Updater.app" "$framework"; do
+    codesign --force --options runtime "${SIGN[@]}" "$nested" || return 1
+  done
+}
+
+verify_update_bundle() {
+  local app="$1" plist="$1/Contents/Info.plist" framework="$1/Contents/Frameworks/Sparkle.framework"
+  [[ "$(plutil -extract SUFeedURL raw -expect string "$plist")" == "$UPDATE_FEED" &&
+     "$(plutil -extract SUPublicEDKey raw -expect string "$plist")" == "$UPDATE_PUBLIC_KEY" &&
+     "$(plutil -extract SUEnableSystemProfiling raw -expect bool "$plist")" == false &&
+     -f "$framework/Autoupdate" && -x "$framework/Updater.app/Contents/MacOS/Updater" &&
+     ! -e "$framework/Versions/Current/XPCServices" ]] || return 1
+  if plutil -extract SUEnableAutomaticChecks raw "$plist" >/dev/null 2>&1; then return 1; fi
+  codesign --verify --deep --strict "$app"
 }

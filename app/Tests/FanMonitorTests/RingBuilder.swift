@@ -18,10 +18,10 @@ enum RingBuilder {
 
     static func temp(
         _ time: Double, average: Float = 70, low: Float? = nil, high: Float? = nil, rpm: (Float, Float) = (2500, 2500),
-        target: Float = 2500, level: UInt8 = 1, profile: Profile = .moderate, flags: UInt8 = 0
+        target: Float = 2500, level: UInt8 = 1, profile: Profile = .moderate, flags: UInt8 = 0, levelMax: UInt8 = 0
     ) -> [UInt8] {
         bytes(time) + bytes(average) + bytes(low ?? average - 1) + bytes(high ?? average + 1) + bytes(rpm.0) + bytes(rpm.1)
-            + bytes(target) + [level, UInt8(profile.index), flags] + [UInt8](repeating: 0, count: 13)
+            + bytes(target) + [level, UInt8(profile.index), flags, levelMax] + [UInt8](repeating: 0, count: 12)
     }
 
     static func event(_ time: Double, seq: UInt32, _ kind: EventRecord.Kind, arg: UInt16 = 0) -> [UInt8] {

@@ -52,9 +52,22 @@ struct ProcessIdentity: Sendable, Equatable {
     }
 
     /// The identity of the process the list shows, nil when it is gone or its pid already belongs to someone else:
-    /// another user, or a process that started after the sample the list comes from (`updated` has one decimal).
+    /// another user, another name, or a process that started after the sample the list comes from (`updated` has one
+    /// decimal).
     static func capture(of process: ProcessEntry, lookup: Lookup = ProcessIdentity.current) -> ProcessIdentity? {
-        lookup(process.pid).flatMap { $0.uid == process.uid && $0.started <= process.sampled + 1 ? $0 : nil }
+        lookup(process.pid).flatMap {
+            $0.uid == process.uid && $0.started <= process.sampled + 1 && $0.isListed(as: process.name) ? $0 : nil
+        }
+    }
+
+    /// Whether fancurve's list calls this process `listed`: the kernel's name cut at 32 bytes, as `proc_name` gives
+    /// it, alone or after "Claude Code ". A character cut in half there reads "?" in the list: the name counts up to it.
+    func isListed(as listed: String) -> Bool {
+        let limit = 2 * Int(MAXCOMLEN), whole = name.prefix { $0 != "\u{FFFD}" }
+        return [String(whole), "Claude Code " + whole].contains { mine in
+            let cut = mine.utf8.prefix(limit)
+            return whole.count == name.count ? listed.utf8.prefix(limit).elementsEqual(cut) : listed.utf8.starts(with: cut)
+        }
     }
 
     var started: Double { Double(startSeconds) + Double(startMicroseconds) / 1_000_000 }
@@ -80,29 +93,35 @@ struct QuitSheet: Sendable, Equatable {
 
     var title: String {
         switch kind {
-        case .confirm: "Quit \(process.label)?"
-        case .force: "Force quit \(process.label)?"
-        case .stuck: "\(process.label) is still running"
+        case .confirm: String(localized: "Quit \(process.label)?")
+        case .force: String(localized: "Force quit \(process.label)?")
+        case .stuck: String(localized: "\(process.label) is still running")
         }
     }
 
     var message: String {
         switch kind {
         case .confirm where process.isApp:
-            "\(process.name) quits as it would with ⌘Q and may ask you to save. Force Quit stops it at once and loses unsaved work."
-        case .confirm: "Quit asks it to stop cleanly. Force Quit stops it at once. Either way, unsaved work in it may be lost."
-        case .force: "It stops at once, with no chance to save. Unsaved work in it is lost."
-        case .stuck: "It hasn’t stopped since you chose Quit. Force Quit stops it at once, and unsaved work in it is lost."
+            String(localized: "\(process.name) quits as it would with ⌘Q and may ask you to save. Force Quit stops it at once and loses unsaved work.")
+        case .confirm: String(localized: "Quit asks it to stop cleanly. Force Quit stops it at once. Either way, unsaved work in it may be lost.")
+        case .force: String(localized: "It stops at once, with no chance to save. Unsaved work in it is lost.")
+        case .stuck: String(localized: "It hasn’t stopped since you chose Quit. Force Quit stops it at once, and unsaved work in it is lost.")
         }
     }
+
+    private var quit: String { String(localized: "Quit", comment: "Button: quit the app or a process") }
+    private var forceQuit: String { String(localized: "Force Quit") }
+    private var cancel: String { String(localized: "Cancel") }
 
     var buttons: [Button] {
         switch kind {
         case .confirm:
-            [Button(title: "Quit", style: .primary, action: .quit), Button(title: "Force Quit", style: .destructive, action: .forceQuit),
-             Button(title: "Cancel", style: .plain, action: .cancel)]
-        case .force: [Button(title: "Force Quit", style: .primary, action: .forceQuit), Button(title: "Cancel", style: .plain, action: .cancel)]
-        case .stuck: [Button(title: "Force Quit", style: .primary, action: .forceQuit), Button(title: "Keep Waiting", style: .plain, action: .cancel)]
+            [Button(title: quit, style: .primary, action: .quit), Button(title: forceQuit, style: .destructive, action: .forceQuit),
+             Button(title: cancel, style: .plain, action: .cancel)]
+        case .force: [Button(title: forceQuit, style: .primary, action: .forceQuit), Button(title: cancel, style: .plain, action: .cancel)]
+        case .stuck:
+            [Button(title: forceQuit, style: .primary, action: .forceQuit),
+             Button(title: String(localized: "Keep Waiting"), style: .plain, action: .cancel)]
         }
     }
 }

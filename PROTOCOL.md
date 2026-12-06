@@ -5,26 +5,49 @@ and never runs as root: it reads the files below and sends commands over the soc
 
 ## Profiles
 
-| id | Fans | Energy mode (`pmset powermode`) |
-|----|------|---------------------------------|
-| `low-power` | Apple's automatic | Low Power (1) for the power source it is assigned to |
-| `apple` | Apple's automatic | left as it was before fancurve changed it |
-| `high-power` | Apple's automatic | High Power (2) for the power source it is assigned to |
-| `moderate` | our curve, today's values | left as it was |
-| `aggressive` | our faster, louder curve | left as it was |
+| ID | Fan control | History ID |
+|----|-------------|------------|
+| `apple` | Apple's automatic control | 1 |
+| `moderate` | the standard curve | 3 |
+| `aggressive` | the faster, louder curve | 4 |
+
+Profiles affect fan control only. Historical IDs 0 and 2 also used Apple's fan control.
 
 Curves (average temperature → rpm; `-1` = each fan's maximum):
 
 | id | average over | thresholds °C | rpm per band | down |
 |----|--------------|---------------|--------------|------|
-| `moderate` | ~30 s (sample weight 1/6 every 5 s) | 68 75 82 88 94 | Apple 2500 3200 4000 4800 max | 3 min at least 4 °C below, 1 min when two levels or more below |
-| `aggressive` | ~15 s (sample weight 1/3 every 5 s) | 62 68 74 80 86 | Apple 2800 3500 4300 5000 max | 3 min at least 4 °C below, 1 min when two levels or more below |
+| `moderate` | ~30 s (sample weight 1/6 every 5 s) | 68 75 82 88 94 | Apple 2500 3200 4000 4800 max | one level at a time, see below |
+| `aggressive` | ~15 s (sample weight 1/3 every 5 s) | 62 68 74 80 86 | Apple 2800 3500 4300 5000 max | one level at a time, see below |
 
-- Coming down: the hold starts when the average is at least 4 °C (`hysteresis`) below the current level's threshold.
-  The fans come down after 180 s (`hold`), or after 60 s (`hold_far`) if at that moment the level the average calls
-  for (with the same 4 °C margin) is at least two levels below the current one; they drop straight to that level.
-  If the average rises again so that the drop is only one level, the 180 s apply, still counted from the same start.
-  If it rises above threshold − 4 °C the hold is cancelled. Going up is immediate.
+- Going up is immediate, to the level the average calls for.
+- Coming down is one level at a time, never a jump (it used to be one wait and then straight to the level asked
+  for, from max to Apple in one step). A request to come down starts when the average is at least 4 °C
+  (`hysteresis`) below the current level's threshold, and is cancelled if the average rises above threshold − 4 °C.
+  A level is given up when the request has lasted the wait below **and** the reading of that cycle allows the lower
+  level too: never below what the chip asks for right now. The wait depends on who made the heat:
+
+  | `descent.reason` | when | first level | following levels | lowest speed → Apple |
+  |------------------|------|-------------|------------------|----------------------|
+  | `process_busy` | the responsible process is still at work | 180 s (`hold`) | 180 s each | 90 s (`hold_last`) |
+  | `process_done` | it has stopped working, or exited | at once | 20 s each (`step`) | 90 s (`hold_last`) |
+  | `no_process` | nobody to name, and always in Power Nap | 180 s (`hold`), or 60 s (`hold_far`) when the average calls for two levels or more below | 30 s each (`step_slow`) while the same request lasts | 90 s (`hold_last`) |
+
+  With `no_process` and `process_busy` the first level above the lowest speed is never given up earlier than before this change; only a
+  responsible process that is done brings the fans down sooner, and the last hold is 90 s instead of 180.
+- **The responsible process.** When the curve climbs, and at every 5 s sampling while the fans are up and nobody
+  is named, the daemon looks for the process name using the most CPU, all the processes with that name together (a
+  build is a swarm of short-lived compilers; the Gradle and Kotlin daemons are both `java`). It is named if that is
+  at least 150 % of a core (`busy_cpu`: from a week of history, the busiest name of an idle minute reaches it 2
+  times in 100, at the top level it is over it 86 times in 100; one thread stuck at 100 % never qualifies).
+  - It stays "at work" while the name uses at least 80 % of a core. It is "done" at once when no process has that
+    name any more, or after two samplings in a row (10 s) under 80 % if one is still there. If it gets busy again
+    (150 %) before the fans are back with Apple, the fans hold again.
+  - A name seen at work for fewer than three samplings was a burst, not the cause: when it stops nobody is named.
+  - A new climb with another name busier than 150 % names that one; with none, the one from before stays while it
+    is still at work.
+  - Nobody is named in Power Nap, with the fans at Apple's level, or before the second sampling.
+  - Max cooling, failed sensors, quiet and manual do not look at any of this.
 
 - `moderate` and `aggressive` keep every safety rule: never below Apple, max cooling (internally "emergency": ≥105 °C
   twice in a row, max until < 100 °C), max after 3 failed readings, fans back to Apple before sleep.
@@ -32,14 +55,19 @@ Curves (average temperature → rpm; `-1` = each fan's maximum):
     non-number, when fewer than a third give a value above 10 °C, or when the sensors that do are fewer than half of
     those of the first good reading after the daemon started (the sensors a Mac keeps switched off are always the
     same ones; the reference is not taken again at wake).
-- The three Apple profiles do nothing to the fans while the Mac is fully awake: they stay with Apple, no max cooling
-  of our own. During Power Nap they do not (see below).
+- The Apple profile leaves the fans to Apple while the Mac is fully awake, except for two safety rules that
+  hold with every profile (since 5 Dec; the Apple profiles used to have none of their own): max cooling (≥ 105 °C
+  twice in a row: max until < 100 °C) and max after 3 failed readings. The daemon then takes the fans (with the
+  `Ftst` unlock where macOS holds them), `reason` is `emergency` / `sensors` while `profile` stays the Apple one,
+  and when it is over the fans go back to Apple. On a Mac without fans there is nothing to take. During Power Nap
+  the Apple profile runs a curve (see below).
 - One profile for the power adapter (`ac`) and one for the battery (`battery`); the default is `moderate` for both,
-  so the safety rules also hold on battery unless the user picks an Apple profile. The active one follows the
-  current power source (IOPSGetProvidingPowerSourceType), checked every cycle.
+  so the curve also runs on battery unless the user picks an Apple profile. The active one follows the
+  current power source (IOPSGetProvidingPowerSourceType), checked every cycle; a source that cannot be read counts
+  as the power adapter here.
 - **Power Nap (DarkWake).** From the wake the daemon detects by the clocks until macOS announces the full wake, the
   status has `"dark": true` (also when an announced sleep is not seen within 60 s: in doubt, DarkWake) and:
-  - the three Apple profiles run the `moderate` curve with all its safety rules (max cooling, failed readings →
+  - the Apple profile runs the `moderate` curve with all its safety rules (max cooling, failed readings →
     max). DarkWake is where macOS keeps the fans quiet under load. The status then shows what is running:
     `reason: "curve"` (or `sensors` / `emergency`), `curve` = the moderate curve, `level` and `target_rpm` from it,
     while `profile` stays the Apple one;
@@ -50,17 +78,10 @@ Curves (average temperature → rpm; `-1` = each fan's maximum):
   - the keep-awake assertion is not taken.
   `dark` ends with the full wake, and also when a command that changes something is accepted (it comes from a
   person at the Mac, so a lost wake notification cannot leave manual suspended).
-- Energy mode: when a source's profile is `low-power` or `high-power`, fancurve sets `pmset -c|-b powermode 1|2` for
-  that source; before its first change it saves the mode it found for that source, and restores it when the source's
-  profile becomes anything else. Verify with `pmset -g custom`; if `powermode` is refused, report an error in the
-  status (do not fall back silently).
-  - The mode found is written to the settings file (fsync of the file and its directory) before `pmset` changes
-    it; if it cannot be saved, the mode is not changed (`cannot save settings`).
-  - A source whose `powermode` line is missing from `pmset -g custom` has an unknown mode (-1), not 0: it is not
-    changed, and the status reports `no powermode for ac|battery`.
-  - All the `pmset` calls of one change share 5 s; one that has not finished by then is killed and the status
-    reports `pmset timed out`.
-
+  A daemon that starts during a DarkWake (launchd runs it again after a crash, or after it left because the SMC
+  could not be opened again) saw no sleep, so at start it asks macOS once, before the first cycle: when
+  IOPMrootDomain's `System Capabilities` lack the graphics bit, or cannot be read, `dark` is true from the first
+  cycle (in doubt, DarkWake) and the log says so.
 ## Manual mode
 
 - Set by the app: one value for both fans, `percent` 0–100 of each fan's own range (min → max), and a duration in
@@ -78,62 +99,203 @@ Curves (average temperature → rpm; `-1` = each fan's maximum):
   resumes at the full wake if its timer has not expired.
 - Not persisted: a daemon restart goes back to the profile.
 
+## Quiet during calls
+
+A temporary override the app asks for while a browser or a call app uses the microphone (the app decides when; the
+daemon knows nothing about calls). It is not a profile change: `profile_ac` and `profile_battery` stay as they are
+and nothing about it is written to the settings, except the energy mode it found (below).
+
+- **Lease.** `quiet <seconds>` (30–600) starts it, or renews it when it is already on: it then lasts until that many
+  seconds from now, on the clock that also counts sleep. `quiet off` ends it. The app renews every 60 s with 150 s;
+  when nobody renews (the app quit or crashed), the daemon ends it by itself at the deadline and puts everything
+  back. A daemon restart forgets it: the next renewal starts it again.
+- **Fans.** The curve and manual mode are suspended and the fans are with Apple. What leads to maximum still does:
+  max cooling (≥ 105 °C twice, until < 100 °C) and 3 failed readings go to max as without quiet, with every
+  profile (the Apple ones too) and from a suspended manual (in doubt, louder). Short of that, with an Apple profile
+  and no manual nothing changes for the fans.
+  - Manual is suspended, not ended: `manual.active` stays true, `reason` is `quiet`, its timer keeps running and can
+    expire. Max cooling during quiet ends it for good (`manual_off_max_cooling`), as it does without quiet.
+    `manual` and `auto` are accepted during quiet and take effect when it ends.
+  - Power Nap (`dark`): the curve runs as described under Profiles, quiet or not; nobody is on a call with the
+    lid closed, and that is where macOS lets the Mac get hot.
+- **Energy mode.** Quiet requests Automatic on the active source. Before changing it, the daemon
+  saves the observed mode durably. A choice made in Settings during the call waits until quiet ends
+  or that source is unplugged. The other source can be changed immediately. Switching fan profiles
+  leaves both choices alone. A change made directly in System Settings during the call releases that
+  source for the rest of the lease. Quiet fan control continues. On a Mac without `powermode` only
+  the fans part applies.
+- It requires write access (see Socket); a renewal is not "a person at the Mac": it does not end `dark` and
+  does not start an extra cycle.
+- Events `quiet_on` and `quiet_off` (arg 1 when the lease ran out, 0 when asked); a renewal raises none.
+
+## Energy mode chosen by the user
+
+`energy-mode ac|battery|all 0|1|2` sets macOS's `powermode` (0 Automatic, 1 Low Power, 2 High Power) for one power
+source or both, as `pmset -c|-b powermode` would, without a password. It requires write access (see Socket).
+
+The command durably queues the latest choice for each requested source, including while its first read is
+in progress. Its reply is `ok pending`. The app also accepts the older daemon's `ok`. A source whose last
+completed read lacked a powermode is skipped. When that applies to all requested sources the reply is
+`error no powermode`. A choice delayed by a call is shown as the mode to use afterwards.
+
+A single child runs `pmset -g custom` or `pmset -c|-b powermode 0|1|2` via `posix_spawn`. The daemon drains
+its pipe and reaps its PID with `waitpid(..., WNOHANG)` between socket polls and fan cycles. While a child is
+running, the loop polls every 50 ms (up to 51 ms after rounding). On the first poll at or after the five-second
+deadline it sends SIGKILL to a still-running child and reports a timeout.
+It waits for the reap before starting another child. A write is followed by a fresh read of both modes, even
+if the write failed. The latest desired value per source replaces intermediate requests during this exchange.
+
+Precedence on each source is Automatic for an active, unreleased call, then a pending user choice, then the
+mode saved before the call. A confirmed choice needs no further write. The daemon keeps the pre-call mode
+until read-back confirms the restoration. If macOS refuses a choice, the status names the source and mode,
+and a saved mode is still available to restore. Failed restores are retried on the next minute's read.
+A write killed at the deadline is not a refusal: the choice stays queued, the status says `pmset timed out`
+and keeps the target in `energy_mode_pending`, and the write is tried again on the next minute's read.
+A missing `powermode` line means unknown (-1) and leaves outstanding work on disk.
+
+### Energy mode changed outside fancurve
+
+The daemon reads both modes at startup, after energy or call changes, on a source switch during a call and
+at least once per minute while awake and idle. An observed change on a source previously held for a call
+releases that source for the rest of that call, including after an unplug/replug. Its saved and queued modes
+are discarded. A new call may request Automatic again. An explicit choice in Settings can be applied on a
+released source. A source just entering quiet saves the mode actually observed there.
+
+Each write retains its source and target until a successful read-back of that source. This includes timed-out
+writes and reads with a missing line. An unreadable sample also preserves the last mode observed under quiet
+so a later external change is recognized on release. The other source is tracked independently.
+Confirmed preferences follow subsequent changes in System Settings, including changes while the daemon was
+stopped. A change between a read and a write on the same source can be overwritten by the write.
+
+A daemon that died during a call starts with that call's mode still saved. Its first read decides: with the
+call's Automatic or the saved mode in macOS, the saved mode is put back as before. Any other mode was chosen by
+somebody meanwhile: it stays, as the user's choice, and the saved one is discarded. The settings file needs no
+field for this. When the app renews the call before that first read, the call goes on with its saved mode, and a
+mode chosen meanwhile is not recognized.
+
+### When the daemon stops
+
+On SIGTERM, bootout or shutdown the daemon first finishes fan handback, including the existing maximum-speed
+fallback and retries. Only then may it spend up to five seconds finishing energy work. It ends quiet, reads
+the modes and restores the user's choice or the saved mode. A child still active at the stop deadline is
+killed. Unconfirmed work survives for restart or uninstall. The app's Remove waits for fan handback first,
+then checks the settings for unfinished energy work. A crash or power loss leaves the same durable settings.
+
+If sleep notification registration fails at startup, the daemon runs its normal fan handback and exits with an
+error so launchd can retry. It enters the control loop only after registration succeeds.
+
+launchd gives the daemon 90 s to stop (`ExitTimeOut` in both plists; it was 30). A stop takes a few seconds as a
+rule; with ten fans whose SMC confirms every write and changes nothing it took 49 s in the simulator (the cycle in
+progress, then the handback with its retries). Allowing another 10 s for a stuck `Ftst` and 5 s for energy
+restoration gives a 64 s budget for that scenario.
+`sim/run.sh` measures it ("stop10") and fails if either plist allows less than that plus 15 s.
+
 ## Fans on other Macs
 
 The daemon finds out what the SMC of this Mac offers; it never writes a key it has not found with the expected type.
 
-- **Fan count.** `FNum`, at most 4. On a Mac without fans (MacBook Air) the key does not exist: the daemon stays up
-  with zero fans for the sensors, the history, the processes and the energy-mode profiles. No curve runs and nothing
+- **Fan count.** `FNum`, at most 10 (it was 4): fans 0 to 9, one digit in the key names. Every fan is driven the
+  same way and has its object in the status `fans`. On a Mac without fans (MacBook Air) the key does not exist: the daemon stays up
+  with zero fans for the sensors, the history, the processes and the energy settings. No curve runs and nothing
   is written to the SMC: the status has `"fans": []`, `"curve": null`, `"reason": "apple"`, level 0, also with
   `moderate` or `aggressive`; there is no max cooling and `manual` is refused with `error no fans`. The app shows the
-  temperature, the sensors, History and Processes, no fan rows, and the card "This Mac has no fans"; the manual
-  slider is still there and answers "fancurve refused: no fans". Every minute the daemon looks for the fans again,
-  in case the SMC was not ready at boot.
+  temperature, the sensors, History and Processes, no fan rows, and the card "This Mac has no fans"; it hides the
+  manual slider. Every minute the daemon counts the fans again, on every Mac: when the count has grown (the SMC was
+  not ready at boot, or showed only some of them) the new fans are driven from that cycle on; a count that reads
+  lower is ignored, so a fan the daemon may be driving is never dropped.
 - **Mode key.** `F<n>md` (M5, Mac Studio M4) or `F<n>Md` (M1 to M4), probed once on fan 0. Values: 0 automatic,
   1 manual, 3 automatic held by macOS (`thermalmonitord`, M3 and M4 laptops). 0 and 3 both mean "with Apple".
   With neither key the daemon writes nothing: the fans stay with Apple and show `"error": true`.
 - **Targets.** `F<n>Tg`, `F<n>Mn`, `F<n>Mx`, `F<n>Ac` are `flt` on every Apple Silicon Mac. The SMC does not enforce
   the limits, the daemon does. On `F<n>Md` Macs it writes the target only after the fan is in manual, and writes 0
-  when it gives the fan back, so a target of ours is never taken for Apple's.
+  when it gives the fan back, so a target of ours is never taken for Apple's. Where the target is written first
+  (`F<n>md`) a take that fails can leave our number on a fan still in automatic: the daemon remembers it, and does
+  not take it for Apple spinning the fan that fast (the fan stays in error, `by_apple` false).
 - **`Ftst` (M3 and M4 laptops).** There macOS holds the fans and refuses manual mode. When a fan refuses, and the key
   `Ftst` exists, the daemon writes `Ftst = 1` and tries again every second: macOS lets go after about 4 s. While
   `Ftst` is 1 every fan is ours ("never below Apple" cannot apply: Apple's target is gone), and none is left in
-  automatic, where nobody would drive it. A fan whose target the SMC does not confirm gets its maximum written; if
-  even that does not hold, it would sit in manual at an old target (often 0), so at the end of that cycle all the
-  fans go back to Apple with `Ftst = 0`, in error, and the unlock is tried again. When the fans go back to Apple (Apple profile, level 0, sleep, stop, macOS not yielding)
-  all of them return to automatic and `Ftst = 0` follows at once.
-  - If `Ftst` does not go back to 0, macOS does not take the fans: the daemon puts them in manual at their maximum,
-    with `"error": true`, and tries `Ftst = 0` again every cycle for as long as the fans are to be given back (one
-    log line). Stopped in that state, it leaves them in manual at maximum and exits with an error, so launchd
-    starts it again.
+  automatic, where nobody would drive it. Three rules, all on the loud side:
+  - **Never a fan nobody drives while `Ftst` is 1.** A fan counts as driven only when it reads manual with a target
+    that is a number, not below what was asked and inside its limits. A fan whose target the SMC does not confirm
+    gets its maximum written; if that does not hold either, or its mode cannot be read, or it refuses manual though
+    macOS has let go of it (raw mode 0), or its target cannot be read, then in that same cycle all the fans go back
+    to Apple with `Ftst = 0`, in error, and the unlock is tried again. (A fan macOS still holds, raw mode 3, is
+    macOS's: it is waited for.)
+  - **Giving back is every fan to automatic, then `Ftst = 0`.** When the fans go back to Apple (Apple profile, level
+    0, sleep, stop, macOS not yielding) each fan gets one write to automatic and `Ftst = 0` follows at once; the
+    fans that did not confirm are tried again after it, so one slow fan does not keep the others waiting with
+    `Ftst` at 1. No fan is given back alone while `Ftst` is 1.
+  - **A read of `Ftst` that fails is never a 0.** Only "key not found" on a Mac where `Ftst` was never read or
+    written means the Mac has none (M1, M2, M5). Any other failed read counts as 1: the fans are not given back as
+    if macOS had taken them, the unlock is asked for all the same when a fan refuses, and every fan shows
+    `"error": true` until `Ftst` reads again. The log line at start says which of the three it found.
+  - If `Ftst` does not go back to 0 (three writes, each read back), macOS does not take the fans: the daemon puts
+    every fan in manual at its maximum, checks each one, and shows `"error": true`. While that lasts nothing lowers
+    them: not the curve, not manual, not a restart (a daemon that starts and finds `Ftst` not 0 with every fan in
+    manual at its maximum goes on holding them). It writes `Ftst = 0` again every cycle, during sleep too; when it
+    clears, the fans go back to Apple and control resumes as usual. That is the one case in which `Ftst` is cleared
+    with the fans still in manual: at maximum they are safe, and on automatic with `Ftst` at 1 they would not be.
+  - A fan that cannot be held at maximum in that state is driven by nobody. The log says which fan, at once and
+    then once a minute, and when it is held again; the daemon retries every cycle. While it lasts idle sleep is
+    refused (`kIOMessageCanSystemSleep`); a forced sleep (lid, Apple menu) cannot be refused: the daemon retries
+    for up to 10 s, then lets it through and the log says what was left. Stopped in that state it also retries for
+    10 s, leaves what it could in manual at maximum and exits with an error, so launchd starts it again.
 - **When macOS does not yield.** If a fan still refuses after 30 s (under heavy load macOS may not let go), or macOS
-  takes back a fan we held more than 3 times in 5 minutes, the daemon gives every fan back, clears `Ftst` and leaves
-  them to Apple for 10 minutes: it does not fight macOS. Meanwhile every fan has `"error": true` and `reason`,
+  takes back a fan we held more than 3 times in any 5 minutes, the daemon gives every fan back, clears `Ftst` and
+  leaves them to Apple for 10 minutes: it does not fight macOS. Meanwhile every fan has `"error": true` and `reason`,
   `level` and `target_rpm` keep saying what the profile asks for. An accepted command ends the wait at once.
   - During the 30 s a refused fan already has `"error": true`: at once on a Mac without `Ftst`, after 10 s where
     `Ftst` is being tried (a normal unlock takes about 4), and until the fan is really commanded.
   - Never at the top level (`level` 6: max cooling or failed sensors): there is no 10-minute pause, and one already
-    running ends. After the 30 s the daemon gives the fans back, clears `Ftst` and starts again at the next cycle,
-    for as long as the level lasts; without `Ftst` that is a new attempt every 5 s.
+    running ends. A fan the daemon does drive is not given back because another refuses: without `Ftst`, or with
+    at least one fan of ours in manual, everything stays as it is and the refusing fan (with Apple, or still held
+    by macOS) is tried again every cycle, in error. (It used to give all of them back and start over, so a healthy
+    fan dropped to automatic for a cycle, again and again.) Only when no fan is ours after the 30 s is the unlock
+    removed and asked for again from the next cycle, for as long as the level lasts.
 
 ## Keep the Mac awake while hot
 
-Setting `keep_awake`, on by default. On the power adapter, while the average is ≥ 68 °C, fancurve holds an
-`IOPMAssertion` of type `PreventUserIdleSystemSleep` named "fancurve: chip is hot". It releases it when the average
-stays below 64 °C for 3 minutes, when the Mac moves to battery, or when the setting is turned off. The display still
-sleeps. Applies with every profile. It is released before the Mac sleeps and is not taken during a DarkWake (Power
-Nap), only after a full wake: a Mac closed while hot must be able to go back to sleep.
+Setting `keep_awake`, on by default. While the average is ≥ 68 °C, fancurve holds an `IOPMAssertion` of type
+`PreventUserIdleSystemSleep` named "fancurve: chip is hot". It releases it when the average stays below 64 °C for 3
+minutes or when the setting is turned off. The display still sleeps. Applies with every profile. It is released
+before the Mac sleeps and is not taken during a DarkWake (Power Nap), only after a full wake: a Mac closed while hot
+must be able to go back to sleep.
+
+On battery (it used to be power adapter only) it applies only while the battery is above 20 %: the charge is read
+when the Mac moves to battery and then once a minute, and only when it matters (setting on, on battery, not in
+Power Nap). At 20 % or less, or when the charge cannot be read, the assertion is released and the status says
+`"keep_awake_blocked": "battery_low"`. A power source that cannot be read counts as the battery for this rule (it
+used to count as the power adapter, and a Mac at 10 % was kept awake): `power_source` still says `ac`.
 
 ## Socket `/var/run/fancurve.sock`
 
-- Unix domain stream socket, mode 0666. The daemon checks the peer with `getpeereid`: only root or members of the
-  `admin` group (gid 80, `mbr_check_membership`) may send commands that change something; anyone may `procs`.
-- One request per connection: one line of ASCII, at most 256 bytes, ending in `\n`. One reply line, then close.
-  Unknown or malformed requests: `error <reason>`. The daemon reads with a 2 s timeout and never blocks its control
-  loop on a client.
+- The Unix stream socket has mode 0666. Everyone may read the status and use `procs`.
+  Root at connect time, identified by `getpeereid`, may change settings directly. The bundled daemon also accepts
+  Fan Monitor (`dev.neednerd.fanmonitor`) signed with Developer ID by team `V82MZ523W9`.
+  Source installations default to root only. The optional `install.sh --trust-app APP` installs the app's code
+  requirement in `/Library/Application Support/fancurve/client-requirement` (root:wheel, 0644). Ad-hoc builds
+  are pinned by cdhash. Reinstalling without the option removes the pin. The bundled daemon ignores this file.
+- One command per connection. Each client line is ASCII with a terminating newline, at most 256 bytes including
+  the newline. A read or a request from root gets its final reply directly. For a changing request from anyone else,
+  the exchange on that same socket is:
+  ```text
+  client  → auto
+  daemon  → challenge 0123456789abcdef
+  client  → response 0123456789abcdef
+  daemon  → ok
+  ```
+  The daemon generates a fresh 16-digit lowercase hexadecimal nonce. The exact response is valid once, with no
+  trailing data. The kernel's complete audit token, including pidversion, must match before the challenge and
+  after the response. A worker checks the process identified by that token against the code requirement and
+  verifies hardened runtime, valid code and debugger status. A client with get-task-allow, disabled library
+  validation or DYLD environment injection is refused. Positive checks are cached by pid and pidversion for
+  five minutes. Every non-root write still needs a fresh challenge.
+- The command and response share the two seconds from accept. Signature verification and final reply each get
+  up to two further seconds. A timeout ends the attempt, and a late worker result is discarded. Pending challenges
+  and checks occupy one of eight slots. Socket I/O and worker completion are polled independently of fan control.
 - Error reasons: `malformed` (also: bytes after the newline, or closed before it), `too long`, `timeout`,
   `unknown command`, `unknown power source`, `unknown profile`, `bad value`, `permission denied`, `max-cooling`,
-  `no fans`, `internal`. Parsing is strict: words separated by one space, no leading or trailing spaces, integers in plain
+  `no fans`, `no powermode`, `internal`. Parsing is strict: words separated by one space, no leading or trailing spaces, integers in plain
   decimal without sign or leading zeros.
 - Commands:
 
@@ -143,18 +305,23 @@ Nap), only after a full wake: a Mac closed while hot must be able to go back to 
 | `manual <percent> <seconds>` | manual mode, percent integer 0–100, seconds 0–86400 | `ok`, or `error max-cooling` during max cooling, or `error no fans` on a Mac without fans |
 | `auto` | ends manual, back to the active profile | `ok` |
 | `keep-awake on` / `keep-awake off` | the setting (saved) | `ok`, or `error cannot save settings` (nothing changes) |
+| `quiet <seconds>` / `quiet off` | starts or renews quiet for 30–600 seconds / ends it (see Quiet during calls); not saved | `ok`, also when there was nothing to end; `error bad value` outside 30–600 |
+| `energy-mode ac <n>` / `energy-mode battery <n>` / `energy-mode all <n>` | queues a user choice, 0 Automatic, 1 Low Power, 2 High Power | `ok pending`, `error unknown power source`, `error bad value`, `error no powermode` or `error cannot save settings` |
 | `procs` | the processes now, as JSON (below), on one line | `{...}` |
 
 - Changes are applied at the next cycle, which the daemon starts at once after a command, but never less than 1 s
   after the previous cycle (each cycle counts as one reading for the warm-up and for "105 °C twice"). The energy
-  mode follows right after that cycle, and the status file is written again when it is done.
-- The admin check is made only for commands that change something, and its answer (yes or no) is kept for 5
-  minutes per uid, so a change of group membership is seen within 5 minutes.
-- Accepted risks:
-  - a local non-admin user can occupy the 8 connection slots (and the listen queue) and so delay or refuse the
-    app's commands, for up to 2 s per connection; the control loop is not affected;
-  - any process of an admin user can change the fans and `powermode` without a password. Max cooling still ends
-    manual, so the fans cannot be held low past 105 °C.
+  state machine advances independently of that cadence, and each read-back updates the status.
+- With a slot available, a healthy exchange budgets two seconds for the request (including the challenge
+  response) and two for the reply. A write requiring signature verification has one further two-second stage.
+  This gives four seconds for a read and six for an authenticated command. The app allows 4.5 and 6.5 seconds
+  respectively for the entire exchange. Slow disk, SMC or scheduler activity and a saturated listen queue
+  can exceed these budgets. Waiting for a running `pmset` adds no stage.
+- Local clients can occupy all eight slots and the listen queue. A stalled signature check can time out other
+  uncached writers. Root and cached peers can proceed whenever a slot is available. Fan cycles keep running.
+- The peer token reflects the latest process to use the socket. Fan Monitor must only read, write or poll
+  sockets it opened and must never read inherited stdin. Same-user software can still influence a trusted app
+  through its preferences or UI automation. The release identity's positive match requires a Developer ID build.
 
 `procs` reply:
 
@@ -187,15 +354,46 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
  "energy_mode": {"ac": 0, "battery": 0, "error": null},
  "manual": {"active": false, "percent": 0, "until": null},
  "keep_awake": {"enabled": true, "active": false},
+ "quiet": {"active": false, "until": null},
+ "descent": {"reason": "process_busy", "process": {"pid": 812, "name": "java", "hint": "Gradle daemon", "cpu": 612}},
+ "energy_override": {"ac": null, "battery": null},
+ "energy_mode_pending": {"ac": 2, "battery": null},
+ "keep_awake_blocked": null,
+ "service": {"version": "0.1.0", "build": 1},
  "event": {"seq": 3, "type": "manual_off_max_cooling", "time": 1796209975.7}}
 ```
 
-- `curve` is the active profile's curve, `null` for the three Apple profiles and on a Mac without fans. Its object
-  gains `"hold_far": 60` next to `"hold": 180`.
+- `curve` is the active profile's curve, `null` for the Apple profile and on a Mac without fans. Its object
+  gains `"hold_far": 60` next to `"hold": 180`, and (new) `"step": 20`, `"step_slow": 30`, `"hold_last": 90`,
+  `"busy_cpu": 150`: the numbers of the way down, see Profiles.
+- `descent` (new; absent in daemons that come down in one jump): `null` unless the curve is driving the fans above
+  Apple's level (not while warming up, in manual, quiet, max cooling or with failed sensors). Otherwise `reason`
+  (`process_busy`, `process_done`, `no_process`) and `process`: `null` with `no_process`, else `pid`, `name`, `hint`
+  (as in `procs`) and `cpu` (percent of a core, all the processes with that name together) of the responsible
+  process; when it has exited, of another with its name if there is one, else its last `pid`. It is there the whole
+  time the fans are up, not only while a drop is pending. `name` is a process name like those of `procs`: whatever
+  the app does with those before showing or sending them (Report a Problem) applies to this one too. The daemon's
+  log never names the process.
+- `energy_override.<source>` is null, or a call on the source in use with `by: "quiet"`, the mode `after`
+  the call, `released` (an external change released the source), and an optional user `choice`.
+- `energy_mode_pending` is optional for older clients and daemons. For each of `ac` and `battery` it
+  contains the latest target awaiting verification or null. `energy_mode` remains the last read-back,
+  with -1 for an unknown reading. During a call the saved choice appears in the override even while
+  Automatic is confirmed. Errors are reported independently of the command acknowledgment.
+- `service` (new; absent in daemons before it): `version` and `build` of the running daemon, the app's
+  `CFBundleShortVersionString` and `CFBundleVersion` at the time it was built. Both come from
+  `app/scripts/bundle.sh` (`VERSION`, `BUILD`), passed to the compiler as `-DFANCURVE_VERSION` and
+  `-DFANCURVE_BUILD` by `install.sh` and `app/scripts/release.sh`; a daemon built without them says `"dev"` and 0. An app that finds
+  `build` lower than its own (or no `service`) has an older service installed.
+- `keep_awake_blocked` (new): `null`, or `"battery_low"` when the Mac would be kept awake (setting on, on battery
+  or with a power source that cannot be read) but the battery is at 20 % or less or its charge cannot be read.
 - `fans`: one object per fan, none on a Mac without fans. `error` is true when the daemon could not command that
-  fan: a failed write, or macOS not yielding it (see Fans on other Macs).
-- `down_hold` (new, next to `down_in` and `down_to_rpm`): the hold in seconds that applies now to the pending drop,
-  180 or 60; `null` when nothing is pending. `down_in` and `down_to_rpm` follow the same hold.
+  fan: a failed write, macOS not yielding it, or (every fan) an `Ftst` that cannot be read or cleared (see Fans on
+  other Macs).
+- `down_hold` (next to `down_in` and `down_to_rpm`): the wait in seconds that applies now to the pending step
+  down (180, 90, 60, 30, 20 or 0, see Profiles); `null` when nothing is pending. `down_in` counts from the request
+  or from the previous step, whichever is later, and stays at 0 while only the current reading holds the level.
+  `down_to_rpm` is the rpm of the next level down, one level, not of the level the average calls for.
 - `reason`, `level`, `curve_level`, `target_rpm` by state:
 
 | state | `reason` | `level` | `curve_level` | `target_rpm` |
@@ -203,27 +401,34 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
 | curve profile | `curve` | the curve's level | the same | the level's rpm (0 Apple, -1 max) |
 | manual | `manual` | the curve's level as computed, for information (0 with an Apple profile) | the same | fan 0's manual rpm |
 | Apple profile | `apple` | 0 | 0 | 0; `curve`, `down_in`, `down_to_rpm`, `down_hold` are `null` |
-| failed sensors (curve profile or manual) | `sensors` | one past the top (6) | as computed | -1 |
-| max cooling | `emergency` (the v1 name; only the UI says "Max cooling") | one past the top (6) | as computed | -1 |
+| quiet, with a curve profile or over manual | `quiet` | 0 | the curve's level as computed (0 with an Apple profile) | 0; `down_in`, `down_to_rpm`, `down_hold` are `null` |
+| failed sensors (any profile, manual, quiet) | `sensors` | one past the top (6) | as computed (0 with an Apple profile) | -1 |
+| max cooling (any profile, manual, quiet) | `emergency` (the v1 name; only the UI says "Max cooling") | one past the top (6) | as computed (0 with an Apple profile) | -1 |
 
 - `energy_mode.ac` / `.battery`: the `powermode` read from `pmset -g custom` (0, 1, 2; -1 = that power source is not
   there, has no `powermode` line or could not be read), read again every minute. `energy_mode.error`: `null`, or a short English string:
   `powermode <n> not in effect on ac|battery` (pmset refused it, or something else changed it back),
-  `no powermode for ac|battery`, `pmset -g custom failed`, `pmset timed out`, `cannot save settings`.
+  `no powermode for ac|battery`, `pmset -g custom failed`, `pmset failed`, `pmset timed out`, `cannot save settings`.
 - `dark` (new, boolean): Power Nap, see Profiles. The table above describes the fully awake Mac; while `dark` is
   true the Apple-profile and manual rows do not apply.
 - `manual.until`: Unix time when the timer ends, `null` = until switched back.
+- `quiet` (new; absent in daemons that do not know the command, which is how the app tells): `active`, and `until`,
+  the Unix time the lease runs out unless renewed (`null` when not active). With an Apple profile and no manual
+  `reason` stays `apple`; with failed sensors or max cooling it is `sensors` / `emergency` and `quiet.active` stays
+  true; while `dark` the table's quiet row does not apply.
 - `event`: the last event; `seq` increases by one per event (0 = none yet: then `type` is `""` and `time` 0). The
   app notifies once per new `seq` of type `manual_off_max_cooling`. Other types: `profile`, `manual_on`,
-  `manual_off`, `max_cooling_on`, `max_cooling_off`, `sleep`, `wake`.
+  `manual_off`, `max_cooling_on`, `max_cooling_off`, `sleep`, `wake`, `quiet_on`, `quiet_off`.
+  - `wake` follows every `sleep`. When the sleep macOS announced never came (control resumes after 60 s awake) its
+    arg in `events.ring` is 1: the span from that `sleep` to that `wake` was not a sleep.
   - Order: every event is written to `events.ring` before the status file that shows it. When `seq` jumps by more
     than one, the missing events are in the ring.
   - `seq` continues across restarts: at start it resumes from the largest `seq` in `events.ring`, and the status
     shows that event again. It restarts from 0 only when the ring is missing or invalid.
   - `profile` is raised when the active profile changes, by a command or because the power source changed (arg =
     the new profile); not when the other source's profile is set.
-  - `max_cooling_on` / `max_cooling_off` are raised only with a curve profile or from manual; the Apple profiles
-    have no max cooling of their own. When max cooling ends manual, `max_cooling_on` comes first and
+  - `max_cooling_on` / `max_cooling_off` are raised with every profile and from manual (the Apple profiles had no
+    max cooling of their own until 5 Dec). When max cooling ends manual, `max_cooling_on` comes first and
     `manual_off_max_cooling` right after, in the same cycle.
 
 ## History `/var/db/fancurve/` (root, readable by everyone)
@@ -235,22 +440,45 @@ Common header, 32 bytes, little endian: `char magic[4]`, `uint32 version` (1), `
 capacity), 8 bytes reserved. Records follow, `capacity × record_size` bytes. A reader orders them by time and skips
 records with `time == 0` or times out of order (a record caught mid-write).
 
-- `temps-5s.ring`, magic `FT5S`, 720 records (1 h at one per cycle, 5 s) and `temps-1m.ring`, magic `FT1M`,
-  10,080 records (7 days, one per minute). Record, 48 bytes:
+- `temps-5s.ring`, magic `FT5S`, 17,280 records (24 h at one per cycle, 5 s; it was 720, 1 h) and
+  `temps-1m.ring`, magic `FT1M`, 10,080 records (7 days, one per minute). Record, 48 bytes:
   `double time` (Unix, end of the interval), `float avg`, `float reading_min`, `float reading_max`,
-  `float rpm[2]` (mean actual rpm of fans 0 and 1), `float target_rpm` (-1 max, 0 Apple), `uint8 level`,
-  `uint8 profile` (index in the profile table above), `uint8 flags` (bit 0 manual, bit 1 max cooling, bit 2
-  keep-awake active, bit 3 sensors failed), 13 bytes reserved.
-  Sleep shows as a gap: no records.
-  - `level` is the status `level` (6 = max for safety); `target_rpm` in manual is fan 0's manual rpm.
+  `float rpm[2]` (mean actual rpm of fans 0 and 1; the others are in `fans-*.ring`), `float target_rpm` (-1 max,
+  0 Apple), `uint8 level`,
+  `uint8 profile` (stable history ID in the profile table above), `uint8 flags` (bit 0 manual, bit 1 max cooling, bit 2
+  keep-awake active, bit 3 sensors failed, bit 4 Power Nap: the status `dark`), `uint8 level_max`, 12 bytes
+  reserved. Sleep shows as a gap: no records.
+  - A reader takes the capacity from the header, never from the file name. At start a `temps-5s.ring` with a
+    smaller capacity is carried over: the new ring, with the old records first, oldest first, is written to
+    `temps-5s.ring.tmp` next to it, synced to disk and renamed over the old file only when it is whole (it used to
+    be rewritten in place, and a daemon that died in the middle lost the old hour). The old file is never written
+    to, so a reader finds either the old ring or the new one, and may find the file replaced: another inode.
+    - A daemon stopped or killed in the middle leaves the old file as it was: the next start carries it over.
+    - An error that says nothing about the file (no memory, a read that fails, a full disk) leaves it too (it used
+      to empty it): that history stops, the log says `migration failed`, and the carry-over is tried again every
+      minute. The same holds for any ring whose header cannot be read at start.
+    - Only a file that is not such a ring (another magic, version or record size, a size that does not match its
+      header, counters out of range) is recreated empty, as before.
+    - The temporary file is created anew (`O_EXCL`, `O_NOFOLLOW`, 0644) after removing whatever has its name.
+  - `level_max` (new): the highest `level` of the interval, for a minute that touched the maximum and ended lower.
+    Records written by older daemons have 0 there, and bit 4 clear: a reader uses the larger of `level` and
+    `level_max`.
+  - `level` is the status `level` (6 = max for safety); `target_rpm` in manual is fan 0's manual rpm. During quiet
+    `level` and `target_rpm` are 0 and bit 0 is clear, also over a suspended manual.
   - A 5 s record covers the cycles of that interval (one, or five while warming up); a 1 min record covers the
     minute: `avg` and `rpm` are means, `reading_min`/`reading_max` the extremes, `target_rpm`, `level` and `profile`
     the last ones, `flags` the union. While warming up `avg` is the mean of the readings so far.
   - With no valid reading in the interval `reading_min` and `reading_max` are 0 (bit 3 is set); `avg` is 0 only if
     there has never been one; an unreadable fan gives rpm 0, and so does a fan the Mac does not have.
+- `fans-5s.ring`, magic `FF5S`, 17,280 records, and `fans-1m.ring`, magic `FF1M`, 10,080 records (new): only on
+  Macs with more than two fans, where they do not exist otherwise. Record, 48 bytes: `double time`, `float rpm[10]`
+  (mean actual rpm of fans 0 to 9; 0 for a fan the Mac does not have or that could not be read). One record for
+  each record of the `temps` ring of the same span, written right after it with the same `time`: a reader joins
+  them by time. `rpm[0]` and `rpm[1]` equal the ones in the temps record. The temps rings are unchanged.
 - `events.ring`, magic `FTEV`, 4,096 records of 16 bytes: `double time`, `uint32 seq`, `uint16 type`
   (0 profile, 1 manual_on, 2 manual_off, 3 manual_off_max_cooling, 4 max_cooling_on, 5 max_cooling_off, 6 sleep,
-  7 wake), `uint16 arg` (profile index for 0, percent for 1).
+  7 wake, 8 quiet_on, 9 quiet_off), `uint16 arg` (profile index for 0, percent for 1, 1 for a 9 whose lease ran
+  out, 1 for a 7 whose sleep never came).
 - `procs-1m.ring`, magic `FTP1`, 10,080 records, one per minute. Record, 400 bytes: `double time`,
   `float other_watts` (everything outside the top 8), `float total_watts`, then 8 entries of 48 bytes:
   `char name[32]` (NUL-terminated: process name, plus " (hint)" when there is one; short-lived processes with the
@@ -258,10 +486,22 @@ records with `time == 0` or times out of order (a record caught mid-write).
   (distinct pids in the minute), `uint16 reserved`. Unused entries have `name[0] == 0`. Names are printable ASCII
   (other bytes become `?`), at most 31 characters; `cpu` and `memory_mb` (MiB) are means over the minute.
 
-Sizes: about 35 KB + 480 KB + 64 KB + 4 MB, fixed.
+Sizes: about 830 KB + 480 KB + 64 KB + 4 MB, fixed; with more than two fans, 830 KB + 480 KB more.
 
 ## Settings `/Library/Application Support/fancurve/settings`
 
-Root-owned, `key=value` lines, rewritten atomically: `profile_ac`, `profile_battery`, `keep_awake` (`1`/`0`),
-`saved_powermode_ac`, `saved_powermode_battery` (`-1` = nothing saved). Missing or invalid file: defaults; a
-missing or invalid line: that key's default.
+The root-owned file contains `profile_ac`, `profile_battery`, `keep_awake` (0 or 1) and three energy fields per
+source (`ac` and `battery`). It is replaced atomically and the file and directory are synced before a write to macOS.
+
+| Key | Meaning |
+|-----|---------|
+| `user_powermode_<source>` | User choice (0, 1, 2), or -1 when none is recorded. |
+| `pending_powermode_<source>` | 1 until the queued user command is confirmed, otherwise 0. A confirmed choice may be changed directly in macOS. |
+| `saved_powermode_<source>` | Mode observed before a quiet call changed it, or -1. Cleared after successful restoration or external release. |
+
+Legacy `profile_<source>=low-power` and `high-power` migrate to `apple`. The corresponding user mode becomes
+1 or 2 unless an explicit 0, 1 or 2 already exists, in which case that choice wins. The old saved mode for that
+source is discarded. Key order is immaterial. The conversion updates the settings file and issues no hardware
+write of its own. An explicitly queued choice that differs from macOS is applied through normal reconciliation.
+The old `released_powermode_*` keys are ignored. Both retired profile IDs are rejected as `unknown profile` on
+the socket. Missing or invalid settings use defaults, and unknown keys are ignored.

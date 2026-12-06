@@ -15,7 +15,7 @@ cat > "$LIVE/pmset" <<EOS
 exit 0
 EOS
 chmod +x "$LIVE/pmset"
-sed '/^\/\/ --- prove ---/,$d' "$SIM_DIR/sim.c" > "$LIVE/live.c"
+sed '/^\/\/ --- tests ---/,$d' "$SIM_DIR/sim.c" > "$LIVE/live.c"
 cat "$PROJECT_DIR/Tests/Integration/live_main.c" >> "$LIVE/live.c"
 cc -O1 -w -I"$PROJECT_DIR/.." -DRUN_DIR="\"$LIVE/run\"" -DDB_DIR="\"$LIVE/db\"" -DSETTINGS_DIR="\"$LIVE/set\"" \
   -DPMSET="\"$LIVE/pmset\"" -framework IOKit -framework CoreFoundation -o "$LIVE/sim" "$LIVE/live.c"

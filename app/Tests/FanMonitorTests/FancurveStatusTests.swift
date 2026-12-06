@@ -43,9 +43,9 @@ struct FancurveStatusTests {
     }
 
     @Test func `a null curve means an Apple profile`() throws {
-        let status = try #require(Samples.status(Samples.v2(["profile": "low-power", "profile_ac": "low-power", "curve": NSNull()])))
+        let status = try #require(Samples.status(Samples.v2(["profile": "apple", "profile_ac": "apple", "curve": NSNull()])))
         #expect(status.curve == nil)
-        #expect(status.v2?.profile == .lowPower)
+        #expect(status.v2?.profile == .apple)
         #expect(!status.profileRunsFans)
         #expect(!status.isSafetyMaximum)
     }

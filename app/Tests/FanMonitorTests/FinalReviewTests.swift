@@ -37,10 +37,11 @@ struct FinalReviewTests {
     @Test func `a reply that trickles in stops at the time limit`() throws {
         let daemon = try FakeDaemon(drip: 0.05) { _ in String(repeating: "x", count: 200) }
         let start = ContinuousClock.now
-        #expect(throws: DaemonClient.Failure.unavailable) {
+        // The request was read and the reply is on its way: late, not "nobody listening" as it used to say.
+        #expect(throws: DaemonClient.Failure.lateReply) {
             try DaemonClient.exchange(path: daemon.path, line: "procs", limit: .milliseconds(500))
         }
-        #expect(ContinuousClock.now - start < .seconds(2))
+        #expect(ContinuousClock.now - start < .milliseconds(900))
     }
 
     @Test func `a status from the future is not current`() {
@@ -71,14 +72,14 @@ struct FinalReviewTests {
     }
 
     @Test func `the card says an energy mode is on only when macOS applied it`() {
-        #expect(appleProfile(.highPower, energy: ["ac": 2, "battery": 0, "error": NSNull()]).card.detail.hasPrefix("High Power Mode is on."))
-        let refused = appleProfile(.highPower, energy: ["ac": 0, "battery": 0, "error": "powermode 2 not in effect on ac"])
+        #expect(appleProfile(.apple, energy: ["ac": 2, "battery": 0, "error": NSNull()]).card.detail.hasPrefix("High Power Mode is on."))
+        let refused = appleProfile(.apple, energy: ["ac": 0, "battery": 0, "error": "powermode 2 not in effect on ac"])
         #expect(refused.card.detail == "This profile leaves them to macOS. Moderate would run them at 4,000 rpm.")
         #expect(refused.profile.text == "macOS did not apply the energy mode.")
-        let lowRefused = appleProfile(.lowPower, energy: ["ac": 0, "battery": 0, "error": "pmset timed out"])
+        let lowRefused = appleProfile(.apple, energy: ["ac": 0, "battery": 0, "error": "pmset timed out"])
         #expect(lowRefused.card.detail.hasPrefix("This profile leaves them to macOS."))
         // An error about the battery leaves alone the power adapter's mode, which is on.
-        let other = appleProfile(.highPower, energy: ["ac": 2, "battery": 0, "error": "powermode 1 not in effect on battery"])
+        let other = appleProfile(.apple, energy: ["ac": 2, "battery": 0, "error": "powermode 1 not in effect on battery"])
         #expect(other.card.detail.hasPrefix("High Power Mode is on."))
     }
 

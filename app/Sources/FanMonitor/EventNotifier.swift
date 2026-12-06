@@ -38,15 +38,33 @@ struct EventNotifier: Sendable {
     }
 }
 
+/// "Max cooling on" is posted at the second reading in a row that shows it: the status with the event, then the next
+/// one fancurve writes.
+struct MaxCoolingGate: Sendable {
+    private var streak = Streak()
+    private var waiting = false
+    private var counted: Double?
+
+    /// `updated`: the status's own time; the same status read twice is one reading.
+    mutating func reading(event: Bool, maximum: Bool, updated: Double?) -> Bool {
+        if event { waiting = true }
+        guard waiting, event || updated != counted else { return false }
+        counted = updated
+        let news = streak.reading(maximum)
+        if news || !maximum { (waiting, streak) = (false, Streak()) }
+        return news
+    }
+}
+
 enum MaxCoolingNotice {
-    static let title = "Max cooling on"
+    static var title: String { String(localized: "Max cooling on", comment: "Notification title") }
 
     static func body(profile: Profile) -> String {
-        "The chip is working hard, so the fans are at full speed and manual mode is off. \(profile.name) takes over once it cools."
+        String(localized: "The chip is working hard, so the fans are at full speed and manual mode is off. \(profile.name) takes over once it cools.")
     }
 
     /// UNUserNotificationCenter needs a bundle: there is none under `swift run` or the tests.
-    private static var center: UNUserNotificationCenter? {
+    fileprivate static var center: UNUserNotificationCenter? {
         Bundle.main.bundleIdentifier == nil ? nil : .current()
     }
 
@@ -54,11 +72,61 @@ enum MaxCoolingNotice {
         center?.requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
-    static func post(profile: Profile) {
+    static func post(profile: Profile) { post(title: title, body: body(profile: profile)) }
+
+    /// The app's other notices go the same way: the memory guard's.
+    static func post(title: String, body: String) {
         let content = UNMutableNotificationContent()
         content.title = title
-        content.body = body(profile: profile)
+        content.body = body
         content.sound = .default
-        center?.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        center?.add(UNNotificationRequest(identifier: nextIdentifier(), content: content, trigger: nil))
     }
+
+    /// At most `kept` of these notices stay in Notification Center. The identifiers go round, so a new notice replaces
+    /// the oldest delivered one that has the same identifier.
+    static let kept = 10
+    static let slotKey = "noticeSlot"
+
+    static func nextIdentifier(_ defaults: UserDefaults = .standard) -> String {
+        let slot = (defaults.integer(forKey: slotKey) % kept + kept) % kept
+        defaults.set((slot + 1) % kept, forKey: slotKey)
+        return "notice-\(slot)"
+    }
+}
+
+/// The same question as the card in the panel ("Google Chrome is using the microphone"), with the two answers as
+/// buttons. How long it stays on screen is the user's alert style for Fan Monitor in System Settings › Notifications:
+/// the badge and the card in the panel wait in any case.
+enum CallNotice {
+    static let category = "call"
+    static let accept = "call.quiet"
+    static let decline = "call.not-now"
+    private static let identifier = "call"
+
+    /// Once at launch: the buttons belong to the category.
+    static func register() {
+        let actions = [
+            UNNotificationAction(identifier: accept, title: CallCard.accept, options: []),
+            UNNotificationAction(identifier: decline, title: CallCard.decline, options: []),
+        ]
+        MaxCoolingNotice.center?.setNotificationCategories(
+            [UNNotificationCategory(identifier: category, actions: actions, intentIdentifiers: [], options: [])])
+    }
+
+    static func post(app: String?) {
+        let content = UNMutableNotificationContent()
+        content.title = CallCard(app: app).title
+        content.body = CallCard.question
+        content.categoryIdentifier = category
+        MaxCoolingNotice.center?.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+    }
+
+    static func withdraw() {
+        MaxCoolingNotice.center?.removePendingNotificationRequests(withIdentifiers: [identifier])
+        MaxCoolingNotice.center?.removeDeliveredNotifications(withIdentifiers: [identifier])
+    }
+
+    /// What a click on the notification means: true "Quiet Fans", false "Not Now", nil for the notification itself.
+    static func answer(action: String) -> Bool? { action == accept ? true : action == decline ? false : nil }
 }

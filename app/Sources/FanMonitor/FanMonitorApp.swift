@@ -12,14 +12,33 @@ struct FanMonitorApp: App {
 private struct PanelHost: View {
     let store: MonitorStore
     let donation: DonationAsker
+    let updates: SparkleController
+    let closePanel: () -> Void
     let service: ServiceController
+    let report: ReportController
+    let crashes: CrashOffers
+    let guardian: GuardController
+    let language: LanguageController
     var body: some View {
         var actions = store.actions
         actions.donate = { donation.answer($0) }
         actions.service = { service.perform($0) }
+        actions.setAutomaticUpdates = updates.setAutomatic
+        actions.checkForUpdates = { closePanel(); updates.check() }
+        actions.report = { report.show() }
+        actions.answerCrash = { choice in
+            if choice == .review, let crash = crashes.showing { report.show(crash: crash.summary) }
+            crashes.dismiss(never: choice == .never)
+        }
+        actions.reportAction = { report.perform($0, description: $1) }
+        actions.setCommandScope = { guardian.setScope($0) }
+        actions.setRunaway = { guardian.set($0, $1) }
+        actions.setLanguage = { language.select($0) }
         return PanelView(
             model: store.model, history: store.history, data: store.data, sheet: store.sheet, donation: donation.showing,
-            notice: store.notice, service: service.model(running: store.model.link != .notRunning), actions: actions)
+            notice: store.notice, service: service.model(running: store.model.link != .notRunning, outdated: store.model.link.isOld), report: report.sheet,
+            crashOffer: crashes.showing != nil,
+            runaway: guardian.settings, language: language.setting, updates: updates.settings, actions: actions)
     }
 }
 
@@ -34,7 +53,14 @@ private final class PanelWindow: NSPanel {
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     private let store = MonitorStore()
     private let donation = DonationAsker()
+    private let updates = SparkleController()
     private let service = ServiceController()
+    private let diagnosticSources = DiagnosticSources.live(smc: SMCReader.reportSummary)
+    private lazy var report = ReportController(sources: diagnosticSources)
+    private let crashes = CrashOffers()
+    private var offerAtLaunch = true
+    private let guardian = GuardController()
+    private let language = LanguageController()
     private var item: NSStatusItem!
     private var panel: PanelWindow?
     private var outsideClicks: Any?
@@ -52,11 +78,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         appearance = item.button?.observe(\.effectiveAppearance) { [weak self] _, _ in
             Task { @MainActor in self?.updateStatusItem() }
         }
-        store.onChange = { [weak self] in self?.updateStatusItem() }
+        updates.start()
+        store.onChange = { [weak self] in
+            self?.updateStatusItem()
+            self?.offerStartupCrash()
+            self?.updateOlderService()
+        }
+        report.save = { [weak self] text, name, done in self?.save(text, name: name, done: done) }
+        service.endQuiet = { [weak self] in self?.store.endQuiet() }
         updateStatusItem()
         store.start()
+        guardian.refresh()
         if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().delegate = self }
         MaxCoolingNotice.requestPermission()
+        CallNotice.register()
+        if !crashes.disabled {
+            Task { [diagnosticSources] in
+                let incidents = await Task.detached(priority: .utility) { CrashIncident.discover(diagnosticSources) }.value
+                crashes.load(incidents)
+                offerStartupCrash()
+            }
+        }
+    }
+
+    private func updateOlderService() {
+        guard store.model.link == .needsUpdate, store.serviceStatus?.canUpdateService(
+            automatically: updates.settings.preferences.automatic, callIdle: store.callIdle, app: .bundle,
+            manualSent: store.manualSent) == true else { return }
+        service.updateAutomatically { [weak self] in
+            guard let self else { return false }
+            return FancurveStatus.load(now: .now)?.v2?.canUpdateService(
+                automatically: updates.settings.preferences.automatic, callIdle: store.callIdle, app: .bundle,
+                manualSent: store.manualSent) == true
+        }
+    }
+
+    /// "Quiet Fans" or "Not Now" on the call notification; a click on the notification itself opens the panel.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        guard response.notification.request.content.categoryIdentifier == CallNotice.category else { return }
+        let action = response.actionIdentifier
+        await MainActor.run {
+            if let quiet = CallNotice.answer(action: action) {
+                store.answerCall(quiet)
+            } else if action == UNNotificationDefaultActionIdentifier, panel?.isVisible != true {
+                showPanel()
+            }
+        }
     }
 
     /// Show the banner even while the panel has the keyboard.
@@ -69,13 +136,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private func updateStatusItem() {
         guard let button = item.button else { return }
         let state = store.model.menu, dark = MenuBarLabel.isDark(button)
-        if let shown, shown.state == state, shown.dark == dark { return }
+        switch MenuBarLabel.change(from: shown, to: state, dark: dark) {
+        case .none: return
+        case .describe: MenuBarLabel.describe(state, on: button)
+        case .redraw: MenuBarLabel.apply(state, to: button)
+        }
         shown = (state, dark)
-        MenuBarLabel.apply(state, to: button)
     }
 
     @objc private func togglePanel() {
         if panel?.isVisible == true { closePanel() } else { showPanel() }
+    }
+
+    private var canShowCrash: Bool {
+        crashes.waiting && store.hasMicrophoneReading && store.sheet == nil && report.sheet == nil && !donation.showing
+            && !UserBusy.now(inCall: store.inCall)
+    }
+
+    private func offerStartupCrash() {
+        guard offerAtLaunch, canShowCrash else { return }
+        if panel?.isVisible == true {
+            crashes.present(busy: false)
+            offerAtLaunch = false
+        } else {
+            showPanel()
+        }
     }
 
     private func showPanel() {
@@ -86,11 +171,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let screen = (anchor.screen ?? NSScreen.main)?.visibleFrame ?? anchor.frame
         let x = min(max(anchor.frame.midX - size.width / 2, screen.minX + 8), screen.maxX - size.width - 8)
         panel.setFrame(NSRect(x: x, y: anchor.frame.minY - 8 - size.height, width: size.width, height: size.height), display: true)
-        donation.panelOpened(sheetOpen: store.sheet != nil, menu: store.model.menu)
+        if canShowCrash {
+            crashes.present(busy: false)
+            offerAtLaunch = false
+        }
+        donation.panelOpened(sheetOpen: store.sheet != nil || crashes.showing != nil, menu: store.model.menu, busy: UserBusy.now(inCall: store.inCall))
         panel.makeKeyAndOrderFront(nil)
         panel.invalidateShadow()
         store.setPanelOpen(true)
         service.panelOpened()
+        guardian.refresh()
         outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             Task { @MainActor in self?.closePanel() }
         }
@@ -106,6 +196,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         store.setPanelOpen(false)
         donation.panelClosed()
         service.panelClosed()
+        report.close()
+        crashes.dismiss()
         if let outsideClicks { NSEvent.removeMonitor(outsideClicks) }
         outsideClicks = nil
     }
@@ -120,11 +212,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         panel.level = .popUpMenu
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         panel.isReleasedWhenClosed = false
+        // Saving a report activates the app: a panel that hid on the next switch would skip closePanel.
+        panel.hidesOnDeactivate = false
         panel.onCancel = { [weak self] in self?.closePanel() }
-        let host = NSHostingView(rootView: PanelHost(store: store, donation: donation, service: service))
+        let host = NSHostingView(rootView: PanelHost(
+            store: store, donation: donation, updates: updates, closePanel: { [weak self] in self?.closePanel() },
+            service: service, report: report, crashes: crashes, guardian: guardian, language: language))
         host.sizingOptions = []
         panel.contentView = host
         return panel
+    }
+
+    /// The save panel for the report. The panel floats at menu level, where it would cover the save panel and its
+    /// menus, so it drops to a normal window until the save panel closes; the app comes forward to show it.
+    private func save(_ text: String, name: String, done: @escaping @MainActor (Result<Bool, any Error>) -> Void) {
+        let savePanel = NSSavePanel()
+        savePanel.allowedContentTypes = [.plainText]
+        savePanel.nameFieldStringValue = name
+        savePanel.canCreateDirectories = true
+        panel?.level = .normal
+        NSApp.activate()
+        savePanel.begin { [weak self] response in
+            if let panel = self?.panel {
+                panel.level = .popUpMenu
+                if panel.isVisible { panel.makeKeyAndOrderFront(nil) }
+            }
+            guard response == .OK, let url = savePanel.url else { return done(.success(false)) }
+            do {
+                try text.write(to: url, atomically: true, encoding: .utf8)
+                done(.success(true))
+            } catch {
+                done(.failure(error))
+            }
+        }
+        savePanel.orderFrontRegardless()
+        savePanel.makeKey()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

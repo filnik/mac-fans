@@ -1,6 +1,12 @@
 import AppKit
 import SwiftUI
 
+/// preview.sh leaves out SMCReader.swift, which needs the C module: the renders never read the SMC.
+actor SMCReader {
+    static let shared = SMCReader()
+    func handback() -> FanHandback.Reading { FanHandback.Reading(modes: [], ftst: -1, readable: false) }
+}
+
 // Renders every tab and state of the panel and the menu bar item to PNG, light and dark, from sample data.
 @main
 @MainActor
@@ -20,8 +26,10 @@ enum Preview {
         if version >= 2 {
             object.merge([
                 "power_source": "ac", "profile": "moderate", "profile_ac": "moderate", "profile_battery": "apple",
+                "energy_override": ["ac": NSNull(), "battery": NSNull()], "descent": NSNull(), "keep_awake_blocked": NSNull(),
                 "energy_mode": ["ac": 0, "battery": 0, "error": NSNull()], "manual": ["active": false, "percent": 0, "until": NSNull()],
                 "keep_awake": ["enabled": true, "active": true], "event": ["seq": 3, "type": "profile", "time": stamp - 9000],
+                "quiet": ["active": false, "until": NSNull()], "service": ["version": "0.1.0", "build": 1],
             ]) { $1 }
         }
         object.merge(changes) { $1 }
@@ -30,7 +38,8 @@ enum Preview {
 
     static func curve(_ profile: Profile) -> [String: Any] {
         let curve = profile.curve ?? .standard
-        return ["thresholds": curve.thresholds, "rpm": curve.rpm, "hysteresis": 4, "hold": 180, "emergency_on": 105, "emergency_off": 100]
+        return ["thresholds": curve.thresholds, "rpm": curve.rpm, "hysteresis": 4, "hold": 180, "hold_far": 60,
+                "step": 20, "step_slow": 30, "hold_last": 90, "busy_cpu": 150, "emergency_on": 105, "emergency_off": 100]
     }
 
     static func smc(_ rpm: [Double], manual: Bool, top: Double, key: String = "TVD0") -> SMCSample {
@@ -46,7 +55,9 @@ enum Preview {
             for index in 0..<count { sensors.append(SensorReading(key: prefix + String(letters[index]), value: 35 + (top - 36) * (0.55 + 0.45 * random()))) }
         }
         return SMCSample(
-            fans: zip(rpm, [5349.0, 5777]).map { FanReading(current: $0, target: $0, minimum: 1350, maximum: $1, isManual: manual) },
+            fans: rpm.enumerated().map {
+                FanReading(current: $1, target: $1, minimum: 1350, maximum: [5349.0, 5777][$0 % 2], isManual: manual)
+            },
             sensors: SMCSample.sorted(sensors))
     }
 
@@ -297,17 +308,51 @@ enum Preview {
         var preset = PanelPreset()
         var sheet: QuitSheet?
         var donation = false
+        var notice: String?
         var service = ServiceModel.hidden
         var data = PanelData(rings: Preview.rings, processes: Preview.processes)
+        var report: ReportSheet?
+        var crashOffer = false
+        var runaway = GuardSettings()
+        var language = LanguageSetting()
     }
 
+    /// The report of the Overview sample, as the sheet shows it.
+    static let reportInputs: DiagnosticInputs = {
+        let log = (0..<40).map { index in
+            let minute = 20 + index / 4, second = index % 4 * 15
+            let average = 70.0 + Double(index) * 0.36, reading = average + 1.4
+            let level = Curve.standard.level(for: average)
+            return String(format: "02/12 13:%02ld:%02ld average %.1f °C, reading %.1f °C (TVD0) -> %@, rpm %ld/%ld%@", minute, second, average, reading,
+                          level == 0 ? "automatic" : "\(Int(Curve.standard.rpm[level])) rpm", 2498 + index * 38, 2502 + index * 37,
+                          index % 4 == 0 ? " (written)" : "")
+        }
+        return DiagnosticInputs(
+            app: "Fan Monitor 0.1.0 (build 1)", macOS: "26.5.1 (25F80)", model: "Mac17,8", chip: "Apple M5 Pro", power: "power adapter",
+            service: "by Fan Monitor (SMAppService), enabled", running: "yes, status written 2 s ago",
+            status: #"{"version":2,"pid":4242,"updated":1796211598.0,"state":"running","warming":false,"warm_readings":5,"average":84.1,"reading":85.0,"sensor":"TVD0","failed_readings":0,"level":3,"curve_level":3,"target_rpm":4000,"reason":"curve","fans":[{"by_apple":false,"error":false},{"by_apple":false,"error":false}],"power_source":"ac","profile":"moderate"}"#,
+            settings: "profile_ac=moderate\nprofile_battery=apple\nkeep_awake=1\nsaved_powermode_ac=-1\nsaved_powermode_battery=-1\n",
+            smc: SMCSummary(
+                modeKey: "F0md", ftst: -1, fanCount: 2,
+                fans: [.init(minimum: 1350, maximum: 5349, actual: 4012, target: 4000, mode: 1),
+                       .init(minimum: 1350, maximum: 5777, actual: 3994, target: 4000, mode: 1)],
+                sensors: 138, answering: 138, hottest: SensorReading(key: "TVD0", value: 85.0)),
+            log: ["02/12 11:02:14 start: 2 fans, 138 chip sensors",
+                  "02/12 11:02:14 SMC: mode in F0md (now 0), without Ftst: direct manual; live sensors 138 of 138 (off 0, faulty 0)"] + log,
+            crashes: [.none(process: "FanMonitor"), .none(process: "fancurve")])
+    }()
+
     static func main() {
-        guard (2...3).contains(CommandLine.arguments.count) else { fatalError("preview OUTPUT-FOLDER [--live]") }
-        let folder = URL(fileURLWithPath: CommandLine.arguments[1])
+        // preview.sh adds -AppleLanguages (xx) for --locale: Foundation reads it, the renders don't.
+        let arguments = CommandLine.arguments.enumerated().filter { index, argument in
+            argument != "-AppleLanguages" && CommandLine.arguments[max(index - 1, 0)] != "-AppleLanguages"
+        }.map(\.element)
+        guard (2...3).contains(arguments.count) else { fatalError("preview OUTPUT-FOLDER [--live]") }
+        let folder = URL(fileURLWithPath: arguments[1])
         try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
-        if CommandLine.arguments.last == "--live" { return live(folder) }
+        if arguments.last == "--live" { return live(folder) }
 
         let byApple = [["by_apple": true, "error": false], ["by_apple": true, "error": false]]
         let none: [String: Any] = ["curve": NSNull(), "level": 0, "curve_level": 0, "target_rpm": 0, "fans": byApple]
@@ -321,10 +366,12 @@ enum Preview {
                  "curve_level": 4, "target_rpm": 5000, "updated": stamp - 1], smc([4993, 5006], manual: true, top: 85.3))),
             ("overview-apple", model(with(none, ["profile": "apple", "profile_ac": "apple"]), smc([1357, 1462], manual: false, top: 85.0))),
             ("overview-high-power", model(
-                with(none, ["profile": "high-power", "profile_ac": "high-power", "average": 101.6, "reading": 103.4, "updated": stamp - 3]),
+                with(none, ["profile": "apple", "profile_ac": "apple", "average": 101.6, "reading": 103.4, "updated": stamp - 3,
+                            "energy_mode": ["ac": 2, "battery": 0, "error": NSNull()]]),
                 smc([5212, 5630], manual: false, top: 103.4))),
             ("overview-low-power", model(
-                with(none, ["profile": "low-power", "profile_ac": "low-power", "average": 66.4, "reading": 67.9, "sensor": "TCMb", "keep_awake": asleep]),
+                with(none, ["profile": "apple", "profile_ac": "apple", "average": 66.4, "reading": 67.9, "sensor": "TCMb", "keep_awake": asleep,
+                            "energy_mode": ["ac": 1, "battery": 0, "error": NSNull()]]),
                 smc([0, 0], manual: false, top: 67.9, key: "TCMb"))),
             ("overview-battery", model(
                 with(none, ["power_source": "battery", "profile": "apple", "average": 63.2, "reading": 64.0, "sensor": "TCMb", "keep_awake": asleep,
@@ -363,31 +410,44 @@ enum Preview {
                 ["dark": true, "profile": "apple", "profile_ac": "apple", "average": 83.4, "reading": 84.8, "level": 3, "curve_level": 3,
                  "target_rpm": 4000, "manual": ["active": true, "percent": 60, "until": stamp + 3000]],
                 smc([4012, 3994], manual: true, top: 84.8), duration: .hour)),
+            ("overview-no-fans", model(
+                with(none, ["profile": "apple", "profile_ac": "apple", "fans": [], "average": 71.4, "reading": 72.6]),
+                smc([], manual: false, top: 72.6))),
             ("overview-energy-error-not-applied", model(
-                with(none, ["profile": "high-power", "profile_ac": "high-power",
+                with(none, ["profile": "apple", "profile_ac": "apple",
                             "energy_mode": ["ac": 0, "battery": 0, "error": "powermode 2 not in effect on ac"]]),
                 smc([1357, 1462], manual: false, top: 85.0))),
             ("overview-energy-error-missing", model(
-                with(none, ["profile": "low-power", "profile_ac": "low-power",
+                with(none, ["profile": "apple", "profile_ac": "apple",
                             "energy_mode": ["ac": -1, "battery": 0, "error": "no powermode for ac"]]),
                 smc([1357, 1462], manual: false, top: 85.0))),
             ("overview-energy-error-pmset", model(
-                with(none, ["profile": "low-power", "profile_ac": "low-power",
+                with(none, ["profile": "apple", "profile_ac": "apple",
                             "energy_mode": ["ac": 0, "battery": 0, "error": "pmset timed out"]]),
                 smc([1357, 1462], manual: false, top: 85.0))),
             ("overview-energy-error-unknown", model(
-                with(none, ["profile": "low-power", "profile_ac": "low-power",
+                with(none, ["profile": "apple", "profile_ac": "apple",
                             "energy_mode": ["ac": 0, "battery": 0, "error": "cannot save settings"]]),
                 smc([1357, 1462], manual: false, top: 85.0))),
         ]
         var shots = overview.map { Shot(name: $0.0, model: $0.1) }
-        shots.append(Shot(name: "sensors", model: working, tab: .sensors))
+        var sensorSample = smc([4012, 3994], manual: true, top: 85)
+        // Put a long translated name, a GPU sensor and an unknown key in the first few rows.
+        let focusKeys = ["Tp0y", "Tg0U", "Tp0G"]
+        sensorSample.sensors.removeAll { focusKeys.contains($0.key) }
+        sensorSample.sensors += zip(focusKeys, [84.9, 84.8, 84.7]).map { SensorReading(key: $0, value: $1) }
+        sensorSample.sensors = SMCSample.sorted(sensorSample.sensors)
+        shots.append(Shot(name: "sensors", model: model([:], sensorSample), tab: .sensors, preset: PanelPreset(chip: .m5)))
         shots.append(Shot(name: "settings", model: working, settings: true))
+        shots.append(Shot(name: "settings-authorization-refused", model: working, settings: true,
+                          notice: String(localized: "This build of Fan Monitor is not authorized to change settings.")))
+        shots.append(Shot(name: "settings-command-timeout", model: working, settings: true,
+                          notice: DaemonClient.notice(for: DaemonClient.Failure.refused("timeout"), emergencyOn: 105)))
         shots.append(Shot(name: "settings-not-running", model: overview[15].1, settings: true))
-        shots.append(Shot(name: "settings-energy-error-not-applied", model: overview[18].1, settings: true))
-        shots.append(Shot(name: "settings-energy-error-missing", model: overview[19].1, settings: true))
-        shots.append(Shot(name: "settings-energy-error-pmset", model: overview[20].1, settings: true))
-        shots.append(Shot(name: "settings-energy-error-save", model: overview[21].1, settings: true))
+        shots.append(Shot(name: "settings-energy-error-not-applied", model: overview[19].1, settings: true))
+        shots.append(Shot(name: "settings-energy-error-missing", model: overview[20].1, settings: true))
+        shots.append(Shot(name: "settings-energy-error-pmset", model: overview[21].1, settings: true))
+        shots.append(Shot(name: "settings-energy-error-save", model: overview[22].1, settings: true))
         let services: [(String, PanelModel, ServiceModel)] = [
             ("not-installed", overview[15].1, .make(state: .notInstalled, running: false)),
             ("approval", overview[15].1, .make(state: .needsApproval, running: false)),
@@ -395,10 +455,17 @@ enum Preview {
             ("stopped", overview[15].1, .make(state: .enabled, running: false)),
             ("legacy", working, .make(state: .legacy, running: true)),
             ("removing", working, .make(state: .enabled, running: true, activity: .removing)),
+            ("removing-handback", working, .make(state: .enabled, running: true, activity: .handingBack)),
             ("problem", overview[15].1, .make(
                 state: .notInstalled, running: false,
-                problem: "Move Fan Monitor to the Applications folder and open it from there: macOS starts the service from where the app is.")),
+                problem: String(localized: "Move Fan Monitor to the Applications folder and open it from there: macOS starts the service from where the app is."))),
+            ("removed-energy-unconfirmed", overview[15].1, .make(state: .notInstalled, running: false,
+                problem: String(localized: "Removed. Check the energy mode in System Settings › Battery. fancurve could not confirm the final mode."))),
         ]
+        // The tallest Settings: the energy mode note over the longest problem the service section shows.
+        shots.append(Shot(
+            name: "settings-service-tallest", model: working, settings: true,
+            service: .make(state: .enabled, running: true, problem: FanHandback.problem(FanHandback.Reading(modes: [1], ftst: -1)))))
         for (name, model, service) in services {
             shots.append(Shot(name: "settings-service-\(name)", model: model, settings: true, service: service))
         }
@@ -438,25 +505,186 @@ enum Preview {
         shots.append(Shot(
             name: "processes-time-24h-hover", model: working, tab: .processes,
             preset: PanelPreset(processMode: .time, processRange: .day, processHover: 0.09)))
+        shots.append(Shot(
+            name: "overview-write-failed", model: model(
+                ["average": 101.2, "reading": 105.8, "level": 6, "curve_level": 5, "target_rpm": -1, "reason": "emergency", "updated": stamp - 3,
+                 "fans": [["by_apple": false, "error": true], ["by_apple": false, "error": false]]],
+                smc([1350, 5512], manual: true, top: 105.8))))
+        shots.append(Shot(name: "crash-offer", model: working, crashOffer: true))
+        var afterCrash = reportInputs
+        afterCrash.selectedCrash = CrashSummary(process: "fancurve", date: now, exception: "EXC_BAD_ACCESS (SIGSEGV)",
+                                               termination: "Namespace SIGNAL, Code 11", frames: ["0   fancurve              main + 48"])
+        afterCrash.crashes = []
+        shots.append(Shot(name: "report-after-crash", model: working, report: ReportSheet(inputs: afterCrash)))
+        shots.append(Shot(name: "report-reading", model: working, report: ReportSheet()))
+        shots.append(Shot(name: "report", model: working, report: ReportSheet(inputs: reportInputs)))
+        shots.append(Shot(
+            name: "report-described-clipboard", model: working,
+            preset: PanelPreset(reportDescription: "After waking from sleep the fans stayed at full speed for ten minutes, even with the chip at 45 °C."),
+            report: ReportSheet(inputs: reportInputs, message: String(localized: "The full report is on the clipboard: paste it into the issue."), acted: true)))
         shots.append(Shot(name: "donation", model: working, donation: true))
         shots.append(Shot(
             name: "donation-processes", model: working, tab: .processes, preset: PanelPreset(selected: processes.processes[0], details: gradle),
             donation: true))
+        let languages: [(String, LanguageSetting)] = [
+            ("system", LanguageSetting()), ("restarting", LanguageSetting(choice: .italian, busy: true)),
+            ("failed", LanguageSetting(choice: .german, failed: true)),
+        ]
+        let guards: [(String, GuardSettings)] = [
+            ("off", GuardSettings()), ("on", GuardSettings(stopCommands: true, warnAll: true)),
+            ("memguard", GuardSettings(warnAll: true, memguard: true)),
+            ("any-command", GuardSettings(stopCommands: true, scope: .anyCommand)),
+            ("any-command-memguard", GuardSettings(stopCommands: true, memguard: true, scope: .anyCommand)),
 
+        ]
+        shots.append(Shot(name: "settings-runaway-panel", model: working, settings: true, runaway: guards[1].1))
+        shots.append(Shot(name: "settings-language-failed-panel", model: working, settings: true, language: LanguageSetting(choice: .german, failed: true)))
+
+        // Quiet during calls: the question over each kind of page, then the card while fancurve holds the quiet.
+        var asking = overview[1].1
+        asking.call = CallCard(app: "Google Chrome")
+        asking.menu.badge = true
+        let quietStatus: [String: Any] = [
+            "profile": "aggressive", "profile_ac": "aggressive", "curve": curve(.aggressive), "average": 78.2, "reading": 79.0,
+            "level": 0, "curve_level": 3, "target_rpm": 0, "reason": "quiet", "quiet": ["active": true, "until": stamp + 140],
+            "updated": stamp - 2,
+        ]
+        let quiet = model(quietStatus, smc([1420, 1533], manual: false, top: 79.0))
+        var unnamed = working
+        unnamed.call = CallCard(app: nil)
+        shots.append(Shot(name: "call-ask", model: asking))
+        shots.append(Shot(name: "call-ask-no-name-settings", model: unnamed, settings: true))
+        shots.append(Shot(name: "call-ask-processes", model: asking, tab: .processes))
+        shots.append(Shot(name: "call-quiet", model: quiet))
+        shots.append(Shot(name: "call-quiet-manual-suspended", model: model(
+            with(quietStatus, ["manual": ["active": true, "percent": 60, "until": NSNull()]]), smc([1420, 1533], manual: false, top: 79.0))))
+        var always = working
+        always.settings.calls = .always
+        shots.append(Shot(name: "call-settings-always", model: always, settings: true))
+
+        // A Mac with ten fans: the rows scroll and the rest of Overview stays in place, also with By hand at its tallest.
+        let tenFans = [[String: Any]](repeating: ["by_apple": false, "error": false], count: 10)
+        let tenRpm = [4012.0, 3994, 4020, 3987, 4003, 4031, 3979, 4008, 3990, 4015]
+        shots.append(Shot(name: "overview-ten-fans", model: model(["fans": tenFans], smc(tenRpm, manual: true, top: 85.0))))
+        shots.append(Shot(name: "overview-ten-fans-manual", model: model(
+            ["fans": tenFans, "average": 79.8, "reading": 80.6, "level": 2, "curve_level": 2, "updated": stamp - 1,
+             "manual": ["active": true, "percent": 60, "until": stamp + 3492]], smc(tenRpm, manual: true, top: 80.6), duration: .hour)))
+        // A fancurve from before the app was replaced: no `quiet`, no `service`.
+        let old = model(["quiet": NSNull(), "service": NSNull(), "energy_override": NSNull()], smc([4012, 3994], manual: true, top: 85.0))
+        shots.append(Shot(name: "overview-needs-update", model: old, service: .make(state: .enabled, running: true, outdated: true)))
+        shots.append(Shot(name: "settings-needs-update", model: old, settings: true, service: .make(state: .enabled, running: true, outdated: true)))
+        shots.append(Shot(name: "settings-needs-update-legacy", model: old, settings: true, service: .make(state: .legacy, running: true, outdated: true)))
+        // The energy mode macOS reports is not the one asked for: changed outside fancurve, or pmset failed.
+        let highPower: [String: Any] = ["energy_mode": ["ac": 2, "battery": 0, "error": NSNull()]]
+        shots.append(Shot(name: "call-quiet-high-power", model: model(with(quietStatus, highPower), smc([1420, 1533], manual: false, top: 79.0))))
+        shots.append(Shot(name: "call-quiet-pending", model: model(with(quietStatus, with(highPower, ["energy_mode_pending": ["ac": 0]])), smc([1420, 1533], manual: false, top: 79.0))))
+        let sample = smc([4012, 3994], manual: true, top: 85)
+        let descending: [(String, String, [String: Any])] = [
+            ("busy", "process_busy", [:]), ("done", "process_done", [:]),
+            ("pending-done", "process_done", ["average": 76.9, "down_in": 12, "down_to_rpm": 3200, "down_hold": 20]),
+            ("pending-busy", "process_busy", ["average": 76.9, "down_in": 131, "down_to_rpm": 3200, "down_hold": 180]),
+            ("held-by-reading", "process_done", ["average": 76.9, "down_in": 0, "down_to_rpm": 3200, "down_hold": 20]),
+            ("last-level", "no_process", ["average": 60, "level": 1, "curve_level": 1, "target_rpm": 2500,
+                                          "down_in": 60, "down_to_rpm": 0, "down_hold": 90]),
+        ]
+        for (name, reason, changes) in descending {
+            let process: [String: Any] = ["pid": 812, "name": "java", "hint": "Gradle daemon", "cpu": 612]
+            let descent: [String: Any] = ["reason": reason, "process": reason == "no_process" ? NSNull() as Any : process]
+            shots.append(Shot(name: "overview-descent-\(name)", model: model(with(changes, ["descent": descent]), sample)))
+        }
+        let blocked = model(["power_source": "battery", "profile_battery": "moderate", "keep_awake_blocked": "battery_low", "keep_awake": asleep], sample)
+        shots.append(Shot(name: "overview-awake-blocked", model: blocked))
+        shots.append(Shot(name: "settings-awake-blocked", model: blocked, settings: true))
+        let tenModel = model(["fans": tenFans], smc(tenRpm, manual: true, top: 85))
+        var tenRings = Preview.rings
+        tenRings.temps5s = tenRings.temps5s.map { record in
+            var point = record
+            point.fans = (0..<10).map { record.fans[$0 % 2] + Double($0 * 65) }
+            return point
+        }
+        for hover in [nil, 0.62] as [Double?] {
+            shots.append(Shot(name: "history-ten-fans-10min" + (hover == nil ? "" : "-hover"), model: tenModel, tab: .history,
+                              preset: PanelPreset(historyHover: hover), data: PanelData(rings: tenRings)))
+        }
+        let energyStates: [(String, [String: Any])] = [
+            ("plain", [:]),
+            ("pending", ["energy_mode_pending": ["ac": 2, "battery": NSNull()]]),
+            ("call", with(quietStatus, ["energy_override": ["ac": ["by": "quiet", "after": 2], "battery": NSNull()]])),
+            ("released", ["energy_override": ["ac": ["by": "quiet", "after": 1, "released": true], "battery": NSNull()]]),
+            ("no-mode", ["energy_mode": ["ac": 0, "battery": -1, "error": NSNull()]]),
+        ]
+        for (name, changes) in energyStates {
+            shots.append(Shot(name: "settings-energy-\(name)", model: model(changes, sample), settings: true))
+        }
+        let serviceStates: [(String, ServiceModel)] = [
+            ("update", .make(state: .enabled, running: true, outdated: true)),
+            ("repair", .make(state: .enabled, running: false)),
+            ("updating", .make(state: .enabled, running: true, outdated: true, activity: .updating)),
+            ("repairing", .make(state: .enabled, running: false, activity: .repairing)),
+            ("update-source", .make(state: .legacy, running: true, outdated: true)),
+            ("update-unavailable", .make(state: .unavailable, running: true, outdated: true)),
+        ]
+        // The last ten minutes recorded in Power Nap, under the pointer.
+        var nap = Preview.rings
+        nap.temps5s = nap.temps5s.map { record in
+            var record = record
+            (record.flags, record.profile) = (record.flags | 16, Profile.apple.index)
+            return record
+        }
+        shots.append(Shot(
+            name: "history-10min-hover-power-nap", model: working, tab: .history, preset: PanelPreset(historyHover: 0.62),
+            data: PanelData(rings: nap, processes: Preview.processes)))
+
+        let removalStates = services.filter { $0.0.hasPrefix("remov") }
         for scheme in [ColorScheme.light, .dark] {
             let suffix = scheme == .dark ? "dark" : "light"
             for shot in shots {
                 let view = PanelView(
-                    model: shot.model, history: history, data: shot.data, sheet: shot.sheet, donation: shot.donation, service: shot.service, preset: shot.preset, tab: shot.tab,
+                    model: shot.model, history: history, data: shot.data, sheet: shot.sheet, donation: shot.donation, notice: shot.notice, service: shot.service,
+                    report: shot.report, crashOffer: shot.crashOffer, runaway: shot.runaway, language: shot.language, preset: shot.preset, tab: shot.tab,
                     settings: shot.settings
                 )
                 .padding(20)
                 .background(scheme == .dark ? Color(white: 0.07) : Color(white: 0.86))
                 write(render(view, scheme), to: folder.appendingPathComponent("\(shot.name)-\(suffix).png"))
             }
+            // The whole of Settings without the panel around it, so "Runaway processes" and "Language" are not below the fold.
+            let t = Theme.of(scheme)
+            func whole(
+                _ name: String, model: PanelModel? = nil, service: ServiceModel = .hidden, runaway: GuardSettings = GuardSettings(),
+                language: LanguageSetting = LanguageSetting()
+            ) {
+                let view = SettingsView(
+                    model: (model ?? working).settings, service: service, runaway: runaway, language: language, t: t, actions: PanelActions())
+                    .padding(16).frame(width: PanelView.size.width).background(t.panel)
+                write(render(view, scheme), to: folder.appendingPathComponent("\(name)-\(suffix).png"))
+            }
+            for (name, available, checks, downloads) in [("on", true, true, true), ("off", true, false, false),
+                                                        ("checks-only", true, true, false), ("dev", false, false, false)] {
+                let updates = UpdateSettings(available: available, canCheck: available,
+                                            preferences: UpdatePreferences(checks: checks, downloads: downloads),
+                                            version: AppVersion(version: "0.1.0", build: 1))
+                let section = SettingsView(model: working.settings, updates: updates, t: t, actions: PanelActions())
+                    .updatesSection.padding(16).frame(width: PanelView.size.width).background(t.panel)
+                write(render(section, scheme), to: folder.appendingPathComponent("settings-updates-\(name)-\(suffix).png"))
+            }
+            // "Donations" alone: in the panel it is the last but one, below the fold.
+            let donations = SettingsView(model: working.settings, t: t, actions: PanelActions())
+                .donationsSection.padding(16).frame(width: PanelView.size.width).background(t.panel)
+            write(render(donations, scheme), to: folder.appendingPathComponent("settings-donations-\(suffix).png"))
+            for (name, runaway) in guards { whole("settings-runaway-\(name)", runaway: runaway) }
+            for (name, language) in languages { whole("settings-language-\(name)", language: language) }
+            // Remove at work, stopped with its reason, and done with a note: the section is below the fold of the panel.
+            for (name, model, service) in removalStates { whole("settings-whole-service-\(name)", model: model, service: service) }
+            for (name, service) in serviceStates { whole("settings-service-\(name)", service: service) }
+            whole("settings-whole-needs-update", model: old, service: .make(state: .enabled, running: true, outdated: true))
         }
         write(menuBar(overview.map(\.1.menu)), to: folder.appendingPathComponent("menu-bar.png"))
-        print("Rendered \(shots.count * 2 + 1) images to \(folder.path)")
+        var manualAsking = asking.menu
+        manualAsking.hand = true
+        manualAsking.tone = .blue
+        write(menuBar([overview[1].1.menu, asking.menu, manualAsking, quiet.menu]), to: folder.appendingPathComponent("menu-bar-call.png"))
+        print("Rendered \((shots.count + guards.count + languages.count + serviceStates.count + removalStates.count + 6) * 2 + 2) images to \(folder.path)")
     }
 
     /// Overview, History and Processes from a running daemon: FANCURVE_STATUS, FANCURVE_SOCKET and FANCURVE_DB say where.
@@ -532,12 +760,13 @@ enum Preview {
             NSRect(x: 0, y: y, width: size.width, height: cell.height).fill()
             for (column, state) in states.enumerated() {
                 let title = MenuBarLabel.title(state, dark: dark, plain: text)
-                var image = state.hand ? MenuBarLabel.handImage(title) : nil
+                var image = MenuBarLabel.image(state, title: title)
                 if state.warning { image = MenuBarLabel.warningImage?.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [text])) }
-                let width = title.size().width + (image == nil ? 0 : 17)
+                let imageWidth = image.map { 13 * $0.size.width / max($0.size.height, 1) } ?? 0
+                let width = title.size().width + (image == nil ? 0 : imageWidth + 4)
                 let x = cell.width * Double(column) + (cell.width - width) / 2
                 title.draw(at: NSPoint(x: x, y: y + (cell.height - title.size().height) / 2))
-                image?.draw(in: NSRect(x: x + title.size().width + 4, y: y + (cell.height - 13) / 2, width: 13, height: 13))
+                image?.draw(in: NSRect(x: x + title.size().width + 4, y: y + (cell.height - 13) / 2, width: imageWidth, height: 13))
             }
         }
         NSGraphicsContext.restoreGraphicsState()

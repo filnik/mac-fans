@@ -1,8 +1,16 @@
 import AppKit
 import SwiftUI
 
-enum ProcessSort: String, CaseIterable {
-    case power = "Power", cpu = "CPU", memory = "Memory"
+enum ProcessSort: CaseIterable {
+    case power, cpu, memory
+
+    var title: String {
+        switch self {
+        case .power: String(localized: "Power", comment: "Column: watts")
+        case .cpu: "CPU"
+        case .memory: String(localized: "Memory")
+        }
+    }
 
     func value(_ process: ProcessEntry) -> Double {
         switch self {
@@ -15,7 +23,13 @@ enum ProcessSort: String, CaseIterable {
 
 /// What uses the power: a task-manager list of now, and stacked power by process over time.
 struct ProcessesView: View {
-    enum Mode: String, CaseIterable { case now = "Now", time = "Over time" }
+    enum Mode: CaseIterable {
+        case now, time
+
+        var title: String {
+            self == .now ? String(localized: "Now", comment: "The present moment") : String(localized: "Over time")
+        }
+    }
 
     let model: PanelModel
     let data: PanelData
@@ -48,14 +62,14 @@ struct ProcessesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
-                SegmentedBar(items: Mode.allCases.map(\.rawValue), selected: mode == .now ? 0 : 1, t: t, fontSize: 12) {
+                SegmentedBar(items: Mode.allCases.map(\.title), selected: mode == .now ? 0 : 1, t: t, fontSize: 12) {
                     mode = Mode.allCases[$0]
                     hover.fraction = nil
                 }
                 .frame(width: 176)
                 Spacer(minLength: 0)
                 if mode == .now, let snapshot = data.processes, !snapshot.isMeasuring {
-                    Text("All processes: " + Format.watts(snapshot.totalWatts)).font(.ui(11)).monospacedDigit().foregroundStyle(t.fg2)
+                    Text("All processes: \(Format.watts(snapshot.totalWatts))").font(.ui(11)).monospacedDigit().foregroundStyle(t.fg2)
                 }
             }
             .frame(height: 24)
@@ -66,7 +80,7 @@ struct ProcessesView: View {
 
     // MARK: Now
 
-    private let columns: [CGFloat] = [48, 46, 54]
+    private let columns: [CGFloat] = [66, 46, 62]
 
     /// A pid can be reused once its process has gone: the selection also needs the same owner and name.
     private func isSelected(_ process: ProcessEntry) -> Bool {
@@ -89,7 +103,7 @@ struct ProcessesView: View {
                 ForEach(Array(ProcessSort.allCases.enumerated()), id: \.element) { index, column in
                     Button { sort = column } label: {
                         HStack(spacing: 2) {
-                            Text(column.rawValue).fontWeight(column == sort ? .semibold : .regular)
+                            Text(column.title).fontWeight(column == sort ? .semibold : .regular)
                             Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold)).opacity(column == sort ? 1 : 0)
                         }
                         .foregroundStyle(column == sort ? t.fg : t.fg2)
@@ -105,7 +119,7 @@ struct ProcessesView: View {
             .padding(.bottom, 5)
             t.sep.frame(height: 0.5)
             if list.isEmpty {
-                Text(data.processes?.isMeasuring == true ? "Measuring…" : model.link.reason ?? "").font(.ui(12)).foregroundStyle(t.fg2).frame(maxWidth: .infinity, maxHeight: .infinity)
+                Text(data.processes?.isMeasuring == true ? String(localized: "Measuring…") : model.link.reason ?? "").font(.ui(12)).foregroundStyle(t.fg2).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { scroller in
                     ScrollView {
@@ -123,8 +137,7 @@ struct ProcessesView: View {
                 t.sep.frame(height: 0.5)
                 pane(current ?? selected, gone: current == nil)
             } else {
-                Text("Power is the energy each process uses, as macOS measures it: the closest gauge of what heats the chip. "
-                    + "You can quit your own processes; macOS and other users’ processes are protected.")
+                Text("Power is the energy each process uses, as macOS measures it: the closest gauge of what heats the chip. You can quit your own processes; macOS and other users’ processes are protected.")
                     .font(.ui(11)).lineSpacing(2).foregroundStyle(t.fg2).fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 8).padding(.bottom, 10)
             }
@@ -135,7 +148,7 @@ struct ProcessesView: View {
     private func row(_ process: ProcessEntry, index: Int, top: Double) -> some View {
         let own = ProcessQuit.canQuit(uid: process.uid, pid: process.pid)
         let isSelected = isSelected(process), active = isSelected || process.pid == hovered
-        let caption = !own && active ? "System process" : process.caption
+        let caption = !own && active ? String(localized: "System process") : process.caption
         return HStack(spacing: 8) {
             ProcessIcon(process: process, size: 20, t: t)
             HStack(spacing: 6) {
@@ -152,8 +165,8 @@ struct ProcessesView: View {
                 .buttonStyle(.plain)
                 .disabled(!own)
                 .opacity(active ? (own ? 1 : 0.4) : 0)
-                .help(own ? "Quit \(process.label)…" : "System process: only macOS can stop it")
-                .accessibilityLabel(own ? "Quit \(process.label)" : "\(process.label) is a system process and can’t be quit")
+                .help(own ? String(localized: "Quit \(process.label)…") : String(localized: "System process: only macOS can stop it"))
+                .accessibilityLabel(own ? String(localized: "Quit \(process.label)") : String(localized: "\(process.label) is a system process and can’t be quit"))
             }
             cell(Format.watts(process.watts), .power, process, top).frame(width: columns[0], alignment: .trailing)
             cell(Format.cpu(process.cpu), .cpu, process, top).frame(width: columns[1], alignment: .trailing)
@@ -211,7 +224,7 @@ struct ProcessesView: View {
                         }
                     }
                     paneButton("Quit…", enabled: own) { actions.askQuit(process, .confirm) }
-                        .help(own ? "Quit \(process.label)…" : "System process: only macOS can stop it")
+                        .help(own ? String(localized: "Quit \(process.label)…") : String(localized: "System process: only macOS can stop it"))
                 }
                 .padding(.top, 2)
             }
@@ -231,19 +244,23 @@ struct ProcessesView: View {
     /// "PID 812 · filippo · running for 3 h 12 min · started by launchd"
     private func summary(_ process: ProcessEntry, gone: Bool) -> String {
         var parts = ["PID \(process.pid)"] + [details?.user].compactMap(\.self)
-        let by = details?.parentName.map { " by " + $0 } ?? ""
+        let parent = details?.parentName
         if let started = details?.started {
             // Off the list it may have ended: its start time stays true, a running time would not.
             let day = Calendar.current.isDate(started, inSameDayAs: model.now)
-            if gone { parts.append("started at " + (day ? Format.time(started) : Format.dayTime(started)) + by) }
-            else { parts += [Format.runningFor(model.now.timeIntervalSince(started))] + (by.isEmpty ? [] : ["started" + by]) }
+            let at = day ? Format.time(started) : Format.dayTime(started)
+            if gone {
+                parts.append(parent.map { String(localized: "started at \(at) by \($0)") } ?? String(localized: "started at \(at)"))
+            } else {
+                parts += [Format.runningFor(model.now.timeIntervalSince(started))] + [parent.map { String(localized: "started by \($0)") }].compactMap(\.self)
+            }
         }
         return parts.joined(separator: " · ")
     }
 
-    private func field(_ label: String, _ value: String, lines: Int) -> some View {
+    private func field(_ label: LocalizedStringKey, _ value: String, lines: Int) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(label).foregroundStyle(t.fg2).frame(width: 56, alignment: .leading)
+            Text(label).foregroundStyle(t.fg2).frame(width: 66, alignment: .leading)
             Text(value).foregroundStyle(t.fg).lineLimit(lines).truncationMode(lines == 1 ? .middle : .tail)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled).help(value)
@@ -252,7 +269,7 @@ struct ProcessesView: View {
         .font(.ui(11))
     }
 
-    private func paneButton(_ title: String, enabled: Bool = true, action: @escaping () -> Void) -> some View {
+    private func paneButton(_ title: LocalizedStringKey, enabled: Bool = true, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title).font(.ui(12, .medium)).foregroundStyle(enabled ? t.fg : t.fg3)
                 .padding(.horizontal, 9)
@@ -319,7 +336,7 @@ struct ProcessIcon: View {
                     .frame(width: size, height: size)
                     .background(t.tile, in: RoundedRectangle(cornerRadius: size / 4, style: .continuous))
             } else {
-                Text(">_").font(.key(size * 0.42, .bold)).foregroundStyle(t.execFg)
+                Text(verbatim: ">_").font(.key(size * 0.42, .bold)).foregroundStyle(t.execFg)
                     .frame(width: size, height: size)
                     .background(t.exec, in: RoundedRectangle(cornerRadius: size / 4, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: size / 4, style: .continuous).strokeBorder(t.sep, lineWidth: 0.5))
@@ -353,16 +370,16 @@ struct ProcessTimeView: View {
         let scale = series.scale
         ZStack(alignment: .topLeading) {
             SegmentedBar(
-                items: HistoryRange.allCases.map(\.rawValue), selected: HistoryRange.allCases.firstIndex(of: range) ?? 0, t: t
+                items: HistoryRange.allCases.map(\.label), selected: HistoryRange.allCases.firstIndex(of: range) ?? 0, t: t
             ) {
                 range = HistoryRange.allCases[$0]
                 hover.fraction = nil
             }
             .frame(width: width)
             HStack {
-                Text("Power by process, " + range.title).font(.ui(12, .semibold)).foregroundStyle(t.fg)
+                Text("Power by process, \(range.title)").font(.ui(12, .semibold)).foregroundStyle(t.fg)
                 Spacer(minLength: 0)
-                if series.hasData { Text("Total " + Format.energy(series.totalWh)).font(.ui(11)).monospacedDigit().foregroundStyle(t.fg2) }
+                if series.hasData { Text("Total \(Format.energy(series.totalWh))").font(.ui(11)).monospacedDigit().foregroundStyle(t.fg2) }
             }
             .frame(width: width, height: 18).offset(y: 34)
             sleeps(series)
@@ -477,7 +494,7 @@ struct ProcessTimeView: View {
         .offset(x: plotX, y: plotTop)
         .accessibilityHidden(true)
         ForEach([0] + lines, id: \.self) { value in
-            Text(value == scale.top ? "\(Int(value)) W" : "\(Int(value))").font(.ui(10)).monospacedDigit().foregroundStyle(t.fg3).fixedSize()
+            Text(verbatim: value == scale.top ? "\(Int(value)) W" : "\(Int(value))").font(.ui(10)).monospacedDigit().foregroundStyle(t.fg3).fixedSize()
                 .frame(height: 12).offset(x: plotX + plotWidth + 6, y: plotTop + plotHeight * (1 - value / scale.top) - 6)
         }
     }
@@ -486,10 +503,10 @@ struct ProcessTimeView: View {
         HStack(spacing: 14) {
             HStack(spacing: 5) {
                 Text("Chip °C").fixedSize()
-                Text("55").monospacedDigit()
+                Text(verbatim: "55").monospacedDigit()
                 LinearGradient(colors: [55, 64, 72, 80, 86, 92, 100].map(t.heat), startPoint: .leading, endPoint: .trailing)
                     .frame(width: 56, height: 8).clipShape(RoundedRectangle(cornerRadius: 2))
-                Text("100").monospacedDigit()
+                Text(verbatim: "100").monospacedDigit()
             }
             HStack(spacing: 5) {
                 RoundedRectangle(cornerRadius: 2).fill(t.sleep).overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(t.sep, lineWidth: 0.5))
@@ -566,15 +583,18 @@ struct ProcessTimeView: View {
         guard bin.hasData else {
             let middle = bin.from.addingTimeInterval(bin.to.timeIntervalSince(bin.from) / 2)
             let sleep = series.sleeps.first { $0.contains(middle) }
-            return [(sleep == nil ? "No data" : "Asleep", sleep.map { Format.time($0.from) + "–" + Format.time($0.to) } ?? "", t.fg3)]
+            return [(sleep == nil ? String(localized: "No data") : String(localized: "Asleep"),
+                     sleep.map { Format.time($0.from) + "–" + Format.time($0.to) } ?? "", t.fg3)]
         }
         var rows: [(String, String, Color)] = []
-        if let temperature = bin.temperature { rows.append(("Chip", Format.temperature(temperature) + " °C", t.heat(temperature))) }
-        if bin.maxCooling { rows.append(("Fans", "Max cooling", t.red)) }
+        if let temperature = bin.temperature {
+            rows.append((String(localized: "Chip"), Format.temperature(temperature) + " °C", t.heat(temperature)))
+        }
+        if bin.maxCooling { rows.append((String(localized: "Fans"), String(localized: "Max cooling"), t.red)) }
         let named = series.slots.indices.filter { series.slots[$0] != nil && bin.watts[$0] >= 0.05 }.sorted { bin.watts[$0] > bin.watts[$1] }
         for slot in named { rows.append((series.slots[slot]?.short ?? "", Format.watts(bin.watts[slot]), color(slot))) }
-        rows.append(("Other", Format.watts(bin.watts[series.slots.count]), color(nil)))
-        rows.append(("All", Format.watts(bin.total), .clear))
+        rows.append((String(localized: "Other", comment: "Every process not shown by name"), Format.watts(bin.watts[series.slots.count]), color(nil)))
+        rows.append((String(localized: "All", comment: "Every process together"), Format.watts(bin.total), .clear))
         return rows
     }
 }

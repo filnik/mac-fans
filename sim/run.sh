@@ -1,42 +1,200 @@
 #!/bin/sh
-# Simulatore di fancurve: il demone vero (fancurve.c) con SMC, orologi, alimentazione, asserzioni e pmset finti, tempo
-# 20 volte più veloce, file in una cartella temporanea. Prova socket, comandi, profili, manuale, Power Nap, file ad
-# anello e un secondo avvio; poi gli SMC degli altri Mac (portatile M4 con Ftst, M1 con una ventola, MacBook Air senza
-# ventole, chiave della modalità mancante, manuale rifiutato, Ftst che non torna a 0, sensori che si spengono). Non tocca il sistema e non serve sudo, ma deve poter aprire un socket Unix.
-#   sim/run.sh            (la cartella di lavoro resta in $W, stampata alla fine)
+# Simulator for fancurve: the real daemon (fancurve.c) with a fake SMC, clocks, power source, assertions and pmset, time
+# 20 times faster, files in a temporary folder. Tests socket, commands, profiles, manual, Power Nap, ring files and a
+# second start; then the SMCs of the other Macs (M4 laptop with Ftst, M1 with one fan, MacBook Air without
+# fans, missing mode key, manual refused, Ftst that does not return to 0, sensors that turn off), quiet
+# during calls with a daemon that dies halfway, the way down with and without a responsible process ("descent"), the
+# one-hour history carried over with a read and an allocation that fail ("ring") and with the daemon killed in the
+# middle ("ringkill", "ringkill2"), the power mode chosen by the user or changed by hand ("energy", then "energy2"
+# after the daemon died), the choice migrated from retired profiles across a stop and a restart, from the settings an older
+# daemon left ("choice", "choice2"), the Macs
+# known only by research (M6 laptop and Mac mini, MacBook Neo with and without a fan), a Mac with ten fans, SIGTERM
+# with confirmed energy choices, a call and a refusing pmset ("term" to "term3"), a pmset write that hangs once
+# ("pm-timeout"), the faults of Ftst and of single fans ("ftst",
+# "stuck2", "restart", "m5x"), the power mode across a restart ("release", "release2"), the slowest stop ("stop10",
+# compared with ExitTimeOut in the two plists), a start inside a DarkWake ("wake-start", "wake-unsure"), a restart after
+# the user changed the power mode during a call ("energy-crash"), the caps of fancurve.err and fancurve.log ("errcap",
+# "logcap"), the fans CLI on the fake SMC ("cli", "cli5"), and uninstall.sh:
+# its power-mode restore and the whole script on a fake disk. It does not touch the system and needs no sudo, but it
+# must be able to open a Unix socket.
+#   sim/run.sh            (the work folder $W is removed when the run passes; a failing run keeps it and prints it)
+#   SIM_KEEP=1 sim/run.sh (keeps it and prints it also when the run passes)
 F=$(cd "$(dirname "$0")/.." && pwd)
 W=$(mktemp -d "${TMPDIR:-/tmp}/fancurve-sim.XXXXXX") || exit 1
+trap 'if [ "$?" = 0 ] && [ "${SIM_KEEP:-}" != 1 ]; then rm -rf "$W"; else echo "folder: $W"; fi' EXIT
 mkdir -p "$W/run" "$W/db" "$W/set" || exit 1
-# pmset finto: tiene la modalità energetica in due file; pm_hang, pm_noline e pm_refuse simulano i guasti.
-cat > "$W/pmset-fake" <<EOS
-#!/bin/sh
-R=$W/run
-[ -f \$R/pm_hang ] && /bin/sleep 3
-[ -f \$R/pm_ac ] || echo 0 > \$R/pm_ac
-[ -f \$R/pm_batt ] || echo 0 > \$R/pm_batt
-if [ "\$1" = -g ]; then
-  echo "Battery Power:"; echo " sleep                1"
-  [ -f \$R/pm_noline ] || echo " powermode            \$(/bin/cat \$R/pm_batt)"
-  echo "AC Power:"; echo " Sleep On Power Button 1"
-  [ -f \$R/pm_noline ] || echo " powermode            \$(/bin/cat \$R/pm_ac)"
-  exit 0
-fi
-echo "\$* saved:\$(/usr/bin/grep saved_powermode_ $W/set/settings | /usr/bin/tr '\n' ' ')" >> \$R/pm_log
-[ -f \$R/pm_refuse ] && exit 1
-case "\$1" in -c) echo "\$3" > \$R/pm_ac;; -b) echo "\$3" > \$R/pm_batt;; *) exit 1;; esac
-EOS
-chmod +x "$W/pmset-fake"
+. "$F/sim/pmset-fixture.sh"
+pmset_fake "$W/pmset-fake" "$W"
+pmset_fake "$W/pmset-fake-o" "$W/o"
 cc -O1 -Wall -Wextra -Wno-unused-value -I"$F" -DRUN_DIR="\"$W/run\"" -DDB_DIR="\"$W/db\"" -DSETTINGS_DIR="\"$W/set\"" \
    -DPMSET="\"$W/pmset-fake\"" -framework IOKit -o "$W/sim" "$F/sim/sim.c" || exit 1
-"$W/sim" || { echo "--- log"; tail -60 "$W/run/fancurve.log"; echo "cartella: $W"; exit 1; }
-"$W/sim" "$(cat "$W/run/last_seq")" || { tail -20 "$W/run/fancurve.log"; echo "cartella: $W"; exit 1; }
-# Gli altri Mac: lo stesso simulatore con le sue cartelle, vuotate a ogni giro; il log di ognuno resta in $W/<mac>.log.
+"$W/sim" || { echo "--- log"; tail -60 "$W/run/fancurve.log"; exit 1; }
+"$W/sim" "$(cat "$W/run/last_seq")" || { tail -20 "$W/run/fancurve.log"; exit 1; }
+# The other Macs: the same simulator with its own folders, emptied on every round; each one's log stays in $W/<mac>.log.
 cc -O1 -w -I"$F" -DRUN_DIR="\"$W/o/run\"" -DDB_DIR="\"$W/o/db\"" -DSETTINGS_DIR="\"$W/o/set\"" \
-   -DPMSET="\"$W/pmset-fake\"" -framework IOKit -o "$W/sim-other" "$F/sim/sim.c" || exit 1
-for M in m4 stuck lowtg m1 air nomode refuse sensors; do
-  rm -rf "$W/o" && mkdir -p "$W/o/run" "$W/o/db" "$W/o/set" || exit 1
+   -DPMSET="\"$W/pmset-fake-o\"" -framework IOKit -o "$W/sim-other" "$F/sim/sim.c" || exit 1
+# quiet2, ringkill2, energy2, release2, choice2, term2 and term3 are the restart after the one before: they start from the folders that left.
+for M in m4 stuck lowtg ftst stuck2 restart m1 air nomode refuse m5x sensors pm-stall pm-timeout pm-stop quiet quiet2 descent ring ringkill ringkill2 energy energy2 release release2 choice choice2 migrate-0 migrate-1 migrate-2 migrate-3 m6 m6mini neo neofan fans10 stop10 term term2 term3 term-owned term-owned-restart no-power-notifications wake-start wake-unsure energy-crash errcap errcap-link errcap-dir errcap-small errcap-fallback logcap logcap-fail peer cli cli5; do
+  case $M in quiet2|ringkill2|energy2|release2|choice2|term2|term3|term-owned-restart) ;; *) rm -rf "$W/o" && mkdir -p "$W/o/run" "$W/o/db" "$W/o/set" || exit 1;; esac
   "$W/sim-other" $M; RC=$?
   cp "$W/o/run/fancurve.log" "$W/$M.log" 2>/dev/null
-  [ $RC = 0 ] || { echo "--- log"; tail -60 "$W/$M.log"; echo "cartella: $W"; exit 1; }
+  [ $M != stop10 ] || cp "$W/o/run/stop_seconds" "$W/stop10.seconds" 2>/dev/null
+  [ $RC = 0 ] || { echo "--- log"; tail -60 "$W/$M.log"; exit 1; }
 done
-echo "cartella: $W"
+# Who is Fan Monitor: the real check of a client's code signature (peer_signed), which the scenarios above replace
+# with a fake. One client, copies of it signed ad-hoc in different ways, and for each what install.sh --trust-app
+# would write (dr, the same line of install.sh): only the build that was named, on the hardened runtime and with no
+# entitlement that lets another process into it, is accepted.
+dr() { eval "$(sed -n '/^designated_requirement() {/,/^}$/p' "$F/install.sh")"; designated_requirement "$1"; }
+cc -O1 -DPEER_CLIENT -o "$W/peer-plain" "$F/sim/peer.c" || exit 1
+cc -O1 -w -I"$F" -DRUN_DIR="\"$W/run\"" -DDB_DIR="\"$W/db\"" -DSETTINGS_DIR="\"$W/set\"" -DPMSET="\"$W/pmset-fake\"" \
+   -framework IOKit -o "$W/peer-test" "$F/sim/peer.c" || exit 1
+for V in named trusted soft debug; do cp "$W/peer-plain" "$W/peer-$V" || exit 1; done
+printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>' > "$W/peer-debug.plist"
+codesign -f -s - -i dev.neednerd.fanmonitor --options runtime "$W/peer-named" 2>/dev/null &&  # claims to be the app, with no certificate
+  codesign -f -s - --options runtime "$W/peer-trusted" 2>/dev/null &&
+  codesign -f -s - "$W/peer-soft" 2>/dev/null &&                                               # no hardened runtime
+  codesign -f -s - --options runtime --entitlements "$W/peer-debug.plist" "$W/peer-debug" 2>/dev/null || { echo "codesign failed"; exit 1; }
+"$W/peer-test" "$W/run/peer.sock" \
+  "$W/peer-plain" - 0  "$W/peer-named" - 0  "$W/peer-trusted" - 0 \
+  "$W/peer-trusted" "$(dr "$W/peer-trusted")" 1  "$W/peer-plain" "$(dr "$W/peer-trusted")" 0 \
+  "$W/peer-named" "$(dr "$W/peer-named")" 1  "$W/peer-soft" "$(dr "$W/peer-soft")" 0  "$W/peer-debug" "$(dr "$W/peer-debug")" 0 \
+  || exit 1
+bash "$F/sim/security.sh" || exit 1
+# stop10 measured how long fancurve takes to stop with ten fans whose SMC confirms every write and changes nothing.
+# launchd must wait longer in both plists (ExitTimeOut), or it kills fancurve before the fans are back with macOS:
+# 15 s more than measured, for an Ftst that does not clear (10 s of retries) and a slow pmset (5 s).
+SN=0; SF=0
+expect() {  # expect WHAT GOT WANTED
+  SN=$((SN + 1)); [ "$2" = "$3" ] || { SF=$((SF + 1)); echo "FAIL $1: got '$2', expected '$3'"; }
+}
+STOP=$(cat "$W/stop10.seconds" 2>/dev/null)
+for P in "$F/dev.neednerd.fancurve.plist" "$F/app/LaunchDaemons/dev.neednerd.fancurve.plist"; do
+  T=$(sed -n 's/.*<key>ExitTimeOut<\/key><integer>\([0-9]*\)<\/integer>.*/\1/p' "$P")
+  expect "ExitTimeOut ${T:-missing} in ${P#$F/} against a stop of ${STOP:-?} s + 15" \
+         "$([ -n "$T" ] && [ -n "$STOP" ] && [ "$T" -ge $((STOP + 15)) ] && echo covers)" covers
+done
+# install.sh: the function that recognises a registration of the app in macOS's list of background items.
+reg() {
+  ( LABEL=dev.neednerd.fancurve; eval "$(sed -n '/^registered_by_app() {/,/^}$/p' "$F/install.sh")"
+    registered_by_app "$1" ) 2>/dev/null; echo $?
+}
+expect "install.sh sees the app's registration" "$(reg "$(printf '  Identifier: 16.dev.neednerd.fancurve\n  URL: Contents/Library/LaunchDaemons/dev.neednerd.fancurve.plist\n')")" 0
+expect "install.sh: its own plist is not the app's" "$(reg "  URL: file:///Library/LaunchDaemons/dev.neednerd.fancurve.plist")" 1
+expect "install.sh: nothing registered" "$(reg "")" 1
+# uninstall.sh: the function that puts the power modes back, run here on settings files written for the purpose with
+# a pmset that keeps the two modes, takes note of the writes, refuses the modes listed and accepts without effect the
+# ones listed after (exit 0, mode unchanged). (The fake used to only take note: since uninstall.sh reads the mode
+# back after every write, 5 Dec E4, it has to answer "pmset -g custom" with what was really set.)
+UN=0; UF=0
+un() {  # un SETTINGS REFUSED-MODES EXPECTED-PMSET-WRITES EXPECTED-RESULT [MODES-WITHOUT-EFFECT]
+  rm -f "$W/un-log" "$W/un-settings"; [ "$1" = none ] || printf '%b' "$1" > "$W/un-settings"
+  ( REFUSE=" $2 "; IGNORE=" $5 "; AC=9; BATT=9
+    pmset() {
+      if [ "$1" = -g ]; then printf 'Battery Power:\n powermode            %s\nAC Power:\n powermode            %s\n' "$BATT" "$AC"; return 0; fi
+      echo "$1 $3" >> "$W/un-log"
+      case "$REFUSE" in *" $3 "*) return 1;; esac
+      case "$IGNORE" in *" $3 "*) return 0;; esac
+      case "$1" in -c) AC=$3;; -b) BATT=$3;; esac
+    }
+    eval "$(sed -n '/^pm_now() {$/,/^}$/p; /^pm_set() {/p; /^restore_power_modes() {$/,/^}$/p' "$F/uninstall.sh")"
+    restore_power_modes "$W/un-settings" >/dev/null ); RC=$?
+  OUT="$(cat "$W/un-log" 2>/dev/null | tr '\n' ',') rc=$RC"
+  UN=$((UN + 1)); [ "$OUT" = "$3 rc=$4" ] || { UF=$((UF + 1)); echo "FAIL uninstall: '$1' refusing '$2' ignoring '$5' gave '$OUT', expected '$3 rc=$4'"; }
+}
+NONE='saved_powermode_ac=-1\nsaved_powermode_battery=-1\nuser_powermode_ac=-1\nuser_powermode_battery=-1\n'
+un "$NONE" "" "" 0                                                             # nothing changed: pmset is not called
+un none "" "" 0                                                                # no settings file
+un 'profile_ac=low-power\nsaved_powermode_ac=2\nsaved_powermode_battery=-1\n' "" "" 0   # settings of a version before the choice
+un 'saved_powermode_ac=2\nsaved_powermode_battery=0\nuser_powermode_ac=1\nuser_powermode_battery=-1\n' "" "-c 1,-b 0," 0  # the choice first
+un 'saved_powermode_ac=0\nsaved_powermode_battery=-1\nuser_powermode_ac=2\nuser_powermode_battery=-1\n' "2" "-c 2,-c 0," 0  # refused: the one found
+un 'saved_powermode_ac=-1\nsaved_powermode_battery=-1\nuser_powermode_ac=-1\nuser_powermode_battery=2\npending_powermode_battery=1\n' "2" "-b 2," 0      # refused, nothing found: dropped
+un 'saved_powermode_ac=2\nsaved_powermode_battery=1\nuser_powermode_ac=-1\nuser_powermode_battery=-1\n' "2" "-c 2," 1       # cannot put back: stop there
+un 'saved_powermode_ac=7\nsaved_powermode_battery=x\nuser_powermode_ac=12\nuser_powermode_battery=\n' "" "" 0               # not a mode: ignored
+# A confirmed legacy choice requires no uninstall write.
+un 'profile_ac=low-power\nsaved_powermode_ac=-1\nsaved_powermode_battery=-1\nuser_powermode_ac=2\nuser_powermode_battery=-1\nreleased_powermode_ac=0\n' "" "" 0
+# (5 Dec, E4) pmset exits with 0 and the mode stays as it was: not put back
+un 'saved_powermode_ac=2\nsaved_powermode_battery=-1\nuser_powermode_ac=-1\nuser_powermode_battery=-1\n' "" "-c 2," 1 "2"   # the one found has no effect: stop there
+un 'saved_powermode_ac=0\nsaved_powermode_battery=-1\nuser_powermode_ac=2\nuser_powermode_battery=-1\n' "" "-c 2,-c 0," 0 "2"  # the choice has no effect: the one found
+echo "uninstall: $UN checks, $UF failed"
+# The whole of uninstall.sh, on a copy that takes $W/un for the disk (its ROOT line), with a fake id, launchctl, sleep
+# and pmset in front of the real ones and a fake 'fans'. Each case says what is installed, runs it and compares the
+# exit code, the calls made (launchctl bootout, fans, pmset writes) and what is left on the disk.
+UNSH=$W/uninstall-copy.sh
+sed "s|^ROOT=.*|ROOT=$W/un|" "$F/uninstall.sh" > "$UNSH"
+mkdir -p "$W/un-bin"
+printf '#!/bin/sh\necho 0\n' > "$W/un-bin/id"
+printf '#!/bin/sh\nexit 0\n' > "$W/un-bin/sleep"
+cat > "$W/un-bin/launchctl" <<EOS
+#!/bin/sh
+case "\$1" in
+  print) [ -f "$W/un-loaded" ] && /bin/cat "$W/un-loaded" || exit 113;;
+  bootout) echo bootout >> "$W/un-calls"; /bin/rm -f "$W/un-loaded";;
+esac
+EOS
+cat > "$W/un-bin/pmset" <<EOS
+#!/bin/sh
+if [ "\$1" = -g ]; then
+  echo "Battery Power:"; echo " powermode            \$(/bin/cat "$W/un-pm-batt")"
+  echo "AC Power:"; echo " powermode            \$(/bin/cat "$W/un-pm-ac")"
+  exit 0
+fi
+echo "pmset \$1 \$3" >> "$W/un-calls"
+case " \$(/bin/cat "$W/un-pm-refuse" 2>/dev/null) " in *" \$3 "*) exit 1;; esac
+case " \$(/bin/cat "$W/un-pm-ignore" 2>/dev/null) " in *" \$3 "*) exit 0;; esac
+case "\$1" in -c) echo "\$3" > "$W/un-pm-ac";; -b) echo "\$3" > "$W/un-pm-batt";; esac
+EOS
+chmod +x "$W/un-bin/id" "$W/un-bin/sleep" "$W/un-bin/launchctl" "$W/un-bin/pmset"
+LEGACY="program = /usr/local/libexec/fancurve"
+APP="program = /Applications/Fan Monitor.app/Contents/MacOS/fancurve"
+# unflow WHAT INSTALLED LOADED SETTINGS FANS-EXIT PMSET-REFUSES PMSET-IGNORES EXPECTED
+#   INSTALLED: of plist fancurve fans conf (install.sh's files) and data (settings and history), what is on the disk
+#   EXPECTED: "rc=N calls=a,b, left=what is still on the disk, said=which failures the output names"
+unflow() {
+  # never the real disk: without its ROOT line the copy is not run
+  grep -q "^ROOT=$W/un\$" "$UNSH" || { SN=$((SN + 1)); SF=$((SF + 1)); echo "FAIL uninstall flow, $1: the copy of uninstall.sh does not work in $W/un"; return; }
+  rm -rf "$W/un" "$W/un-calls" "$W/un-loaded" "$W/un-pm-refuse" "$W/un-pm-ignore"
+  mkdir -p "$W/un/Library/LaunchDaemons" "$W/un/usr/local/libexec" "$W/un/etc/newsyslog.d" "$W/un/var/run" "$W/un/var/log"
+  echo 0 > "$W/un-pm-ac"; echo 0 > "$W/un-pm-batt"
+  for what in $2; do
+    case $what in
+      plist) : > "$W/un/Library/LaunchDaemons/dev.neednerd.fancurve.plist";;
+      fancurve) printf '#!/bin/sh\n' > "$W/un/usr/local/libexec/fancurve"; chmod +x "$W/un/usr/local/libexec/fancurve";;
+      fans) printf '#!/bin/sh\necho "fans $*" >> "%s"\nexit %s\n' "$W/un-calls" "$5" > "$W/un/usr/local/libexec/fans"; chmod +x "$W/un/usr/local/libexec/fans";;
+      conf) : > "$W/un/etc/newsyslog.d/dev.neednerd.fancurve.conf";;
+      data) mkdir -p "$W/un/Library/Application Support/fancurve" "$W/un/var/db/fancurve"
+            printf '%b' "$4" > "$W/un/Library/Application Support/fancurve/settings"; : > "$W/un/var/db/fancurve/temps-5s.ring";;
+    esac
+  done
+  [ -z "$3" ] || echo "	$3" > "$W/un-loaded"
+  [ -z "$6" ] || echo "$6" > "$W/un-pm-refuse"
+  [ -z "$7" ] || echo "$7" > "$W/un-pm-ignore"
+  PATH="$W/un-bin:$PATH" sh "$UNSH" > "$W/un-out" 2>&1; RC=$?
+  LEFT=
+  for pair in plist:Library/LaunchDaemons/dev.neednerd.fancurve.plist fancurve:usr/local/libexec/fancurve fans:usr/local/libexec/fans \
+              conf:etc/newsyslog.d/dev.neednerd.fancurve.conf "settings:Library/Application Support/fancurve/settings" history:var/db/fancurve; do
+    [ -e "$W/un/${pair#*:}" ] && LEFT="$LEFT${pair%%:*} "
+  done
+  SAID=
+  grep -q "could not put the power mode back" "$W/un-out" && SAID="${SAID}power "
+  grep -q "fans do not read as automatic" "$W/un-out" && SAID="${SAID}fans "
+  grep -q "installed by the Fan Monitor app\|no fancurve installed by install.sh" "$W/un-out" && SAID="${SAID}not-ours "
+  expect "uninstall flow, $1" "rc=$RC calls=$(cat "$W/un-calls" 2>/dev/null | tr '\n' ',') left=$LEFT said=$SAID" "$8"
+}
+ALL="plist fancurve fans conf data"
+S2='saved_powermode_ac=2\nsaved_powermode_battery=-1\nuser_powermode_ac=-1\nuser_powermode_battery=-1\n'
+unflow "all fine" "$ALL" "$LEGACY" "$S2" 0 "" "" "rc=0 calls=bootout,fans auto,pmset -c 2, left= said="
+# F12: the power mode cannot be put back: the fans have gone back to macOS all the same, before it
+unflow "pmset refuses" "$ALL" "$LEGACY" "$S2" 0 "2" "" "rc=1 calls=bootout,fans auto,pmset -c 2, left=plist fancurve fans conf settings history  said=power "
+unflow "pmset refuses and the fans do not go back" "$ALL" "$LEGACY" "$S2" 1 "2" "" "rc=1 calls=bootout,fans auto,pmset -c 2, left=plist fancurve fans conf settings history  said=power fans "
+unflow "the fans do not go back" "$ALL" "$LEGACY" "$S2" 1 "" "" "rc=1 calls=bootout,fans auto,pmset -c 2, left=fans  said=fans "
+# (5 Dec, E4) pmset says yes and changes nothing: the settings, the only copy of the mode, stay
+unflow "pmset without effect" "$ALL" "$LEGACY" "$S2" 0 "" "2" "rc=1 calls=bootout,fans auto,pmset -c 2, left=plist fancurve fans conf settings history  said=power "
+# (5 Dec, S4) the service of the app: not stopped, nothing deleted; also registered and not running, and loaded without install.sh's plist
+unflow "the app's service is running" "data" "$APP" "$S2" 0 "" "" "rc=1 calls= left=settings history  said=not-ours "
+unflow "the app's service, with install.sh's files around" "$ALL" "$APP" "$S2" 0 "" "" "rc=1 calls= left=plist fancurve fans conf settings history  said=not-ours "
+unflow "nothing of install.sh's" "data" "" "$S2" 0 "" "" "rc=1 calls= left=settings history  said=not-ours "
+unflow "loaded without install.sh's plist" "fancurve fans data" "$LEGACY" "$S2" 0 "" "" "rc=1 calls= left=fancurve fans settings history  said=not-ours "
+unflow "only fans left by a removal that could not check them" "fans data" "" "$S2" 0 "" "" "rc=0 calls=bootout,fans auto, left=settings history  said="
+echo "scripts: $SN checks, $SF failed"
+[ $UF = 0 ] && [ $SF = 0 ] || exit 1

@@ -11,14 +11,26 @@ struct TempRecord: Sendable, Equatable {
     var level: Int
     var profile: Int
     var flags: UInt8
+    /// The highest `level` of the interval; 0 in the records of the daemons from before it.
+    var levelMax = 0
 
     var isManual: Bool { flags & 1 != 0 }
     var isMaxCooling: Bool { flags & 2 != 0 }
+    /// Recorded in Power Nap (DarkWake).
+    var isPowerNap: Bool { flags & 16 != 0 }
+    /// The highest level of the interval: a minute that touched the maximum and ended lower still says so.
+    var peakLevel: Int { max(level, levelMax) }
+}
+
+/// One record of fans-5s.ring or fans-1m.ring, which only the Macs with more than two fans have: the rpm of fans 0 to 9.
+struct FanRecord: Sendable, Equatable {
+    var time: Double
+    var rpm: [Double]
 }
 
 struct EventRecord: Sendable, Equatable {
     enum Kind: UInt16, Sendable {
-        case profile, manualOn, manualOff, manualOffMaxCooling, maxCoolingOn, maxCoolingOff, sleep, wake
+        case profile, manualOn, manualOff, manualOffMaxCooling, maxCoolingOn, maxCoolingOff, sleep, wake, quietOn, quietOff
     }
     var time: Double
     var seq: UInt32
@@ -71,11 +83,12 @@ enum RingFile {
         URL(fileURLWithPath: ProcessInfo.processInfo.environment["FANCURVE_DB"] ?? "/var/db/fancurve", isDirectory: true)
     }
 
+    /// The whole file, with the fans ring where there is one. The panel reads through `RingReader` instead.
     static func temps5s(in directory: URL = directory) -> [TempRecord] {
-        temps(contents(directory, "temps-5s.ring"), magic: "FT5S")
+        merged(temps(contents(directory, "temps-5s.ring"), magic: "FT5S"), fans: fans(contents(directory, "fans-5s.ring"), magic: "FF5S"))
     }
     static func temps1m(in directory: URL = directory) -> [TempRecord] {
-        temps(contents(directory, "temps-1m.ring"), magic: "FT1M")
+        merged(temps(contents(directory, "temps-1m.ring"), magic: "FT1M"), fans: fans(contents(directory, "fans-1m.ring"), magic: "FF1M"))
     }
     static func events(in directory: URL = directory) -> [EventRecord] { events(contents(directory, "events.ring")) }
     static func procs(in directory: URL = directory) -> [ProcRecord] { procs(contents(directory, "procs-1m.ring")) }
@@ -86,51 +99,83 @@ enum RingFile {
     }
 
     static func temps(_ data: Data?, magic: String) -> [TempRecord] {
-        ordered(records(data, magic: magic, recordSize: 48).map { raw in
-            // A record without a valid reading has zeros there.
-            TempRecord(
-                time: double(raw, 0), average: reading(float(raw, 8)), low: reading(float(raw, 12)), high: reading(float(raw, 16)),
-                // the scale of the History grows with the fastest fan: a bad value would make it build millions of ticks
-                fans: [float(raw, 20), float(raw, 24)].map { $0.isFinite ? min(max(0, $0), 20_000) : 0 }, targetRpm: float(raw, 28),
-                level: Int(raw[32]), profile: Int(raw[33]), flags: raw[34])
-        }, by: \.time)
+        ordered(records(data, magic: magic, recordSize: 48).map(temp), by: \.time)
+    }
+    static func events(_ data: Data?) -> [EventRecord] { ordered(records(data, magic: "FTEV", recordSize: 16).map(event), by: \.time) }
+    static func procs(_ data: Data?) -> [ProcRecord] { ordered(records(data, magic: "FTP1", recordSize: 400).map(proc), by: \.time) }
+    static func fans(_ data: Data?, magic: String) -> [FanRecord] {
+        ordered(records(data, magic: magic, recordSize: 48).map(fan), by: \.time)
     }
 
-    static func events(_ data: Data?) -> [EventRecord] {
-        ordered(records(data, magic: "FTEV", recordSize: 16).map { raw in
-            EventRecord(time: double(raw, 0), seq: integer(raw, 8, UInt32.self), type: integer(raw, 12, UInt16.self), arg: integer(raw, 14, UInt16.self))
-        }, by: \.time)
+    /// The scale of the History grows with the fastest fan: a bad value would make it build millions of ticks.
+    private static func rpm(_ value: Double) -> Double { value.isFinite ? min(max(0, value), 20_000) : 0 }
+
+    @Sendable static func temp(_ raw: [UInt8]) -> TempRecord {
+        // A record without a valid reading has zeros there.
+        TempRecord(
+            time: double(raw, 0), average: reading(float(raw, 8)), low: reading(float(raw, 12)), high: reading(float(raw, 16)),
+            fans: [rpm(float(raw, 20)), rpm(float(raw, 24))], targetRpm: float(raw, 28),
+            level: Int(raw[32]), profile: Int(raw[33]), flags: raw[34], levelMax: Int(raw[35]))
     }
 
-    static func procs(_ data: Data?) -> [ProcRecord] {
-        ordered(records(data, magic: "FTP1", recordSize: 400).map { raw in
-            let entries = (0..<8).compactMap { index -> ProcRecord.Entry? in
-                let at = 16 + index * 48
-                let name = String(decoding: raw[at..<at + 32].prefix { $0 != 0 }, as: UTF8.self)
-                let watts = float(raw, at + 32)
-                guard !name.isEmpty, watts.isFinite else { return nil }
-                return ProcRecord.Entry(
-                    name: name, watts: max(0, watts), cpu: finite(float(raw, at + 36)) ?? 0,
-                    memoryMB: finite(float(raw, at + 40)) ?? 0, count: Int(integer(raw, at + 44, UInt16.self)))
-            }
-            return ProcRecord(
-                time: double(raw, 0), otherWatts: max(0, finite(float(raw, 8)) ?? 0), totalWatts: max(0, finite(float(raw, 12)) ?? 0),
-                entries: entries)
-        }, by: \.time)
+    @Sendable static func fan(_ raw: [UInt8]) -> FanRecord {
+        FanRecord(time: double(raw, 0), rpm: (0..<10).map { rpm(float(raw, 8 + $0 * 4)) })
+    }
+
+    @Sendable static func event(_ raw: [UInt8]) -> EventRecord {
+        EventRecord(time: double(raw, 0), seq: integer(raw, 8, UInt32.self), type: integer(raw, 12, UInt16.self), arg: integer(raw, 14, UInt16.self))
+    }
+
+    @Sendable static func proc(_ raw: [UInt8]) -> ProcRecord {
+        let entries = (0..<8).compactMap { index -> ProcRecord.Entry? in
+            let at = 16 + index * 48
+            let name = String(decoding: raw[at..<at + 32].prefix { $0 != 0 }, as: UTF8.self)
+            let watts = float(raw, at + 32)
+            guard !name.isEmpty, watts.isFinite else { return nil }
+            return ProcRecord.Entry(
+                name: name, watts: max(0, watts), cpu: finite(float(raw, at + 36)) ?? 0,
+                memoryMB: finite(float(raw, at + 40)) ?? 0, count: Int(integer(raw, at + 44, UInt16.self)))
+        }
+        return ProcRecord(
+            time: double(raw, 0), otherWatts: max(0, finite(float(raw, 8)) ?? 0), totalWatts: max(0, finite(float(raw, 12)) ?? 0),
+            entries: entries)
+    }
+
+    /// Each temps record takes the rpm of every fan from the fans record written with it (the same `time`), where
+    /// there is one: only the Macs with more than two fans have them. Both are in time order.
+    static func merged(_ temps: [TempRecord], fans: [FanRecord]) -> [TempRecord] {
+        guard !fans.isEmpty else { return temps }
+        var merged = temps, index = 0
+        for at in merged.indices {
+            while index < fans.count, fans[index].time < merged[at].time { index += 1 }
+            if index < fans.count, fans[index].time == merged[at].time { merged[at].fans = fans[index].rpm }
+        }
+        return merged
+    }
+
+    /// The capacity, where the next record goes and how many there are; nil unless the header is this ring's and adds up.
+    static func header(_ bytes: [UInt8], magic: String, recordSize: Int) -> (capacity: Int, next: Int, count: Int)? {
+        guard bytes.count >= headerSize, Array(bytes[0..<4]) == Array(magic.utf8), integer(bytes, 4, UInt32.self) == 1,
+              integer(bytes, 8, UInt32.self) == UInt32(recordSize) else { return nil }
+        let capacity = Int(integer(bytes, 12, UInt32.self)), next = Int(integer(bytes, 16, UInt32.self))
+        let count = Int(integer(bytes, 20, UInt32.self))
+        guard capacity > 0, capacity <= 1_000_000, next < capacity, count <= capacity else { return nil }
+        return (capacity, next, count)
+    }
+
+    /// The slots that hold records, oldest first.
+    static func slots(capacity: Int, next: Int, count: Int) -> [Int] {
+        count < capacity ? Array(0..<count) : Array(next..<capacity) + Array(0..<next)
     }
 
     /// The records in the order they were written, each as its own bytes; empty unless the header and the size add up.
     static func records(_ data: Data?, magic: String, recordSize: Int) -> [[UInt8]] {
         guard let data, data.count >= headerSize else { return [] }
         let bytes = [UInt8](data)
-        guard Array(bytes[0..<4]) == Array(magic.utf8), integer(bytes, 4, UInt32.self) == 1,
-              integer(bytes, 8, UInt32.self) == UInt32(recordSize) else { return [] }
-        let capacity = Int(integer(bytes, 12, UInt32.self)), next = Int(integer(bytes, 16, UInt32.self))
-        let count = Int(integer(bytes, 20, UInt32.self))
-        guard capacity > 0, capacity <= 1_000_000, next < capacity, count <= capacity,
+        guard let (capacity, next, count) = header(bytes, magic: magic, recordSize: recordSize),
               bytes.count == headerSize + capacity * recordSize else { return [] }
-        let indices = count < capacity ? Array(0..<count) : Array(next..<capacity) + Array(0..<next)
-        return indices.map { Array(bytes[(headerSize + $0 * recordSize)..<(headerSize + ($0 + 1) * recordSize)]) }
+        return slots(capacity: capacity, next: next, count: count)
+            .map { Array(bytes[(headerSize + $0 * recordSize)..<(headerSize + ($0 + 1) * recordSize)]) }
     }
 
     /// Drops empty slots, then keeps the longest run of records whose time moves forward: a record caught mid-write
@@ -170,4 +215,142 @@ enum RingFile {
     private static func finite(_ value: Double) -> Double? { value.isFinite ? value : nil }
     /// fancurve keeps only readings between 10 and 130 °C; anything past 200 is not a temperature.
     private static func reading(_ value: Double) -> Double? { value.isFinite && value > 0 && value < 200 ? value : nil }
+}
+
+/// A ring file read again by its new records only. The header says where the next record goes and how many there
+/// are, so a read takes the 32 bytes of the header, the newest record it remembers and the records written since.
+/// The whole file is read when there is nothing to go by: the first time, a new file, another capacity, fewer
+/// records than before, or a ring written all the way round since the last read (the remembered record is gone).
+struct RingTail<Record: Sendable>: Sendable {
+    let name: String
+    let magic: String
+    let recordSize: Int
+    let decode: @Sendable ([UInt8]) -> Record
+    let time: @Sendable (Record) -> Double
+
+    private struct Seen: Sendable {
+        var device: dev_t
+        var inode: ino_t
+        var capacity: Int
+        var next: Int
+        var count: Int
+        /// The bytes of the newest record.
+        var last: [UInt8]
+    }
+    private var seen: Seen?
+    /// Every record in the order written, also the ones `RingFile.ordered` leaves out.
+    private var written: [Record] = []
+    /// `records` is `written` as it is: every time is after the one before.
+    private var increasing = true
+    /// The records in time order, as `RingFile.ordered` gives them.
+    private(set) var records: [Record] = []
+    /// How many times the whole file was read; the tests and the benchmark read it.
+    private(set) var fullReads = 0
+
+    init(_ name: String, magic: String, recordSize: Int, decode: @escaping @Sendable ([UInt8]) -> Record, time: @escaping @Sendable (Record) -> Double) {
+        (self.name, self.magic, self.recordSize, self.decode, self.time) = (name, magic, recordSize, decode, time)
+    }
+
+    /// True when `records` changed.
+    mutating func read(in directory: URL = RingFile.directory) -> Bool {
+        let file = open(directory.appendingPathComponent(name).path, O_RDONLY | O_CLOEXEC)
+        guard file >= 0 else { return forget() }
+        defer { close(file) }
+        var info = stat()
+        // The largest ring, procs-1m.ring, is about 4 MB.
+        guard fstat(file, &info) == 0, let top = Self.bytes(file, at: 0, count: RingFile.headerSize),
+              let header = RingFile.header(top, magic: magic, recordSize: recordSize), header.capacity * recordSize <= 8 << 20,
+              Int(info.st_size) == RingFile.headerSize + header.capacity * recordSize else { return forget() }
+        let (capacity, next, count) = header
+        /// `howMany` records from slot `from` on, around the end of the file.
+        func slots(_ from: Int, _ howMany: Int) -> [[UInt8]]? {
+            let first = min(howMany, capacity - from)
+            guard let head = Self.bytes(file, at: RingFile.headerSize + from * recordSize, count: first * recordSize),
+                  let tail = Self.bytes(file, at: RingFile.headerSize, count: (howMany - first) * recordSize) else { return nil }
+            let all = head + tail
+            return (0..<howMany).map { Array(all[($0 * recordSize)..<(($0 + 1) * recordSize)]) }
+        }
+        if let seen, seen.device == info.st_dev, seen.inode == info.st_ino, seen.capacity == capacity, count >= seen.count,
+           count == capacity || next == count {
+            // Not full: the records are slots 0..<count. Full: `next` has moved on by the records written.
+            let added = seen.count == capacity ? (next - seen.next + capacity) % capacity
+                : count < capacity ? count - seen.count : capacity - seen.count + next
+            let remembered = seen.count == 0 || slots((seen.next + capacity - 1) % capacity, 1)?.first == seen.last
+            if remembered, added == 0 { return false }
+            if remembered, added < capacity, let fresh = slots(seen.next, added), let last = fresh.last {
+                append(fresh.map(decode), count: count)
+                self.seen = Seen(device: info.st_dev, inode: info.st_ino, capacity: capacity, next: next, count: count, last: last)
+                return true
+            }
+        }
+        fullReads += 1
+        guard let body = Self.bytes(file, at: RingFile.headerSize, count: capacity * recordSize) else { return forget() }
+        let raw = RingFile.slots(capacity: capacity, next: next, count: count).map { Array(body[($0 * recordSize)..<(($0 + 1) * recordSize)]) }
+        written = raw.map(decode)
+        records = RingFile.ordered(written, by: time)
+        increasing = records.count == written.count
+        seen = Seen(device: info.st_dev, inode: info.st_ino, capacity: capacity, next: next, count: count, last: raw.last ?? [])
+        return true
+    }
+
+    /// The new records go after the ones held, and the oldest make room once the ring is full.
+    private mutating func append(_ fresh: [Record], count: Int) {
+        var previous = written.last.map(time) ?? 0, inOrder = increasing
+        for record in fresh where inOrder {
+            let at = time(record)
+            inOrder = at.isFinite && at > previous
+            previous = at
+        }
+        written.append(contentsOf: fresh)
+        if written.count > count { written.removeFirst(written.count - count) }
+        if inOrder {
+            records = written
+        } else {
+            // A record out of order, or an empty one: sorted out again as a whole read does, until it leaves the ring.
+            records = RingFile.ordered(written, by: time)
+            increasing = records.count == written.count
+        }
+    }
+
+    /// Nothing readable: no records, and the next read starts from the whole file.
+    private mutating func forget() -> Bool {
+        let had = !records.isEmpty
+        (seen, written, records, increasing) = (nil, [], [], true)
+        return had
+    }
+
+    private static func bytes(_ file: Int32, at offset: Int, count: Int) -> [UInt8]? {
+        guard count > 0 else { return [] }
+        var bytes = [UInt8](repeating: 0, count: count)
+        let got = bytes.withUnsafeMutableBytes { pread(file, $0.baseAddress, count, off_t(offset)) }
+        return got == count ? bytes : nil
+    }
+}
+
+protocol MonitorRings: Sendable {
+    func short(in directory: URL) async -> (temps: [TempRecord]?, events: [EventRecord]?)
+    func long(in directory: URL) async -> (temps: [TempRecord]?, procs: [ProcRecord]?)
+}
+
+/// The ring files as the panel reads them: each one again by its new records only, off the main thread.
+actor RingReader: MonitorRings {
+    private var temps5s = RingTail("temps-5s.ring", magic: "FT5S", recordSize: 48, decode: RingFile.temp, time: \.time)
+    private var fans5s = RingTail("fans-5s.ring", magic: "FF5S", recordSize: 48, decode: RingFile.fan, time: \.time)
+    private var temps1m = RingTail("temps-1m.ring", magic: "FT1M", recordSize: 48, decode: RingFile.temp, time: \.time)
+    private var fans1m = RingTail("fans-1m.ring", magic: "FF1M", recordSize: 48, decode: RingFile.fan, time: \.time)
+    private var events = RingTail("events.ring", magic: "FTEV", recordSize: 16, decode: RingFile.event, time: \.time)
+    private var procs = RingTail("procs-1m.ring", magic: "FTP1", recordSize: 400, decode: RingFile.proc, time: \.time)
+
+    /// The 5 s records and the events; nil for what has not changed since the last read.
+    func short(in directory: URL = RingFile.directory) -> (temps: [TempRecord]?, events: [EventRecord]?) {
+        // Both, always: `||` would skip the second read.
+        let changed = [temps5s.read(in: directory), fans5s.read(in: directory)].contains(true)
+        return (changed ? RingFile.merged(temps5s.records, fans: fans5s.records) : nil, events.read(in: directory) ? events.records : nil)
+    }
+
+    /// The per-minute records of the week.
+    func long(in directory: URL = RingFile.directory) -> (temps: [TempRecord]?, procs: [ProcRecord]?) {
+        let changed = [temps1m.read(in: directory), fans1m.read(in: directory)].contains(true)
+        return (changed ? RingFile.merged(temps1m.records, fans: fans1m.records) : nil, procs.read(in: directory) ? procs.records : nil)
+    }
 }

@@ -1,0 +1,9 @@
+profile_ac=low-power
+profile_battery=high-power
+keep_awake=1
+saved_powermode_ac=-1
+saved_powermode_battery=2
+user_powermode_ac=2
+user_powermode_battery=0
+released_powermode_ac=0
+released_powermode_battery=1

@@ -1,42 +1,97 @@
 #!/bin/sh
-# Toglie il servizio fancurve. Fermandosi, fancurve rimette le ventole in automatico; poi 'fans auto'
-# lo ricontrolla. Va lanciato con sudo.
-[ "$(id -u)" = 0 ] || { echo "lancialo con sudo"; exit 1; }
+# Removes the fancurve service installed by install.sh. When it stops, fancurve puts the fans back on automatic; then
+# 'fans auto' does it again, before anything else and whatever happens next. Run it with sudo.
+[ "$(id -u)" = 0 ] || { echo "run it with sudo"; exit 1; }
 LABEL=dev.neednerd.fancurve
-FANS=/usr/local/libexec/fans
+ROOT=  # empty: this Mac. sim/run.sh runs a copy of this script against a folder of its own
+FANS=$ROOT/usr/local/libexec/fans
+PLIST=$ROOT/Library/LaunchDaemons/$LABEL.plist
+# The service registered by Fan Monitor (SMAppService) has the same label, settings and history: it is the app's to
+# remove. Recognised as in install.sh: the program inside an app, or loaded without install.sh's plist.
+managed_by_app() {  # $1: the output of 'launchctl print system/$LABEL'
+  [ -n "$1" ] || return 1
+  printf '%s\n' "$1" | grep -Eq '^[[:space:]]*(program|path) = .*\.app/Contents/' && return 0
+  [ ! -f "$PLIST" ]
+}
+if managed_by_app "$(launchctl print system/$LABEL 2>/dev/null)"; then
+  echo "the running fancurve service is the one installed by the Fan Monitor app: I am not touching it."
+  echo "Remove it from Fan Monitor › Settings › Fan service › Remove."
+  exit 1
+fi
+# What install.sh put here. Without it the settings and the history are not ours to delete: the app's service may be
+# registered and not running. With only 'fans' left (a removal that could not check the fans) just the fans are done.
+OURS=0
+if [ -f "$PLIST" ] || [ -x "$ROOT/usr/local/libexec/fancurve" ] || [ -f "$ROOT/etc/newsyslog.d/$LABEL.conf" ]; then OURS=1; fi
+if [ $OURS = 0 ] && [ ! -x "$FANS" ]; then
+  echo "no fancurve installed by install.sh on this Mac: nothing removed."
+  echo "If the service comes from the Fan Monitor app, remove it from Fan Monitor › Settings › Fan service › Remove."
+  exit 1
+fi
 launchctl bootout system/$LABEL 2>/dev/null
 i=0
 while launchctl print system/$LABEL >/dev/null 2>&1; do
-  i=$((i + 1)); [ $i -gt 30 ] && { echo "il servizio non si ferma: non ho tolto niente, riprova"; exit 1; }
+  i=$((i + 1)); [ $i -gt 30 ] && { echo "the service does not stop: nothing removed, try again"; exit 1; }
   sleep 0.5
 done
-# Se un profilo aveva cambiato la modalità energetica, rimette quella trovata prima: tolte le impostazioni non lo
-# saprebbe più nessuno.
-SETTINGS="/Library/Application Support/fancurve"
-# Se non ci riesce si ferma prima di togliere le impostazioni, che sono l'unico posto dove è scritta: si rilancia.
-for pair in ac:-c battery:-b; do
-  mode=$(sed -n "s/^saved_powermode_${pair%%:*}=\([0-2]\)\$/\1/p" "$SETTINGS/settings" 2>/dev/null | head -1)
-  if [ -n "$mode" ] && ! pmset "${pair##*:}" powermode "$mode"; then
-    echo "servizio fermato, ma non sono riuscito a rimettere la modalità energetica ($pair, powermode $mode):"
-    echo "non ho tolto niente, riprova"
-    exit 1
-  fi
-done
-# Il file di lock resta: toglierlo lascerebbe partire una seconda copia accanto a una lanciata a mano.
-if ! rm -f /Library/LaunchDaemons/$LABEL.plist /usr/local/libexec/fancurve /etc/newsyslog.d/$LABEL.conf \
-          /var/run/fancurve.json /var/run/fancurve.json.tmp /var/run/fancurve.sock ||
-   ! rm -rf "$SETTINGS" /var/db/fancurve; then
-  echo "servizio fermato, ma non sono riuscito a togliere tutti i file: riprova"
+# The fans first: they go back to macOS here even if the power mode or the files below fail.
+fans_rc=0
+if [ ! -x "$FANS" ]; then fans_rc=2; elif ! "$FANS" auto; then fans_rc=1; fi
+fans_report() {  # $1: what was done so far
+  case $fans_rc in
+    1) echo "$1, but the fans do not read as automatic: retry with 'sudo $FANS auto' or restart the Mac";;
+    2) echo "$1, but $FANS is missing to check the fans. From the project folder:"
+       echo "  cc -O2 -framework IOKit -o fans fans.c && sudo ./fans auto";;
+  esac
+}
+# If fancurve had changed the power mode, put it back: once the settings are removed nobody would know it any more.
+# fancurve does it itself when it stops; this is for when it could not (killed, pmset refused).
+SETTINGS="$ROOT/Library/Application Support/fancurve"
+# pm_now FLAG: the power mode pmset reports now for that source (-c charger, -b battery); nothing if it reports none.
+pm_now() {
+  pmset -g custom 2>/dev/null | awk -v flag="$1" '
+    /^[^ \t]/ { here = ($0 == (flag == "-c" ? "AC Power:" : "Battery Power:")) }
+    here && $1 == "powermode" && $2 ~ /^[0-2]$/ { print $2; exit }'
+}
+# pm_set FLAG MODE: sets the mode and reads it back. pmset can exit with 0 and leave the mode as it was.
+pm_set() { pmset "$1" powermode "$2" && [ "$(pm_now "$1")" = "$2" ]; }
+# Recover a call restore or an unconfirmed command. A confirmed user mode already belongs to macOS.
+restore_power_modes() {
+  for pair in ac:-c battery:-b; do
+    user=$(sed -n "s/^user_powermode_${pair%%:*}=\([0-2]\)\$/\1/p" "$1" 2>/dev/null | head -1)
+    saved=$(sed -n "s/^saved_powermode_${pair%%:*}=\([0-2]\)\$/\1/p" "$1" 2>/dev/null | head -1)
+    src=${pair%%:*}
+    # Old profile snapshots are superseded by the choice migrated by fancurve.
+    case "$(sed -n "s/^profile_${src}=//p" "$1" 2>/dev/null | tail -1)" in low-power|high-power) saved=;; esac
+    pending=$(sed -n "s/^pending_powermode_${src}=//p" "$1" 2>/dev/null | tail -1)
+    [ -n "$saved" ] || [ "$pending" = 1 ] || continue
+    [ -n "$user" ] && pm_set "${pair##*:}" "$user" && continue
+    [ -n "$user" ] && echo "the power mode chosen ($pair, powermode $user) is not in effect: pmset did not take it"
+    [ -z "$saved" ] && continue  # nothing found before: a choice pmset refuses is dropped, as fancurve does
+    if ! pm_set "${pair##*:}" "$saved"; then
+      echo "service stopped, but I could not put the power mode back ($pair, powermode $saved):"
+      return 1
+    fi
+  done
+}
+# If it cannot, it stops before removing the settings, the only place where it is written: run it again.
+if [ $OURS = 1 ] && ! restore_power_modes "$SETTINGS/settings"; then
+  echo "nothing removed, try again"
+  fans_report "and the service is stopped"
   exit 1
 fi
-if [ ! -x $FANS ]; then
-  echo "tolto, ma manca $FANS per controllare le ventole. Dalla cartella del progetto:"
-  echo "  cc -O2 -framework IOKit -o fans fans.c && sudo ./fans auto"
+# The lock file stays: removing it would let a second copy start next to one launched by hand. The settings and the
+# history go first and install.sh's own files last: after a failure halfway the next run still finds them (OURS).
+if [ $OURS = 1 ] && {
+   ! rm -rf "$SETTINGS" "$ROOT/var/db/fancurve" ||
+   ! rm -f "$ROOT/var/run/fancurve.json" "$ROOT/var/run/fancurve.json.tmp" "$ROOT/var/run/fancurve.sock" ||
+   ! rm -f "$ROOT/etc/newsyslog.d/$LABEL.conf" "$ROOT/usr/local/libexec/fancurve" "$PLIST"; }; then
+  echo "service stopped, but I could not remove all the files: try again"
+  fans_report "and the service is stopped"
   exit 1
 fi
-if ! $FANS auto; then
-  echo "tolto, ma le ventole non risultano in automatico: riprova con 'sudo $FANS auto' o riavvia il Mac"
+if [ $fans_rc != 0 ]; then
+  fans_report "removed"
   exit 1
 fi
-rm -f $FANS
-echo "tolto, ventole in automatico. I log restano in /var/log/fancurve.log*"
+rm -f "$FANS"
+echo "removed, fans on automatic. The logs stay in $ROOT/var/log/fancurve.log*"

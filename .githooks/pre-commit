@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs check.sh before every commit; a failing check stops the commit. Turn it on once per clone:
+#   git config core.hooksPath .githooks
+exec "$(git rev-parse --show-toplevel)/check.sh"

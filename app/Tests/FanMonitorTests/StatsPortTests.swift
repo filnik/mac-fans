@@ -1,0 +1,239 @@
+import Foundation
+import Testing
+@testable import FanMonitor
+
+struct TwoReadingsTests {
+    private func news(_ readings: [Bool], needed: Int = 2) -> [Bool] {
+        var streak = Streak()
+        streak.needed = needed
+        return readings.map { streak.reading($0) }
+    }
+
+    @Test func `a condition is news at its second reading in a row and again only after it stopped`() {
+        #expect(news([true]) == [false])
+        #expect(news([true, true, true, true]) == [false, true, false, false])
+        // One reading and gone: never news.
+        #expect(news([true, false, true, false, true]) == [false, false, false, false, false])
+        #expect(news([true, true, false, true, true]) == [false, true, false, false, true])
+        #expect(news([true, true], needed: 1) == [true, false] && news([true, true, true], needed: 3) == [false, false, true])
+    }
+
+    @Test func `max cooling is notified when the status after the event still shows it`() {
+        /// Each reading as (event, maximum, the status's time).
+        func posts(_ readings: [(Bool, Bool, Double?)]) -> [Bool] {
+            var gate = MaxCoolingGate()
+            return readings.map { gate.reading(event: $0.0, maximum: $0.1, updated: $0.2) }
+        }
+        // The same status read again is not a second reading; the next one that still shows max cooling is.
+        #expect(posts([(true, true, 10), (false, true, 10), (false, true, 11), (false, true, 12)]) == [false, false, true, false])
+        // Over by the next reading: no notification, and max cooling later without an event raises none.
+        #expect(posts([(true, true, 20), (false, false, 21), (false, true, 22), (false, true, 23)]) == [false, false, false, false])
+        // A second event is notified again.
+        #expect(posts([(true, true, 20), (false, true, 21), (true, true, 30), (false, true, 31)]) == [false, true, false, true])
+        // fancurve gone after the event: nothing.
+        #expect(posts([(true, true, 40), (false, false, nil)]) == [false, false])
+    }
+}
+
+private final class Preferences: PreferenceStore {
+    var values: [String: Any] = [:]
+    func object(forKey defaultName: String) -> Any? { values[defaultName] }
+    func set(_ value: Any?, forKey defaultName: String) { values[defaultName] = value }
+}
+
+@MainActor
+struct BusyUserTests {
+    @Test func `a Focus is read from its assertions and from the menu bar item when they cannot be read`() {
+        let on = Data(#"{"data":[{"storeAssertionRecords":[{"assertionDetails":{}}]}]}"#.utf8)
+        let off = Data(#"{"data":[{"storeAssertionRecords":[]},{}]}"#.utf8)
+        #expect(UserBusy.focusOn(assertions: on, menuBarItem: nil))
+        #expect(!UserBusy.focusOn(assertions: off, menuBarItem: nil))
+        // The file that can be read wins over the menu bar item, also when it is not what was expected.
+        #expect(!UserBusy.focusOn(assertions: off, menuBarItem: true) && !UserBusy.focusOn(assertions: Data("[]".utf8), menuBarItem: true))
+        #expect(UserBusy.focusOn(assertions: nil, menuBarItem: true))
+        #expect(!UserBusy.focusOn(assertions: nil, menuBarItem: false) && !UserBusy.focusOn(assertions: nil, menuBarItem: nil))
+    }
+
+    @Test func `an app that keeps the display on counts as busy and one that keeps only the Mac awake does not`() {
+        #expect(UserBusy.displayHeld(["PreventUserIdleDisplaySleep": 1, "PreventUserIdleSystemSleep": 1]))
+        #expect(UserBusy.displayHeld(["NoDisplaySleepAssertion": 2]))
+        // fancurve's own keep-awake stops idle sleep, not the display's.
+        #expect(!UserBusy.displayHeld(["PreventUserIdleSystemSleep": 1, "PreventUserIdleDisplaySleep": 0]) && !UserBusy.displayHeld([:]))
+    }
+
+    @Test func `the donation is not asked while the user is busy and waits for the next opening`() {
+        let start = Date(timeIntervalSince1970: 1_796_000_000), store = Preferences()
+        let asker = DonationAsker(prompt: DonationPrompt(store: store, now: start), open: { _ in })
+        let due = start.addingTimeInterval(DonationPrompt.interval)
+        let menu = MenuBarState(text: "84°", tone: .orange, warning: false, accessibilityLabel: "")
+        asker.panelOpened(sheetOpen: false, menu: menu, now: due, busy: true)
+        #expect(!asker.showing)
+        // Not a Not Now: nothing was answered, so the next opening asks.
+        asker.panelClosed(now: due)
+        #expect(DonationPrompt(store: store, now: due).nextAsk == due)
+        asker.panelOpened(sheetOpen: false, menu: menu, now: due.addingTimeInterval(60), busy: false)
+        #expect(asker.showing)
+        // Before it is due nobody looks at what the user is doing.
+        var asked = false
+        let early = DonationAsker(prompt: DonationPrompt(store: Preferences(), now: start), open: { _ in })
+        early.panelOpened(sheetOpen: false, menu: menu, now: start, busy: { asked = true; return true }())
+        #expect(!asked && !early.showing)
+    }
+}
+
+/// What macOS and the SMC answer, in order, and the calls made.
+private actor FakeSystem {
+    var calls: [String] = []
+    var states: [ServiceState]
+    var registers: [String?]
+    var reading = FanHandback.Reading(modes: [0, 0], ftst: 0)
+
+    init(states: [ServiceState], registers: [String?] = [nil]) { (self.states, self.registers) = (states, registers) }
+
+    /// What macOS answers to unregister; nil when it goes through.
+    var refusal: String?
+
+    func hold() { reading = FanHandback.Reading(modes: [1, 0], ftst: 0) }
+    func refuse(_ answer: String) { refusal = answer }
+    func state() -> ServiceState {
+        calls.append("state")
+        return states.count > 1 ? states.removeFirst() : states[0]
+    }
+    func unregister() -> String? {
+        calls.append("unregister")
+        return refusal
+    }
+    func register() -> String? {
+        calls.append("register")
+        return registers.count > 1 ? registers.removeFirst() : registers[0]
+    }
+    func handback() -> FanHandback.Reading {
+        calls.append("handback")
+        return reading
+    }
+
+    nonisolated var system: ServiceReinstall.System {
+        ServiceReinstall.System(
+            state: { await self.state() }, unregister: { await self.unregister() }, register: { await self.register() },
+            handback: { await self.handback() })
+    }
+}
+
+struct ServiceUpdateTests {
+    @Test func automaticUpdateDefersIfConditionsChangeBeforeUnregister() async {
+        let fake = FakeSystem(states: [.enabled])
+        #expect(await ServiceReinstall.run(fake.system, running: true, canBegin: { false }) == .skipped)
+        #expect(await fake.calls == ["state"])
+        #expect(await ServiceReinstall.run(fake.system, running: true, canBegin: { true }) == .registered)
+        #expect(await fake.calls == ["state", "state", "unregister", "handback", "register", "state"])
+    }
+
+    @Test func `update takes the service out and waits for the fans and registers the one in the app`() async {
+        let fake = FakeSystem(states: [.enabled, .enabled])
+        #expect(await ServiceReinstall.run(fake.system, running: true) == .registered)
+        #expect(await fake.calls == ["state", "unregister", "handback", "register", "state"])
+        // Repair, with no fancurve running: no fans to wait for.
+        let stopped = FakeSystem(states: [.enabled, .needsApproval])
+        #expect(await ServiceReinstall.run(stopped.system, running: false) == .registered)
+        #expect(await stopped.calls == ["state", "unregister", "register", "state"])
+    }
+
+    @Test func failedHandbackIsReportedWhileTheReplacementAwaitsApproval() async {
+        let fake = FakeSystem(states: [.enabled, .needsApproval])
+        await fake.hold()
+        let reading = await fake.reading
+        #expect(await ServiceReinstall.run(fake.system, running: true) == .failed(nil, held: reading))
+    }
+
+    @Test func `an update whose unregister fails while fancurve still has the fans is a failure and never registered`() async {
+        // The old service stays registered and running, so register fails too and the status still reads enabled.
+        let fake = FakeSystem(states: [.enabled], registers: ["already registered"])
+        await fake.hold()
+        await fake.refuse("not permitted")
+        let outcome = await ServiceReinstall.run(fake.system, running: true)
+        #expect(outcome != .registered)
+        #expect(outcome == .failed("not permitted", held: nil, notRemoved: true))
+        // Register is still tried: had the old fancurve gone after all, the fans would need the new one.
+        #expect(await fake.calls == ["state", "unregister", "handback", "register", "state", "state"])
+        // The same refusal with the fans back with macOS, or with no fancurve running, is a service launchd had lost.
+        let lost = FakeSystem(states: [.enabled])
+        await lost.refuse("not found")
+        #expect(await ServiceReinstall.run(lost.system, running: true) == .registered)
+        #expect(await ServiceReinstall.run(lost.system, running: false) == .registered)
+    }
+
+    @Test func `a service the app did not register or macOS has not allowed is left alone`() async {
+        for state in [ServiceState.legacy, .unavailable, .notInstalled, .needsApproval] {
+            let fake = FakeSystem(states: [state])
+            #expect(await ServiceReinstall.run(fake.system, running: true) == .skipped)
+            #expect(await fake.calls == ["state"])
+        }
+    }
+
+    @Test func `a register that fails is tried once more and then reported`() async {
+        let second = FakeSystem(states: [.enabled, .notInstalled, .enabled], registers: ["busy", nil])
+        #expect(await ServiceReinstall.run(second.system, running: false) == .registered)
+        #expect(await second.calls == ["state", "unregister", "register", "state", "unregister", "register", "state"])
+        // Waiting for the approval register throws too: the status counts, and nothing is tried again.
+        let approval = FakeSystem(states: [.enabled, .needsApproval], registers: ["needs approval"])
+        #expect(await ServiceReinstall.run(approval.system, running: false) == .registered)
+        #expect(await approval.calls == ["state", "unregister", "register", "state", "state"])
+        let never = FakeSystem(states: [.enabled, .notInstalled], registers: ["refused"])
+        #expect(await ServiceReinstall.run(never.system, running: true) == .failed("refused", held: nil))
+        // Not registered and the fans not seen back with macOS: that is what gets said.
+        let held = FakeSystem(states: [.enabled, .notInstalled], registers: ["refused"])
+        await held.hold()
+        #expect(await ServiceReinstall.run(held.system, running: true) == .failed("refused", held: FanHandback.Reading(modes: [1, 0], ftst: 0)))
+    }
+
+    @Test func `an older service the app installed offers Update and one from install sh shows the command`() {
+        let update = ServiceModel.make(state: .enabled, running: true, outdated: true)
+        #expect(update.title == "Update needed" && !update.healthy && update.needsSetup)
+        #expect(update.buttons.map(\.action) == [.update, .remove] && update.buttons.map(\.primary) == [true, false])
+        for state in [ServiceState.legacy, .unavailable] {
+            let source = ServiceModel.make(state: state, running: true, outdated: true)
+            #expect(source.visible && source.buttons.isEmpty && !source.healthy, "\(state)")
+            #expect(source.note.contains("sudo ./install.sh") && !source.note.contains("Remove") && !source.note.contains("Install…"), "\(state)")
+        }
+        // Up to date, or not running: as before, and a build without the service inside shows no section.
+        #expect(ServiceModel.make(state: .legacy, running: true).healthy && !ServiceModel.make(state: .unavailable, running: true).visible)
+        #expect(!ServiceModel.make(state: .unavailable, running: false, outdated: true).visible)
+        #expect(ServiceModel.make(state: .enabled, running: true).buttons.map(\.action) == [.remove])
+    }
+
+    @Test func `a service that is registered and not running offers Repair`() {
+        let repair = ServiceModel.make(state: .enabled, running: false, outdated: true)
+        #expect(repair.title == "Installed, not running" && !repair.healthy)
+        #expect(repair.buttons.map(\.action) == [.repair, .remove] && repair.note.contains("press Repair"))
+        let updating = ServiceModel.make(state: .enabled, running: true, outdated: true, activity: .updating)
+        #expect(updating.title == "Updating…" && updating.busy && !updating.needsSetup)
+        #expect(ServiceModel.make(state: .enabled, running: false, activity: .repairing).title == "Repairing…")
+        let failed = ServiceModel.make(state: .notInstalled, running: false, problem: "macOS did not register the fan service: refused")
+        #expect(failed.report && failed.note.hasSuffix("refused") && failed.buttons.map(\.action) == [.install])
+    }
+}
+
+struct SensorNameTests {
+    @Test func `the chip family comes from the name of the chip`() {
+        #expect(SensorNames.chip(brand: "Apple M1 Max") == .m1 && SensorNames.chip(brand: "Apple M3 Pro") == .m3)
+        #expect(SensorNames.chip(brand: "Apple M4") == .m4 && SensorNames.chip(brand: "Apple M4 Pro") == .m4Large)
+        #expect(SensorNames.chip(brand: "Apple M4 Max") == .m4Large && SensorNames.chip(brand: "Apple M6 Pro") == .m6)
+        #expect(SensorNames.chip(brand: "Apple A18 Pro") == .a18Pro)
+        #expect(SensorNames.chip(brand: "Intel(R) Core(TM) i9") == nil && SensorNames.chip(brand: "") == nil)
+    }
+
+    @Test func `the same key is another core on another chip and an unknown key has no name`() {
+        #expect(SensorNames.name("Te05", chip: .m3)?.text == "CPU efficiency core 1")
+        #expect(SensorNames.name("Tp09", chip: .m1)?.text == "CPU efficiency core 1")
+        #expect(SensorNames.name("Tp09", chip: .m2)?.text == "CPU performance core 3")
+        #expect(SensorNames.name("Tp09", chip: .m6)?.text == "CPU super core 3")
+        #expect(SensorNames.name("Tf4E", chip: .m3)?.text == "CPU performance core 12")
+        #expect(SensorNames.name("Tm02", chip: .m1)?.text == "Memory 1" && SensorNames.name("Tm2p", chip: .m4)?.text == "Memory proximity 3")
+        // The plain M4 and the larger ones have their first two GPU sensors under other keys; the rest are the same.
+        #expect(SensorNames.name("Tg0G", chip: .m4)?.text == "GPU 1" && SensorNames.name("Tg0G", chip: .m4Large) == nil)
+        #expect(SensorNames.name("Tg1k", chip: .m4Large)?.text == "GPU 2" && SensorNames.name("Tg1k", chip: .m4) == nil)
+        #expect(SensorNames.name("Tg0K", chip: .m4)?.text == "GPU 3" && SensorNames.name("Tg0k", chip: .m4Large)?.text == "GPU 8")
+        #expect(SensorNames.name("TVD0", chip: .m4) == nil && SensorNames.name("Te05", chip: nil) == nil)
+        #expect(SensorNames.name("Tp09", chip: .a18Pro) == nil && SensorNames.name("Tp0D", chip: .a18Pro)?.text == "CPU performance core 2")
+    }
+}

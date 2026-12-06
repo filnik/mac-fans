@@ -1,0 +1,1 @@
+java	/Library/Java/bin/java	-Dx=1|org.jetbrains.kotlin.daemon.KotlinCompileDaemon	90	3	2

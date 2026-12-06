@@ -1,0 +1,1 @@
+java	/usr/bin/java	-cp|x.jar|org.gradle.launcher.daemon.bootstrap.GradleDaemon|8.5	250	9	4

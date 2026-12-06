@@ -11,6 +11,12 @@ struct Curve: Decodable, Sendable, Equatable {
     var emergencyOff: Double
     /// The shorter wait when the temperature has dropped by two levels or more; nil with older daemons.
     var holdFar: Double?
+    /// The way down one level at a time (PROTOCOL.md, Profiles): seconds between levels once the responsible process is
+    /// done, with nobody to name, and before the lowest speed goes back to Apple. nil with the daemons that came down
+    /// in one jump.
+    var step: Double?
+    var stepSlow: Double?
+    var holdLast: Double?
 
     static let standard = Curve(
         thresholds: [68, 75, 82, 88, 94], rpm: [0, 2500, 3200, 4000, 4800, -1],
@@ -28,7 +34,7 @@ struct Curve: Decodable, Sendable, Equatable {
     /// "Apple", "2,500", "Max".
     func label(_ level: Int) -> String {
         let value = rpm[clamped(level)]
-        return value == 0 ? "Apple" : value < 0 ? "Max" : Format.rpm(value)
+        return value == 0 ? "Apple" : value < 0 ? String(localized: "Max", comment: "The top of the curve: each fan's maximum") : Format.rpm(value)
     }
 }
 
@@ -36,7 +42,8 @@ struct Curve: Decodable, Sendable, Equatable {
 struct FancurveStatus: Decodable, Sendable, Equatable {
     enum State: String, Decodable, Sendable { case running, asleep, stopped }
     enum Reason: String, Decodable, Sendable {
-        case curve, manual, apple, emergency, sensors, other
+        /// `quiet`: a call is on, and the fans are with Apple in place of the curve or of manual mode.
+        case curve, manual, apple, emergency, sensors, quiet, other
         init(from decoder: Decoder) throws {
             self = Reason(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .other
         }
@@ -61,9 +68,9 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
     var reason: Reason
     var downIn: Double?
     var downToRpm: Double?
-    /// The hold the pending drop waits for: `hold`, or `hold_far` after a big drop. Absent in version 1.
+    /// The wait that applies now to the pending step down (180, 90, 60, 30, 20 or 0). Absent in version 1.
     var downHold: Double?
-    /// nil with the three Apple profiles (version 2).
+    /// nil when Apple controls the fans (version 2).
     var curve: Curve?
     var fans: [Fan]
     /// What version 2 adds; nil with the daemon installed before profiles existed.
@@ -98,11 +105,12 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
     var isSafetyMaximum: Bool {
         reason == .emergency || reason == .sensors || curve.map { level > $0.topLevel } ?? false
     }
-    /// False with the three Apple profiles, which leave the fans to macOS.
+    /// False with the Apple profile, which leaves the fans to macOS.
     var profileRunsFans: Bool { v2 == nil || curve != nil }
-    /// Manual mode as it is running: during Power Nap the daemon suspends it and the profile runs instead.
-    var manual: StatusV2.Manual? { v2.flatMap { $0.manual.active && !$0.isDark ? $0.manual : nil } }
-    var manualSuspended: Bool { v2.map { $0.manual.active && $0.isDark } ?? false }
+    /// Manual mode as it is running: during Power Nap the daemon suspends it and the profile runs instead, and
+    /// during a quiet call the fans are with Apple.
+    var manual: StatusV2.Manual? { v2.flatMap { $0.manual.active && !$0.isDark && !$0.isQuiet ? $0.manual : nil } }
+    var manualSuspended: Bool { v2.map { $0.manual.active && ($0.isDark || $0.isQuiet) } ?? false }
 }
 
 /// The fields PROTOCOL.md adds to the status file in version 2.
@@ -121,9 +129,9 @@ struct StatusV2: Decodable, Sendable, Equatable {
             battery = try? container?.decode(Int.self, forKey: .battery)
         }
 
-        /// pmset failed and `source` is not in `powermode`.
-        func refused(_ powermode: Int, on source: PowerSource) -> Bool {
-            error != nil && (source == .ac ? ac : battery) != powermode
+        /// The mode macOS reports for `source`: 0 Automatic, 1 Low Power, 2 High Power; nil when it is not known.
+        func mode(on source: PowerSource) -> Int? {
+            (source == .ac ? ac : battery).flatMap { $0 >= 0 ? $0 : nil }
         }
     }
     struct Manual: Decodable, Sendable, Equatable {
@@ -132,8 +140,75 @@ struct StatusV2: Decodable, Sendable, Equatable {
         var until: Double?
     }
     struct KeepAwake: Decodable, Sendable, Equatable {
+        /// The average from which fancurve keeps the Mac awake (PROTOCOL.md).
+        static let hotAt = 68.0
         var enabled: Bool
         var active: Bool
+    }
+    /// Quiet during a call: fancurve holds it until `until` unless the app renews it.
+    struct Quiet: Decodable, Sendable, Equatable {
+        var active: Bool
+        var until: Double?
+    }
+    /// The running daemon's version and build, as the app's own at the time it was built.
+    struct Service: Decodable, Sendable, Equatable {
+        var version: String
+        var build: Int
+
+        /// A lower version, or the same one (or one that is not numbers, like "dev") with a lower build.
+        func isOlder(than app: AppVersion) -> Bool {
+            if let mine = AppVersion.numbers(version), let its = AppVersion.numbers(app.version), mine != its {
+                return mine.lexicographicallyPrecedes(its)
+            }
+            return build < app.build
+        }
+    }
+    /// Who the fans wait for on the way down. The process's pid is never read: the app shows no pids.
+    struct Descent: Decodable, Sendable, Equatable {
+        enum Reason: String, Sendable { case processBusy = "process_busy", processDone = "process_done", noProcess = "no_process" }
+        struct Process: Decodable, Sendable, Equatable {
+            var name: String
+            var hint: String?
+            /// "Gradle daemon" when the daemon tells what the process is, else its name.
+            var label: String { hint.flatMap { $0.isEmpty ? nil : $0 } ?? name }
+        }
+        var reason: Reason
+        var process: Process?
+
+        private enum CodingKeys: String, CodingKey { case reason, process }
+        /// A reason this app does not know reads as nobody to name.
+        init(from decoder: Decoder) throws {
+            let container = try? decoder.container(keyedBy: CodingKeys.self)
+            reason = (try? container?.decode(String.self, forKey: .reason)).flatMap(Reason.init) ?? .noProcess
+            process = reason == .noProcess ? nil : try? container?.decode(Process.self, forKey: .process)
+        }
+    }
+    /// Who holds a power source's energy mode in place of the user's choice.
+    struct EnergyOverride: Decodable, Sendable, Equatable {
+        struct Owner: Decodable, Sendable, Equatable {
+            enum By: String, Decodable, Sendable { case quiet }
+            var by: By
+            /// The mode that comes back when the owner lets go; the mode in effect once `released`.
+            var after: Int
+            /// The owner has let go of this source: the mode was changed outside fancurve, or chosen in the app (`choice`).
+            var released: Bool?
+            /// The mode the user chose with `energy-mode`, kept or waiting on this source; nil when there is none.
+            var choice: Int?
+        }
+        var ac: Owner?
+        var battery: Owner?
+
+        private enum CodingKeys: String, CodingKey { case ac, battery }
+        init(from decoder: Decoder) throws {
+            let container = try? decoder.container(keyedBy: CodingKeys.self)
+            ac = try? container?.decode(Owner.self, forKey: .ac)
+            battery = try? container?.decode(Owner.self, forKey: .battery)
+        }
+
+        /// The owner still holding `source`; nil when nobody does, also after it let go.
+        func owner(of source: PowerSource) -> Owner? {
+            (source == .ac ? ac : battery).flatMap { $0.released == true ? nil : $0 }
+        }
     }
     struct Event: Decodable, Sendable, Equatable {
         static let manualOffMaxCooling = "manual_off_max_cooling"
@@ -147,20 +222,62 @@ struct StatusV2: Decodable, Sendable, Equatable {
     var profile: Profile
     var profileAc: Profile
     var profileBattery: Profile
+    var energyModePending: EnergyMode?
     var energyMode: EnergyMode?
     var manual: Manual
     var keepAwake: KeepAwake
     var event: Event?
     /// Power Nap (DarkWake): absent in older version 2 daemons.
     var dark: Bool?
+    /// Absent in the daemons that do not know the `quiet` command.
+    var quiet: Quiet?
+    /// Absent in the daemons from before the app could tell their build.
+    var service: Service?
+    /// nil unless the curve drives the fans above Apple's level; absent in the daemons that come down in one jump.
+    var descent: Descent?
+    var energyOverride: EnergyOverride?
+    /// "battery_low": the Mac would be kept awake, but the battery is at 20 % or less.
+    var keepAwakeBlocked: String?
 
     var isDark: Bool { dark == true }
+    var keepAwakeBatteryLow: Bool { keepAwakeBlocked == "battery_low" }
+    var isQuiet: Bool { quiet?.active == true }
 
     func profile(for source: PowerSource) -> Profile { source == .ac ? profileAc : profileBattery }
 }
 
+/// The app's CFBundleShortVersionString and CFBundleVersion (scripts/bundle.sh), to tell an older fan service.
+struct AppVersion: Sendable, Equatable {
+    var version: String
+    var build: Int
+
+    /// nil outside the app bundle (`swift run`, the tests): then no service counts as older.
+    static let bundle: AppVersion? = {
+        let info = Bundle.main.infoDictionary
+        guard let version = info?["CFBundleShortVersionString"] as? String,
+              let build = (info?["CFBundleVersion"] as? String).flatMap(Int.init) else { return nil }
+        return AppVersion(version: version, build: build)
+    }()
+
+    /// "0.10.2" → [0, 10, 2], "1.0" → [1]; nil when a part is not a number.
+    static func numbers(_ version: String) -> [Int]? {
+        let parts = version.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
+        guard !parts.isEmpty, !parts.contains(nil) else { return nil }
+        var numbers = parts.compactMap(\.self)
+        while numbers.count > 1, numbers.last == 0 { numbers.removeLast() }
+        return numbers
+    }
+}
+
 enum Format {
-    private static let english = Locale(identifier: "en_US")
+    static let english = Locale(identifier: "en_US")
+    /// The language the panel runs in: "4,000" and "72.5" in English, "72,5" in Italian, French and German. English
+    /// where the bundle has no strings (the tests).
+    static let locale: Locale = {
+        let bundle = Bundle.main
+        let localized = ["strings", "stringsdict"].contains { bundle.url(forResource: "Localizable", withExtension: $0) != nil }
+        return localized ? Locale(identifier: bundle.preferredLocalizations.first ?? "en") : english
+    }()
 
     /// A whole number for the text. Int(_:) stops the app on a value past Int's range or not finite, and the files
     /// fancurve writes are read as they are: an absurd value becomes the nearest bound, not a crash.
@@ -168,12 +285,15 @@ enum Format {
         value.isFinite ? Int(min(max(value, range.lowerBound), range.upperBound).rounded()) : 0
     }
 
-    static func rpm(_ value: Double) -> String {
-        whole(value).formatted(.number.locale(english))
+    static func rpm(_ value: Double, _ locale: Locale = locale) -> String {
+        whole(value).formatted(.number.locale(locale))
     }
 
-    static func temperature(_ value: Double) -> String {
-        value.formatted(.number.precision(.fractionLength(1)).locale(english))
+    /// "4,000 rpm"
+    static func speed(_ value: Double) -> String { String(localized: "\(rpm(value)) rpm") }
+
+    static func temperature(_ value: Double, _ locale: Locale = locale) -> String {
+        value.formatted(.number.precision(.fractionLength(1)).locale(locale))
     }
 
     /// "2:10"
@@ -182,10 +302,14 @@ enum Format {
         return "\(total / 60):" + (total % 60 < 10 ? "0" : "") + "\(total % 60)"
     }
 
+    /// The number goes in as text: no grouping, whatever the language.
+    static func seconds(_ value: Int) -> String { String(localized: "\(String(value)) s", comment: "Seconds, abbreviated") }
+    static func minutes(_ value: Int) -> String { String(localized: "\(String(value)) min", comment: "Minutes, abbreviated") }
+
     /// 180 → "3 min", 45 → "45 s"
     static func duration(_ seconds: Double) -> String {
         let total = whole(seconds)
-        return total >= 60 && total % 60 == 0 ? "\(total / 60) min" : "\(total) s"
+        return total >= 60 && total % 60 == 0 ? minutes(total / 60) : Self.seconds(total)
     }
 
     static func degrees(_ value: Double) -> String { "\(whole(value))" }
@@ -203,8 +327,11 @@ enum Format {
         return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
     }
 
+    /// "Tue", "mar", "mar.", "Di."
     static func weekday(_ date: Date, _ calendar: Calendar = .current) -> String {
-        ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][(calendar.component(.weekday, from: date) + 6) % 7]
+        var named = calendar
+        named.locale = locale
+        return named.shortWeekdaySymbols[(calendar.component(.weekday, from: date) + 6) % 7]
     }
 
     /// "Tue 16:42"
@@ -214,23 +341,29 @@ enum Format {
 
     /// "Tue 1 Dec"
     static func day(_ date: Date, _ calendar: Calendar = .current) -> String {
-        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        var named = calendar
+        named.locale = locale
         let parts = calendar.dateComponents([.day, .month], from: date)
-        return "\(weekday(date, calendar)) \(parts.day ?? 1) \(months[((parts.month ?? 1) + 11) % 12])"
+        let month = named.shortMonthSymbols[((parts.month ?? 1) + 11) % 12]
+        return String(localized: "\(weekday(date, calendar)) \(parts.day ?? 1) \(month)", comment: "Weekday, day of the month, month")
     }
 
     /// 95 → "1 h 35 min", 1500 → "1 d 1 h"
     static func span(minutes: Double) -> String {
         let total = max(1, Int(minutes.rounded()))
         let days = total / 1440, hours = total % 1440 / 60, rest = total % 60
-        if days > 0 { return "\(days) d \(hours) h" }
-        return hours > 0 ? (rest > 0 ? "\(hours) h \(rest) min" : "\(hours) h") : "\(rest) min"
+        if days > 0 { return String(localized: "\(days) d \(hours) h", comment: "Days and hours, abbreviated") }
+        if hours == 0 { return Self.minutes(rest) }
+        return rest > 0
+            ? String(localized: "\(hours) h \(rest) min", comment: "Hours and minutes, abbreviated")
+            : String(localized: "\(hours) h", comment: "Hours, abbreviated")
     }
 
     /// 45 → "running for 45 s", 11_545 → "running for 3 h 12 min"
     static func runningFor(_ seconds: Double) -> String {
         let total = whole(seconds.rounded(.down), in: 0...1e9)
-        return "running for " + (total < 60 ? "\(total) s" : span(minutes: Double(total / 60)))
+        let span = total < 60 ? Self.seconds(total) : span(minutes: Double(total / 60))
+        return String(localized: "running for \(span)")
     }
 
     static func watts(_ value: Double) -> String { temperature(value) + " W" }
@@ -240,19 +373,25 @@ enum Format {
         if wattHours < 0.05 { return "—" }
         if wattHours < 10 { return temperature(wattHours) + " Wh" }
         if wattHours < 1000 { return "\(Int(wattHours.rounded())) Wh" }
-        return (wattHours / 1000).formatted(.number.precision(.fractionLength(2)).locale(english)) + " kWh"
+        return (wattHours / 1000).formatted(.number.precision(.fractionLength(2)).locale(locale)) + " kWh"
     }
 
     /// "—", "42 min", "3.5 h", "1.2 d"
     static func onTop(minutes: Int) -> String {
         if minutes <= 0 { return "—" }
-        if minutes < 60 { return "\(minutes) min" }
-        return minutes < 1440 ? temperature(Double(minutes) / 60) + " h" : temperature(Double(minutes) / 1440) + " d"
+        if minutes < 60 { return Self.minutes(minutes) }
+        if minutes < 1440 { return String(localized: "\(temperature(Double(minutes) / 60)) h", comment: "Hours with a decimal, abbreviated") }
+        return String(localized: "\(temperature(Double(minutes) / 1440)) d", comment: "Days with a decimal, abbreviated")
     }
 
-    static func memory(bytes: Double) -> String {
+    /// `locale`: English for the guard's log. French says Go and Mo.
+    static func memory(bytes: Double, _ locale: Locale = locale) -> String {
+        let english = locale == Self.english
         let megabytes = bytes / 1_048_576
-        return megabytes >= 1024 ? temperature(megabytes / 1024) + " GB" : "\(Int(megabytes.rounded())) MB"
+        if megabytes >= 1024 {
+            return temperature(megabytes / 1024, locale) + " " + (english ? "GB" : String(localized: "GB", comment: "Gigabytes"))
+        }
+        return "\(Int(megabytes.rounded())) " + (english ? "MB" : String(localized: "MB", comment: "Megabytes"))
     }
 
     static func cpu(_ percent: Double) -> String {

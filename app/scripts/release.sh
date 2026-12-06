@@ -5,7 +5,6 @@
 #   scripts/release.sh [--adhoc]
 #   --adhoc         ad-hoc signatures and no notarization: to try the bundle and the dmg on this Mac (macOS registers
 #                   the fan service only from the notarized app). The dmg is Fan-Monitor-<version>-adhoc-UNSIGNED.dmg
-#   TEAM_ID         the Apple Developer team that signs (default below); identities of any other team are refused
 #   SIGN_IDENTITY   which "Developer ID Application" identity of that team, if the keychain has more than one
 #   NOTARY_PROFILE  the notarytool keychain profile (default fan-monitor-notary)
 set -euo pipefail
@@ -13,7 +12,7 @@ set -euo pipefail
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT_DIR="$(cd "$PROJECT_DIR/.." && pwd)"
 source "$PROJECT_DIR/scripts/bundle.sh"
-TEAM_ID="${TEAM_ID:-V82MZ523W9}"
+TEAM_ID=V82MZ523W9
 NOTARY_PROFILE="${NOTARY_PROFILE:-fan-monitor-notary}"
 LABEL=dev.neednerd.fancurve
 OUT="$PROJECT_DIR/dist/release"
@@ -45,7 +44,6 @@ Create the certificate once (only the team's Account Holder can), either way:
   - https://developer.apple.com/account/resources/certificates/add › Developer ID › Developer ID Application, with a
     certificate signing request from Keychain Access; then double-click the downloaded .cer
 Check it with:  security find-identity -v -p codesigning
-Another team:   TEAM_ID=XXXXXXXXXX scripts/release.sh
 No certificate: scripts/release.sh --adhoc builds the same bundle and dmg, ad-hoc signed, for this Mac only.
 EOF
       exit 1 ;;
@@ -76,6 +74,15 @@ sign() {
   [[ $ADHOC == 1 || "$(signed_team "$1")" == "$TEAM_ID" ]] || fail "$1 is signed by team '$(signed_team "$1")', not $TEAM_ID"
 }
 
+# Check the finished signatures, including the absence of exceptions to hardened runtime.
+verify_runtime() {
+  local details requirement
+  details="$(codesign -dvv -- "$1" 2>&1)" || return 1
+  grep -Eq '^CodeDirectory .*flags=.*[(,]runtime[,)]' <<<"$details" || return 1
+  requirement='!entitlement["com.apple.security.get-task-allow"] and !entitlement["com.apple.security.cs.disable-library-validation"] and !entitlement["com.apple.security.cs.allow-dyld-environment-variables"]'
+  codesign --verify --strict "-R=$requirement" -- "$1" 2>/dev/null
+}
+
 # notarize FILE: uploads it and waits for Apple; anything but Accepted prints Apple's log and stops.
 notarize() {
   local out id
@@ -93,13 +100,18 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 swift build -c release --arch arm64 --package-path "$PROJECT_DIR"
 BINARY_DIR="$(swift build -c release --arch arm64 --package-path "$PROJECT_DIR" --show-bin-path)"
+SPARKLE_TOOLS="$PROJECT_DIR/.build/artifacts/sparkle/Sparkle/bin"
+if [[ $ADHOC == 0 ]]; then
+  [[ "$("$SPARKLE_TOOLS/generate_keys" -p)" == "$UPDATE_PUBLIC_KEY" ]] || fail "Sparkle keychain key does not match SUPublicEDKey"
+fi
 cc -DTEST -o "$WORK/fancurve-test" "$ROOT_DIR/fancurve.c"
 "$WORK/fancurve-test"
 # install.sh's flags, plus what a binary that runs on other Macs needs: the architecture and the oldest macOS.
-cc -O2 -Wall -framework IOKit -arch arm64 -mmacosx-version-min="$MIN_MACOS" -o "$WORK/fancurve" "$ROOT_DIR/fancurve.c"
+cc -O2 -Wall -framework IOKit -arch arm64 -mmacosx-version-min="$MIN_MACOS" -DFANCURVE_BUNDLED \
+  -DFANCURVE_VERSION="\"$VERSION\"" -DFANCURVE_BUILD="$BUILD" -o "$WORK/fancurve" "$ROOT_DIR/fancurve.c"
 
 # --- The bundle: SMAppService looks for the plist in Contents/Library/LaunchDaemons ----------------------------------
-rm -rf "$OUT"
+rm -rf "$APP"
 mkdir -p "$OUT"
 make_bundle "$APP" "$BINARY_DIR/FanMonitor"
 install -m 755 "$WORK/fancurve" "$APP/Contents/MacOS/fancurve"
@@ -107,10 +119,21 @@ mkdir -p "$APP/Contents/Library/LaunchDaemons"
 install -m 644 "$PROJECT_DIR/LaunchDaemons/$LABEL.plist" "$APP/Contents/Library/LaunchDaemons/$LABEL.plist"
 plutil -lint "$APP/Contents/Info.plist" "$APP/Contents/Library/LaunchDaemons/$LABEL.plist" >/dev/null
 
-# --- Sign inside-out: fancurve first, then the app around it. No entitlements: neither needs an exception ------------
+# --- Sign nested executables and bundles before the outer app --------------------------------------------------------
+sign_sparkle "$APP"
 sign "$APP/Contents/MacOS/fancurve" --identifier "$LABEL"
 sign "$APP"
-codesign --verify --strict --deep "$APP"
+verify_update_bundle "$APP" || fail "invalid update configuration or bundle signature"
+FRAMEWORK="$APP/Contents/Frameworks/Sparkle.framework"
+for nested in "$FRAMEWORK/Autoupdate" "$FRAMEWORK/Updater.app" "$FRAMEWORK"; do
+  verify_runtime "$nested" || fail "invalid hardened runtime signature on $nested"
+  [[ $ADHOC == 1 || "$(signed_team "$nested")" == "$TEAM_ID" ]] || fail "unexpected team on $nested"
+done
+verify_runtime "$APP" && verify_runtime "$APP/Contents/MacOS/fancurve" || fail "invalid hardened runtime signature"
+plist="$APP/Contents/Library/LaunchDaemons/$LABEL.plist"
+[[ "$(plutil -extract SpawnConstraint.team-identifier raw -expect string "$plist")" == "$TEAM_ID" &&
+   "$(plutil -extract SpawnConstraint.signing-identifier raw -expect string "$plist")" == "$LABEL" &&
+   "$(plutil -extract SpawnConstraint.validation-category raw -expect integer "$plist")" == 6 ]] || fail "invalid daemon spawn constraint"
 
 if [[ $ADHOC == 0 ]]; then
   # The app's own ticket: the dmg's does not follow the app once it is copied out.
@@ -136,9 +159,23 @@ if [[ $ADHOC == 0 ]]; then
   spctl --assess --type open --context context:primary-signature -vv "$DMG"
 fi
 hdiutil verify -quiet "$DMG"
-mv "$DMG" "$FINAL_DMG"
+if [[ $ADHOC == 0 ]]; then
+  python3 "$PROJECT_DIR/scripts/appcast.py" "$APP/Contents/Info.plist" "$DMG" "$WORK/appcast.xml" "$SPARKLE_TOOLS/sign_update"
+fi
+# The dmg and its appcast go out together. Interrupted, the dmg may lack an appcast: it never sits next to an older one.
+publish() {
+  [[ $ADHOC == 1 ]] || rm -f "$OUT/appcast.xml"
+  mv "$DMG" "$FINAL_DMG"
+  [[ $ADHOC == 1 ]] || mv "$WORK/appcast.xml" "$OUT/appcast.xml"
+}
+publish
 DMG="$FINAL_DMG"
 
 echo "Built $APP"
 echo "Built $DMG ($(shasum -a 256 "$DMG" | cut -c1-64))"
-[[ $ADHOC == 0 ]] || echo "Ad-hoc signed and not notarized: for this Mac only, and macOS registers the fan service only from a notarized app."
+if [[ $ADHOC == 1 ]]; then
+  echo "Ad-hoc signed and not notarized: for this Mac only, and macOS registers the fan service only from a notarized app."
+else
+  printf 'gh release create %q %q %q --title %q --notes %q\n' \
+    "v$VERSION" "$DMG" "$OUT/appcast.xml" "Fan Monitor $VERSION" "Fan Monitor $VERSION for Apple Silicon, macOS $MIN_MACOS or later."
+fi

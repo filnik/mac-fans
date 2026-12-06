@@ -14,11 +14,19 @@
     <string>--log</string>
     <string>/var/log/fancurve.log</string>
   </array>
+  <key>SpawnConstraint</key>
+  <dict>
+    <key>team-identifier</key><string>V82MZ523W9</string>
+    <key>signing-identifier</key><string>dev.neednerd.fancurve</string>
+    <key>validation-category</key><integer>6</integer>
+  </dict>
   <key>RunAtLoad</key><true/>
   <key>ProcessType</key><string>Interactive</string>
-  <key>ExitTimeOut</key><integer>30</integer>
+  <!-- as in ../../dev.neednerd.fancurve.plist: the slowest stop that sim/run.sh measures ("stop10"), with margin -->
+  <key>ExitTimeOut</key><integer>90</integer>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-  <!-- only a crash ends up here. No newsyslog rule comes with the app: fancurve starts a new log at 50 MB -->
+  <!-- only a crash ends up here. No newsyslog rule comes with the app: fancurve starts a new log at 50 MB, and
+       at start a new one of these past 1 MB (each keeps one .old) -->
   <key>StandardErrorPath</key><string>/var/log/fancurve.err</string>
 </dict>
 </plist>

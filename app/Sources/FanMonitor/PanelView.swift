@@ -1,7 +1,16 @@
 import SwiftUI
 
-enum PanelTab: String, CaseIterable {
-    case overview = "Overview", sensors = "Sensors", history = "History", processes = "Processes"
+enum PanelTab: CaseIterable {
+    case overview, sensors, history, processes
+
+    var title: String {
+        switch self {
+        case .overview: String(localized: "Overview")
+        case .sensors: String(localized: "Sensors")
+        case .history: String(localized: "History")
+        case .processes: String(localized: "Processes")
+        }
+    }
 }
 
 /// What the panel shows besides the model: the ring files and the processes the daemon reports now.
@@ -17,10 +26,24 @@ struct PanelActions {
     var setManual: (Int, ManualTimer) -> Void = { _, _ in }
     var backToProfile: () -> Void = {}
     var setKeepAwake: (Bool) -> Void = { _ in }
+    /// macOS's energy mode for a power source: 0 Automatic, 1 Low Power, 2 High Power.
+    var setEnergyMode: (StatusV2.PowerSource, Int) -> Void = { _, _ in }
     var askQuit: (ProcessEntry, QuitSheet.Kind) -> Void = { _, _ in }
     var answer: (QuitSheet, QuitSheet.Action) -> Void = { _, _ in }
     var donate: (DonationChoice) -> Void = { _ in }
     var service: (ServiceModel.Action) -> Void = { _ in }
+    /// "Quiet Fans" (true) or "Not Now" for the call that waits.
+    var answerCall: (Bool) -> Void = { _ in }
+    var endQuiet: () -> Void = {}
+    var setCalls: (CallSetting) -> Void = { _ in }
+    var report: () -> Void = {}
+    var answerCrash: (CrashChoice) -> Void = { _ in }
+    var reportAction: (ReportAction, String) -> Void = { _, _ in }
+    var setCommandScope: (CommandScope) -> Void = { _ in }
+    var setRunaway: (GuardSettings.Toggle, Bool) -> Void = { _, _ in }
+    var setAutomaticUpdates: (Bool) -> Void = { _ in }
+    var checkForUpdates: () -> Void = {}
+    var setLanguage: (AppLanguage) -> Void = { _ in }
 }
 
 /// Where each tab starts: the defaults for the app, anything else for the preview renders.
@@ -34,6 +57,8 @@ struct PanelPreset {
     var selected: ProcessEntry?
     var details: ProcessDetails?
     var hovered: Int32?
+    var reportDescription = ""
+    var chip = SensorNames.current
 }
 
 /// The 420 × 640 panel under the menu bar item. Its size is fixed so switching tabs never resizes it.
@@ -50,6 +75,13 @@ struct PanelView: View {
     var notice: String?
     /// Installing and removing fancurve, when this build has it inside.
     var service = ServiceModel.hidden
+    /// The problem report, over everything else.
+    var report: ReportSheet?
+    var crashOffer = false
+    /// The memory guard's switches, in Settings.
+    var runaway = GuardSettings()
+    var language = LanguageSetting()
+    var updates = UpdateSettings()
     var actions = PanelActions()
     var preset = PanelPreset()
     @State var tab = PanelTab.overview
@@ -58,22 +90,30 @@ struct PanelView: View {
 
     var body: some View {
         let t = Theme.of(scheme)
-        let asking = donation && sheet == nil && model.menu.tone != .red
+        let asking = donation && !crashOffer && sheet == nil && report == nil && model.menu.tone != .red
         VStack(spacing: 0) {
             if settings { settingsBar(t) } else { tabs(t).padding(EdgeInsets(top: 12, leading: 12, bottom: 0, trailing: 12)) }
             Group {
                 if settings {
-                    SettingsView(model: model.settings, service: service, t: t, actions: actions)
+                    // Its notes grow with what went wrong: past the panel's height it scrolls, the scroller in the margin.
+                    ScrollView {
+                        SettingsView(model: model.settings, service: service, runaway: runaway, language: language, updates: updates, t: t, actions: actions)
+                            .padding(.horizontal, 16).padding(.bottom, 16)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .padding(.horizontal, -16)
                 } else {
                     switch tab {
-                    case .overview: OverviewView(model: model, t: t, actions: actions) { settings = true }
-                    case .sensors: SensorsView(model: model, t: t)
+                    case .overview:
+                        OverviewView(model: model, t: t, actions: actions, report: model.card.report && !service.needsSetup) { settings = true }
+                    case .sensors: SensorsView(model: model, t: t, chip: preset.chip)
                     case .history:
                         HistoryView(
                             model: model, history: history, rings: data.rings, t: t, range: preset.historyRange,
                             hover: preset.historyHover)
                     case .processes:
-                        ProcessesView(model: model, data: data, t: t, actions: actions, preset: preset, dialog: sheet != nil || asking)
+                        ProcessesView(
+                            model: model, data: data, t: t, actions: actions, preset: preset, dialog: sheet != nil || crashOffer || asking || report != nil)
                     }
                 }
             }
@@ -81,8 +121,16 @@ struct PanelView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             footer(t)
         }
+        .overlay(alignment: .top) { if let call = model.call { CallBanner(card: call, t: t, answer: actions.answerCall).padding(.top, 48) } }
         .overlay { if let sheet, tab == .processes, !settings { QuitDialog(sheet: sheet, t: t, actions: actions) } }
         .overlay { if asking { DonationDialog(t: t, answer: actions.donate) } }
+        .overlay { if crashOffer { CrashDialog(t: t, answer: actions.answerCrash) } }
+        .overlay { if let report { ReportDialog(sheet: report, t: t, description: preset.reportDescription, act: actions.reportAction) } }
+        .environment(\.openURL, OpenURLAction { url in
+            guard url == ReportLink.url else { return .systemAction }
+            actions.report()
+            return .handled
+        })
         .frame(width: Self.size.width, height: Self.size.height)
         .background(t.panel)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -91,7 +139,7 @@ struct PanelView: View {
 
     private func tabs(_ t: Theme) -> some View {
         SegmentedBar(
-            items: PanelTab.allCases.map(\.rawValue), selected: PanelTab.allCases.firstIndex(of: tab) ?? 0, t: t,
+            items: PanelTab.allCases.map(\.title), selected: PanelTab.allCases.firstIndex(of: tab) ?? 0, t: t,
             height: 28, fontSize: 13, radius: 9
         ) { tab = PanelTab.allCases[$0] }
     }
@@ -124,8 +172,8 @@ struct PanelView: View {
             HStack(spacing: 12) {
                 HStack(spacing: 7) {
                     Circle().fill(model.footerIsWarning || notice != nil ? t.amber : t.green).frame(width: 7, height: 7)
-                    Text(notice ?? model.footer).font(.ui(11)).foregroundStyle(t.fg2).monospacedDigit().lineLimit(1)
-                    if service.needsSetup, !settings {
+                    Text(notice ?? model.footer).font(.ui(11)).foregroundStyle(t.fg2).monospacedDigit().lineLimit(2)
+                    if service.needsSetup || model.link == .needsUpdate, !settings {
                         Button { settings = true } label: {
                             Text("Set up…").font(.ui(11, .medium)).foregroundStyle(t.fg)
                                 .padding(.horizontal, 8)
@@ -151,7 +199,7 @@ struct PanelView: View {
                     Button { NSApplication.shared.terminate(nil) } label: {
                         HStack(spacing: 8) {
                             Text("Quit").font(.ui(13, .medium)).foregroundStyle(t.fg)
-                            Text("⌘Q").font(.ui(13)).foregroundStyle(t.fg2)
+                            Text(verbatim: "⌘Q").font(.ui(13)).foregroundStyle(t.fg2)
                         }
                         .padding(.horizontal, 12)
                         .frame(height: 28)
@@ -215,7 +263,7 @@ struct ProfileMenu: View {
 
     var body: some View {
         Menu {
-            Section("Apple runs the fans") { ForEach(Profile.appleRun, id: \.self) { item($0) } }
+            Section("Apple runs the fans") { item(.apple) }
             Section("fancurve runs the fans") { ForEach(Profile.fancurveRun, id: \.self) { item($0) } }
             if let settings {
                 Divider()

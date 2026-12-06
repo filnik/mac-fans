@@ -33,6 +33,7 @@ enum Samples {
             "manual": ["active": false, "percent": 0, "until": NSNull()],
             "keep_awake": ["enabled": true, "active": true],
             "event": ["seq": 3, "type": "profile", "time": 1_764_670_000.0],
+            "quiet": ["active": false, "until": NSNull()], "service": ["version": "0.1.0", "build": 1],
         ]
         object.merge(changes) { $1 }
         return object

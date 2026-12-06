@@ -73,6 +73,9 @@ struct LiveDaemonTests {
             $0.v2?.profile == .aggressive && $0.v2?.profileAc == .aggressive && $0.curve == Profile.aggressive.curve.map {
                 var curve = $0
                 curve.holdFar = 60
+                curve.step = 20
+                curve.stepSlow = 30
+                curve.holdLast = 90
                 return curve
             }
         }

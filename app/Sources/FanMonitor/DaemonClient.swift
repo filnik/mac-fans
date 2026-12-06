@@ -30,12 +30,16 @@ struct ProcessEntry: Decodable, Sendable, Equatable, Identifiable {
         return Self.known[name] ?? ""
     }
 
-    private static let known = [
-        "WindowServer": "Draws the screen", "kernel_task": "macOS kernel", "mds_stores": "Spotlight indexing",
-        "mds": "Spotlight indexing", "mdworker_shared": "Spotlight indexing", "swift-frontend": "Swift compiler",
-        "backupd": "Time Machine", "bird": "iCloud Drive", "cloudd": "iCloud", "photoanalysisd": "Photos analysis",
-        "coreaudiod": "Sound", "launchd": "Starts every process", "XprotectService": "Malware scan",
-    ]
+    private static var known: [String: String] {
+        let spotlight = String(localized: "Spotlight indexing")
+        return [
+            "WindowServer": String(localized: "Draws the screen"), "kernel_task": String(localized: "macOS kernel"), "mds_stores": spotlight,
+            "mds": spotlight, "mdworker_shared": spotlight, "swift-frontend": String(localized: "Swift compiler"),
+            "backupd": "Time Machine", "bird": "iCloud Drive", "cloudd": "iCloud", "photoanalysisd": String(localized: "Photos analysis"),
+            "coreaudiod": String(localized: "Sound", comment: "What coreaudiod does"), "launchd": String(localized: "Starts every process"),
+            "XprotectService": String(localized: "Malware scan"),
+        ]
+    }
 }
 
 struct ProcessSnapshot: Decodable, Sendable, Equatable {
@@ -48,15 +52,37 @@ struct ProcessSnapshot: Decodable, Sendable, Equatable {
     var isMeasuring: Bool { updated == 0 && processes.isEmpty }
 }
 
-/// Talks to fancurve over its Unix socket: one line per connection, one reply line.
+/// Talks to fancurve over its Unix socket: one command and an optional authentication round trip per connection.
 struct DaemonClient: Sendable {
     enum Failure: Error, Equatable {
+        /// Nobody is listening on the socket: no connection, nothing sent.
         case unavailable
+        /// Connected, but the request (or the response to the challenge) did not get there in time: fancurve carries nothing out.
+        case notDelivered
+        /// The request got there and no whole reply came within the time: one that comes later is not read, so the outcome is not known.
+        case lateReply
         case refused(String)
         case badReply
     }
 
     var path = ProcessInfo.processInfo.environment["FANCURVE_SOCKET"] ?? "/var/run/fancurve.sock"
+    /// For the whole exchange: connecting, the request, the challenge round trip and the final reply. nil: by the request.
+    var limit: Duration?
+
+    /// The most a healthy fancurve takes to answer, from PROTOCOL.md and fancurve.c (serve).
+    enum Slowest {
+        /// From accept, 2 s each: the request (with the response to the challenge), the signature check, the final reply.
+        static let stage = 2.0
+        /// `procs` gets its reply directly: no challenge and no check.
+        static let read = 2 * stage
+        static let change = 3 * stage
+    }
+    /// 1 in the app; a test shrinks fancurve's times, and the limits with them.
+    var scale = 1.0
+    /// Half a second over fancurve's slowest (4.5 s for `procs`, 6.5 s for a command): a slow fancurve is not cut off, a stuck one is.
+    static func limit(for line: String, scale: Double = 1) -> Duration {
+        .seconds(((line == "procs" ? Slowest.read : Slowest.change) + 0.5) * scale)
+    }
 
     static func profile(_ source: StatusV2.PowerSource, _ profile: Profile) -> String {
         "profile \(source.rawValue) \(profile.rawValue)"
@@ -66,21 +92,32 @@ struct DaemonClient: Sendable {
         "manual \(min(max(percent, 0), 100)) \(timer.seconds)"
     }
 
-    /// The footer's words for a command that failed.
+    /// The footer's words for a command that failed; the daemon's reasons are English codes (PROTOCOL.md).
     static func notice(for error: any Error, emergencyOn: Double) -> String {
-        switch error {
-        case Failure.refused("max-cooling"): "Not available while the chip is at \(Format.degrees(emergencyOn)) °C or more."
-        case Failure.refused(let reason): "fancurve refused: \(reason)"
-        default: "fancurve didn’t answer"
+        guard case Failure.refused(let reason) = error else { return String(localized: "fancurve didn’t answer") }
+        switch reason {
+        case "max-cooling": return String(localized: "Not available while the chip is at \(Format.degrees(emergencyOn)) °C or more.")
+        case "permission denied": return String(localized: "This build of Fan Monitor is not authorized to change settings.")
+        case "no fans": return String(localized: "This Mac has no fans")
+        case "timeout": return String(localized: "The fan service timed out. Try again.")
+        case "cannot save settings": return String(localized: "fancurve could not save its settings.")
+        default: return String(localized: "fancurve refused: \(reason)", comment: "The daemon's English code follows")
         }
     }
     static let auto = "auto"
+    /// Starts or renews the quiet of a call for `seconds` (30...600).
+    static func quiet(seconds: Int) -> String { "quiet \(min(max(seconds, 30), 600))" }
+    static let quietOff = "quiet off"
     static func keepAwake(_ on: Bool) -> String { "keep-awake \(on ? "on" : "off")" }
+    /// macOS's energy mode for one power source: 0 Automatic, 1 Low Power, 2 High Power.
+    static func energyMode(_ source: StatusV2.PowerSource, _ mode: Int) -> String {
+        "energy-mode \(source.rawValue) \(min(max(mode, 0), 2))"
+    }
 
     /// Sends a command that changes something; throws unless the daemon answers `ok`.
     func command(_ request: String) async throws {
         let reply = try await send(request)
-        if reply == "ok" { return }
+        if reply == "ok" || (request.hasPrefix("energy-mode ") && reply == "ok pending") { return }
         throw reply.hasPrefix("error") ? Failure.refused(String(reply.dropFirst(5)).trimmingCharacters(in: .whitespaces)) : .badReply
     }
 
@@ -94,13 +131,15 @@ struct DaemonClient: Sendable {
     }
 
     func send(_ request: String) async throws -> String {
-        let path = path
-        return try await Task.detached { try Self.exchange(path: path, line: request) }.value
+        let path = path, limit = limit ?? Self.limit(for: request, scale: scale)
+        return try await Task.detached { try Self.exchange(path: path, line: request, limit: limit) }.value
     }
 
-    /// Blocking, at most 2 s per read or write and no new read past `limit`: never call it on the main thread.
-    static func exchange(path: String, line: String, limit: Duration = .seconds(4)) throws -> String {
-        let deadline = ContinuousClock.now + limit
+    /// Blocking, for `limit` in all and no longer: connecting, each write and each read wait for what is left of it.
+    /// Never call it on the main thread.
+    static func exchange(path: String, line: String, limit: Duration? = nil) throws -> String {
+        let clock = ContinuousClock()
+        let deadline = clock.now + (limit ?? Self.limit(for: line))
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw Failure.unavailable }
         defer { close(fd) }
@@ -109,34 +148,74 @@ struct DaemonClient: Sendable {
         let bytes = Array(path.utf8)
         guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { throw Failure.unavailable }
         withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
-        var timeout = timeval(tv_sec: 2, tv_usec: 0)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         var on: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        // Never blocked in a read or a write: poll waits instead, for the time that is left.
+        guard fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) == 0 else { throw Failure.unavailable }
+
+        func wait(for events: Int32, or failure: Failure) throws {
+            while true {
+                let left = (deadline - clock.now).components
+                guard left.seconds > 0 || left.attoseconds > 0 else { throw failure }
+                var item = pollfd(fd: fd, events: Int16(events), revents: 0)
+                let found = poll(&item, 1, Int32(clamping: left.seconds * 1000 + left.attoseconds / 1_000_000_000_000_000 + 1))
+                if found > 0 { return }
+                if found < 0, errno != EINTR { throw failure }
+            }
+        }
+
         let connected = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
-        guard connected == 0 else { throw Failure.unavailable }
+        if connected != 0 {
+            // A local socket connects at once or not at all; one still on its way gets the time that is left.
+            guard errno == EINPROGRESS else { throw Failure.unavailable }
+            try wait(for: POLLOUT, or: .notDelivered)
+            var failed: Int32 = 0, size = socklen_t(MemoryLayout<Int32>.size)
+            guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &failed, &size) == 0, failed == 0 else { throw Failure.unavailable }
+        }
 
-        let request = Array((line + "\n").utf8)
-        var sent = 0
-        while sent < request.count {
-            let count = request[sent...].withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
-            guard count > 0 else { throw Failure.unavailable }
-            sent += count
+        func writeLine(_ value: String) throws {
+            let bytes = Array((value + "\n").utf8)
+            var sent = 0
+            while sent < bytes.count {
+                try wait(for: POLLOUT, or: .notDelivered)
+                let count = bytes[sent...].withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+                if count < 0, errno == EINTR || errno == EAGAIN { continue }
+                guard count > 0 else { throw Failure.notDelivered }
+                sent += count
+            }
         }
-        var reply = [UInt8]()
-        var buffer = [UInt8](repeating: 0, count: 16_384)
-        while reply.count < 1_048_576, !reply.contains(10) {
-            guard ContinuousClock.now < deadline else { throw Failure.unavailable }
-            let count = read(fd, &buffer, buffer.count)
-            if count < 0 { throw Failure.unavailable }
-            if count == 0 { break }
-            reply.append(contentsOf: buffer[..<count])
+        func readLine() throws -> String {
+            var reply = [UInt8]()
+            var buffer = [UInt8](repeating: 0, count: 16_384)
+            while reply.count < 1_048_576 {
+                try wait(for: POLLIN, or: .lateReply)
+                let count = read(fd, &buffer, min(buffer.count, 1_048_576 - reply.count))
+                if count < 0, errno == EINTR || errno == EAGAIN { continue }
+                guard count > 0 else { throw Failure.badReply }
+                let part = buffer[..<count]
+                if let end = part.firstIndex(of: 10) {
+                    guard end == count - 1 else { throw Failure.badReply }
+                    reply.append(contentsOf: part[..<end])
+                    guard !reply.isEmpty else { throw Failure.badReply }
+                    // In hand before the limit, or not accepted.
+                    guard clock.now < deadline else { throw Failure.lateReply }
+                    return String(decoding: reply, as: UTF8.self)
+                }
+                reply.append(contentsOf: part)
+            }
+            throw Failure.badReply
         }
-        let text = String(decoding: reply.prefix { $0 != 10 }, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { throw Failure.badReply }
-        return text
+
+        try writeLine(line)
+        let first = try readLine()
+        guard first.hasPrefix("challenge ") else { return first }
+        let nonce = first.dropFirst("challenge ".count)
+        guard line != "procs", nonce.utf8.count == 16,
+              nonce.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { throw Failure.badReply }
+        // Without the response fancurve carries nothing out: one that does not get there is a request not delivered.
+        try writeLine("response \(nonce)")
+        return try readLine()
     }
 }

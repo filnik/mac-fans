@@ -43,7 +43,11 @@ struct HistoryView: View {
 
     private func chipY(_ value: Double, _ s: Scale) -> Double { chipHeight * (1 - (value - s.low) / (s.high - s.low)) }
     private func fansY(_ value: Double, _ s: Scale) -> Double { fansHeight * (1 - value / s.fansTop) }
-    private func fanColor(_ index: Int) -> Color { index % 2 == 0 ? t.fan1 : t.fan2 }
+    /// Six colours; from the seventh fan on they come round again, dashed.
+    private func fanColor(_ index: Int) -> Color { [t.fan1, t.fan2, t.process[2], t.process[3], t.process[0], t.process[4]][index % 6] }
+    private func fanStroke(_ index: Int) -> StrokeStyle {
+        index < 6 ? round : StrokeStyle(lineWidth: 2, lineCap: .butt, lineJoin: .round, dash: [5, 3])
+    }
 
     private func band(_ level: Int, _ s: Scale) -> ClosedRange<Double> {
         let thresholds = model.curve.thresholds
@@ -53,24 +57,25 @@ struct HistoryView: View {
     }
 
     var body: some View {
-        let built = cache.value(for: HistoryKey(range: range, rings: rings, memory: history, curve: model.curve)) {
-            let series = HistorySeries.make(range: range, now: model.now, rings: rings, memory: history, fallbackCurve: model.curve)
+        let built = cache.value(for: HistoryKey(range: range, rings: rings, memory: history, curve: model.curve, fans: model.fans.count)) {
+            let series = HistorySeries.make(
+                range: range, now: model.now, rings: rings, memory: history, fallbackCurve: model.curve, fans: model.fans.count)
             return Built(series: series, scale: scale(series))
         }
         let (series, s) = (built.series, built.scale)
         ZStack(alignment: .topLeading) {
             SegmentedBar(
-                items: HistoryRange.allCases.map(\.rawValue), selected: HistoryRange.allCases.firstIndex(of: range) ?? 0, t: t
+                items: HistoryRange.allCases.map(\.label), selected: HistoryRange.allCases.firstIndex(of: range) ?? 0, t: t
             ) {
                 range = HistoryRange.allCases[$0]
                 hover.fraction = nil
             }
             .frame(width: width)
-            header("Chip °C, " + range.title, chipLegend(series)).offset(y: 36)
+            header(String(localized: "Chip °C, \(range.title)"), chipLegend(series)).offset(y: 36)
             sleeps(series)
             chip(series, s)
             lane(series)
-            header("Fans, rpm", (0..<2).map { ("Fan \($0 + 1)", fanColor($0), 2.0) }).offset(y: 270)
+            fansHeader(series.fanCount).offset(y: 270)
             fans(series, s)
             axis(series.axis, series: series).offset(y: 400)
             legend.offset(y: 426)
@@ -91,7 +96,8 @@ struct HistoryView: View {
     }
 
     private func chipLegend(_ series: HistorySeries) -> [(String, Color, Double)] {
-        [("Average", t.blue, 2), series.isRaw ? ("Reading", t.readLine, 2) : ("Min–max", t.bandFill, 8)]
+        [(String(localized: "Average"), t.blue, 2),
+         series.isRaw ? (String(localized: "Reading", comment: "The sensor's temperature now"), t.readLine, 2) : (String(localized: "Min–max"), t.bandFill, 8)]
     }
 
     private func x(_ point: HistoryPoint, _ series: HistorySeries) -> Double { series.fraction(point.time) * plotWidth }
@@ -233,8 +239,8 @@ struct HistoryView: View {
             horizontals(lines.map { fansY($0, s) }).stroke(t.grid, lineWidth: 1)
             verticals(series.midnights, series, height: fansHeight).stroke(t.grid, lineWidth: 1)
             horizontals([fansHeight]).stroke(t.base, lineWidth: 1)
-            ForEach([1, 0], id: \.self) { fan in
-                line(series) { $0.fans.indices.contains(fan) ? fansY($0.fans[fan], s) : nil }.stroke(fanColor(fan), style: round)
+            ForEach(Array((0..<series.fanCount).reversed()), id: \.self) { fan in
+                line(series) { $0.fans.indices.contains(fan) ? fansY($0.fans[fan], s) : nil }.stroke(fanColor(fan), style: fanStroke(fan))
             }
             if let last = series.points.last(where: { !$0.isGap && !$0.fans.isEmpty }) {
                 ForEach(Array(last.fans.indices.reversed()), id: \.self) { fan in
@@ -269,7 +275,7 @@ struct HistoryView: View {
         .frame(height: 14)
     }
 
-    private func key(_ label: String, @ViewBuilder swatch: () -> some View) -> some View {
+    private func key(_ label: LocalizedStringKey, @ViewBuilder swatch: () -> some View) -> some View {
         HStack(spacing: 5) {
             swatch()
             Text(label).font(.ui(11)).foregroundStyle(t.fg2).fixedSize()
@@ -319,6 +325,29 @@ struct HistoryView: View {
         .frame(width: width, height: 18)
     }
 
+    /// "Fan 1" and "Fan 2" as before; with more fans there is room for their numbers only.
+    @ViewBuilder private func fansHeader(_ count: Int) -> some View {
+        if count <= 2 {
+            header(String(localized: "Fans, rpm"), (0..<2).map { (String(localized: "Fan \($0 + 1)"), fanColor($0), 2.0) })
+        } else {
+            HStack(spacing: 8) {
+                Text("Fans, rpm").font(.ui(12, .semibold)).foregroundStyle(t.fg)
+                Spacer(minLength: 0)
+                ForEach(0..<count, id: \.self) { fan in
+                    HStack(spacing: 3) {
+                        Path { $0.move(to: CGPoint(x: 0, y: 1)); $0.addLine(to: CGPoint(x: 10, y: 1)) }
+                            .stroke(fanColor(fan), style: fan < 6 ? StrokeStyle(lineWidth: 2, lineCap: .round) : StrokeStyle(lineWidth: 2, dash: [4, 2]))
+                            .frame(width: 10, height: 2)
+                        Text(verbatim: "\(fan + 1)").font(.ui(11)).monospacedDigit().foregroundStyle(t.fg2)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(String(localized: "Fan \(fan + 1)"))
+                }
+            }
+            .frame(width: width, height: 18)
+        }
+    }
+
     private func title(_ point: HistoryPoint, _ series: HistorySeries) -> String {
         if let bucket = series.range.bucket {
             return series.range == .week
@@ -326,23 +355,25 @@ struct HistoryView: View {
                 : Format.dayTime(point.from)
         }
         let ago = Int(model.now.timeIntervalSince(point.time).rounded())
-        guard ago > 0 else { return "Now" }
-        return (ago >= 60 ? "\(ago / 60) min " : "") + (ago % 60 > 0 ? "\(ago % 60) s " : "") + "ago"
+        guard ago > 0 else { return String(localized: "Now", comment: "The present moment") }
+        let span = [ago >= 60 ? Format.minutes(ago / 60) : nil, ago % 60 > 0 ? Format.seconds(ago % 60) : nil].compactMap(\.self)
+        return HistorySeries.ago(span.joined(separator: " "))
     }
 
     private func rows(_ point: HistoryPoint, _ series: HistorySeries) -> [(String, String, Color)] {
         func celsius(_ value: Double?) -> String { value.map { Format.temperature($0) + " °C" } ?? "—" }
         if point.isGap {
             let sleep = series.sleeps.first { $0.contains(point.time) }
-            return [(sleep == nil ? "No data" : "Asleep", sleep.map { Format.time($0.from) + "–" + Format.time($0.to) } ?? "", t.fg3)]
+            return [(sleep == nil ? String(localized: "No data") : String(localized: "Asleep"),
+                     sleep.map { Format.time($0.from) + "–" + Format.time($0.to) } ?? "", t.fg3)]
         }
-        var rows = [("Average", celsius(point.average), t.blue)]
+        var rows = [(String(localized: "Average"), celsius(point.average), t.blue)]
         if series.isRaw {
-            rows.append(("Reading", celsius(point.reading), t.readLine))
+            rows.append((String(localized: "Reading", comment: "The sensor's temperature now"), celsius(point.reading), t.readLine))
         } else if let low = point.low, let high = point.high {
-            rows.append(("Min–max", Format.temperature(low) + "–" + Format.temperature(high) + " °C", t.bandSwatch))
+            rows.append((String(localized: "Min–max"), Format.temperature(low) + "–" + Format.temperature(high) + " °C", t.bandSwatch))
         }
-        for fan in point.fans.indices { rows.append(("Fan \(fan + 1)", Format.rpm(point.fans[fan]), fanColor(fan))) }
+        for fan in point.fans.indices { rows.append((String(localized: "Fan \(fan + 1)"), Format.rpm(point.fans[fan]), fanColor(fan))) }
         rows.append((point.controlLabel, point.control, point.controlKind == .maxCooling ? t.red : point.controlKind == .manual ? t.manual : t.fg3))
         return rows
     }

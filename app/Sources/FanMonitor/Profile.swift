@@ -1,30 +1,46 @@
 import Foundation
 
-/// The five profiles of PROTOCOL.md, in the order of its table (the index the ring files store).
+/// Fan profiles. History indices are stable across daemon versions.
 enum Profile: String, CaseIterable, Decodable, Sendable {
-    case lowPower = "low-power", apple, highPower = "high-power", moderate, aggressive
+    case apple, moderate, aggressive
 
-    static let appleRun: [Profile] = [.lowPower, .apple, .highPower]
     static let fancurveRun: [Profile] = [.moderate, .aggressive]
 
     init?(index: Int) {
-        guard Self.allCases.indices.contains(index) else { return nil }
-        self = Self.allCases[index]
-    }
-
-    var index: Int { Self.allCases.firstIndex(of: self) ?? 0 }
-
-    var name: String {
-        switch self {
-        case .lowPower: "Low Power"
-        case .apple: "Apple"
-        case .highPower: "High Power"
-        case .moderate: "Moderate"
-        case .aggressive: "Aggressive"
+        switch index {
+        case 0...2: self = .apple  // retired indices 0 and 2 also used Apple's fans
+        case 3: self = .moderate
+        case 4: self = .aggressive
+        default: return nil
         }
     }
 
-    /// nil for the profiles that leave the fans to macOS.
+    var index: Int {
+        switch self {
+        case .apple: 1
+        case .moderate: 3
+        case .aggressive: 4
+        }
+    }
+
+    static func isRetiredEnergyProfile(_ id: String) -> Bool { id == "low-power" || id == "high-power" }
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer().decode(String.self)
+        if let profile = Self(rawValue: value) { self = profile }
+        else if Self.isRetiredEnergyProfile(value) { self = .apple }  // old daemon status
+        else { throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown profile")) }
+    }
+
+    var name: String {
+        switch self {
+        case .apple: "Apple"
+        case .moderate: String(localized: "Moderate", comment: "Profile name")
+        case .aggressive: String(localized: "Aggressive", comment: "Profile name")
+        }
+    }
+
+    /// nil when Apple controls the fans.
     var curve: Curve? {
         switch self {
         case .moderate: .standard
@@ -37,29 +53,28 @@ enum Profile: String, CaseIterable, Decodable, Sendable {
 
     var averageSeconds: Int { self == .aggressive ? 15 : 30 }
 
-    /// The `pmset powermode` the profile sets; nil when it leaves the energy mode as it was.
-    var powermode: Int? { self == .lowPower ? 1 : self == .highPower ? 2 : nil }
-
     /// The line under the name in the profile menu.
     var line: String {
         switch self {
-        case .lowPower: "Switches the Mac to Low Power Mode: slower, cooler, quieter."
-        case .apple: "macOS runs the fans; Moderate in Power Nap."
-        case .highPower: "Switches the Mac to High Power Mode: faster, louder, not cooler."
-        case .moderate: "Fans from 68 °C on a 30 s average."
-        case .aggressive: "Fans from 62 °C on a 15 s average: sooner, louder."
+        case .apple: String(localized: "macOS runs the fans; Moderate in Power Nap.")
+        case .moderate: String(localized: "Fans from 68 °C on a 30 s average.")
+        case .aggressive: String(localized: "Fans from 62 °C on a 15 s average: sooner, louder.")
+        }
+    }
+
+    /// The first sentence of `body`.
+    var summary: String {
+        switch self {
+        case .apple: String(localized: "macOS runs the fans as it would without fancurve.")
+        case .moderate, .aggressive: ""
         }
     }
 
     /// What Overview says in place of the curve.
     var body: String {
         switch self {
-        case .lowPower:
-            "Switches the Mac to Low Power Mode: it runs slower, cooler and quieter. Apple runs the fans; fancurve uses Moderate in Power Nap."
         case .apple:
-            "macOS runs the fans as it would without fancurve. In Power Nap, where macOS keeps them quiet under load, fancurve uses Moderate."
-        case .highPower:
-            "Switches the Mac to High Power Mode: faster and louder, not cooler. Measured on this Mac: about 102 °C even with the fans at maximum. Apple runs the fans; fancurve uses Moderate in Power Nap."
+            summary + " " + String(localized: "In Power Nap, where macOS keeps them quiet under load, fancurve uses Moderate.")
         case .moderate, .aggressive: ""
         }
     }
@@ -70,10 +85,10 @@ enum ManualDuration: Int, CaseIterable, Sendable {
 
     var label: String {
         switch self {
-        case .fifteenMinutes: "15 minutes"
-        case .hour: "1 hour"
-        case .twoHours: "2 hours"
-        case .untilSwitchBack: "Until I switch back"
+        case .fifteenMinutes: String(localized: "15 minutes")
+        case .hour: String(localized: "1 hour")
+        case .twoHours: String(localized: "2 hours")
+        case .untilSwitchBack: String(localized: "Until I switch back")
         }
     }
 
@@ -109,13 +124,20 @@ enum ManualSpeed {
 
 /// Whether the daemon can take commands.
 enum DaemonLink: Sendable, Equatable {
-    case ready, outdated, notRunning
+    /// `needsUpdate`: a fancurve from before this app, still running after the app was replaced.
+    case ready, needsUpdate, outdated, notRunning
+
+    /// An older fancurve still takes the commands it knows.
+    var takesCommands: Bool { self == .ready || self == .needsUpdate }
+    /// The fancurve that is running does not know `quiet`.
+    var isOld: Bool { self == .needsUpdate || self == .outdated }
+
 
     var reason: String? {
         switch self {
-        case .ready: nil
-        case .outdated: "Needs a newer fancurve."
-        case .notRunning: "Needs fancurve running."
+        case .ready, .needsUpdate: nil
+        case .outdated: String(localized: "Needs a newer fancurve.")
+        case .notRunning: String(localized: "Needs fancurve running.")
         }
     }
 }

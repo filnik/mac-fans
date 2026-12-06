@@ -1,0 +1,6 @@
+profile_ac=aggressive
+profile_battery=low-power
+kkeep_awake=
+r:
+ Sleep Onenergy-mode Power Button 1
+ powermode            2

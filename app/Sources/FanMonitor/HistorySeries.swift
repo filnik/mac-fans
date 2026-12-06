@@ -1,7 +1,18 @@
 import Foundation
 
-enum HistoryRange: String, CaseIterable, Sendable {
-    case tenMinutes = "10 min", hour = "1 h", sixHours = "6 h", day = "24 h", week = "7 days"
+enum HistoryRange: CaseIterable, Sendable {
+    case tenMinutes, hour, sixHours, day, week
+
+    /// The range's segment.
+    var label: String {
+        switch self {
+        case .tenMinutes: Format.minutes(10)
+        case .hour: String(localized: "1 h", comment: "Range: one hour, abbreviated")
+        case .sixHours: String(localized: "6 h", comment: "Range: six hours, abbreviated")
+        case .day: String(localized: "24 h", comment: "Range: 24 hours, abbreviated")
+        case .week: String(localized: "7 days", comment: "Range: a week")
+        }
+    }
 
     var seconds: TimeInterval {
         switch self {
@@ -36,11 +47,11 @@ enum HistoryRange: String, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .tenMinutes: "last 10 min"
-        case .hour: "last hour"
-        case .sixHours: "last 6 hours"
-        case .day: "last 24 hours"
-        case .week: "last 7 days"
+        case .tenMinutes: String(localized: "last 10 min")
+        case .hour: String(localized: "last hour")
+        case .sixHours: String(localized: "last 6 hours")
+        case .day: String(localized: "last 24 hours")
+        case .week: String(localized: "last 7 days")
         }
     }
 }
@@ -71,7 +82,7 @@ struct HistoryPoint: Sendable, Equatable {
     var high: Double?
     var fans: [Double] = []
     /// "Curve" for a raw point of a curve profile, "Control" otherwise.
-    var controlLabel = "Control"
+    var controlLabel = String(localized: "Control", comment: "Who drove the fans at a point of History")
     var control = ""
     var controlKind = Control.plain
     /// Nothing was recorded here: the Mac was asleep, or fancurve wasn't running.
@@ -119,6 +130,8 @@ struct HistorySeries: Sendable, Equatable {
     var stats: [HistoryStat]
 
     var hasData: Bool { points.contains { !$0.isGap } }
+    /// How many fans the points have between them, two at least.
+    var fanCount: Int { max(2, points.map(\.fans.count).max() ?? 0) }
 
     func fraction(_ date: Date) -> Double { date.timeIntervalSince(start) / range.seconds }
 
@@ -140,8 +153,10 @@ struct HistorySeries: Sendable, Equatable {
 
     static func make(
         range: HistoryRange, now: Date, rings: RingData, memory: History = History(), fallbackCurve: Curve = .standard,
-        calendar: Calendar = .current
+        calendar: Calendar = .current, fans: Int = 2
     ) -> HistorySeries {
+        // A record of a Mac with more than two fans has room for ten: the ones this Mac has are shown.
+        let shown = max(2, fans)
         let start = now.addingTimeInterval(-range.seconds)
         let window = start.timeIntervalSince1970...now.timeIntervalSince1970
         let events = rings.events.filter { window.contains($0.time) }
@@ -152,24 +167,20 @@ struct HistorySeries: Sendable, Equatable {
         let records: [TempRecord]
         if let bucket = range.bucket {
             records = rings.temps1m.filter { window.contains($0.time) }
-            points = buckets(records, start: start, size: bucket, count: Int(range.seconds / bucket), percent: percent)
+            points = buckets(records, start: start, size: bucket, count: Int(range.seconds / bucket), percent: percent, fans: shown)
         } else {
             records = rings.temps5s.filter { window.contains($0.time) }
             var last: Double?
             for record in records {
                 if let last, record.time - last > 20 { points.append(gap(from: last, to: record.time)) }
                 last = record.time
-                points.append(rawPoint(record, percent: percent(record.time)))
+                points.append(rawPoint(record, percent: percent(record.time), fans: shown))
             }
             if records.isEmpty, range == .tenMinutes {
                 points = memory.samples.filter { $0.time >= start && $0.time <= now }.map { sample in
-                    var control = "—"
-                    if let level = sample.level {
-                        control = fallbackCurve.label(level) + (fallbackCurve.rpm[fallbackCurve.clamped(level)] > 0 ? " rpm" : "")
-                    }
-                    return HistoryPoint(
+                    HistoryPoint(
                         time: sample.time, from: sample.time, to: sample.time, average: sample.average, reading: sample.reading,
-                        fans: sample.fans, controlLabel: "Curve", control: control)
+                        fans: sample.fans, controlLabel: String(localized: "Curve"), control: sample.level.map { curveLabel(fallbackCurve, $0) } ?? "—")
                 }
             }
         }
@@ -189,21 +200,28 @@ struct HistorySeries: Sendable, Equatable {
             if let value = point.reading ?? point.average, value > peak?.value ?? -.infinity { peak = (value, point.time) }
         }
 
-        func times(_ count: Int) -> String { count == 0 ? "None" : count == 1 ? "Once" : "\(count) times" }
+        let none = String(localized: "None", comment: "History stat: it never happened")
+        func times(_ count: Int) -> String { String(localized: "\(count) times", comment: "History stat: how often it happened") }
         let stats = [
             HistoryStat(
-                label: "Peak", value: peak.map { Format.temperature($0.value) + " °C" } ?? "—",
-                detail: peak.map { range.bucket == nil ? "at " + Format.time($0.time, calendar) : Format.dayTime($0.time, calendar) } ?? ""),
+                label: String(localized: "Peak"), value: peak.map { Format.temperature($0.value) + " °C" } ?? "—",
+                detail: peak.map {
+                    range.bucket == nil ? String(localized: "at \(Format.time($0.time, calendar))") : Format.dayTime($0.time, calendar)
+                } ?? ""),
             HistoryStat(
-                label: "Max cooling", value: times(maxCooling.count),
-                detail: maxCooling.last.map { (maxCooling.count > 1 ? "last " : "") + Format.dayTime($0, calendar) } ?? ""),
+                label: String(localized: "Max cooling"),
+                value: maxCooling.isEmpty ? none : maxCooling.count == 1 ? String(localized: "Once") : times(maxCooling.count),
+                detail: maxCooling.last.map {
+                    maxCooling.count > 1 ? String(localized: "last \(Format.dayTime($0, calendar))") : Format.dayTime($0, calendar)
+                } ?? ""),
             HistoryStat(
-                label: "By hand", value: manual.isEmpty ? "None" : Format.span(minutes: manual.reduce(0) { $0 + $1.minutes }),
-                detail: manual.count > 1 ? "\(manual.count) times" : manual.first.map { "from " + Format.time($0.from, calendar) } ?? ""),
+                label: String(localized: "By hand"), value: manual.isEmpty ? none : Format.span(minutes: manual.reduce(0) { $0 + $1.minutes }),
+                detail: manual.count > 1 ? times(manual.count)
+                    : manual.first.map { String(localized: "from \(Format.time($0.from, calendar))") } ?? ""),
             HistoryStat(
-                label: "Asleep", value: sleeps.isEmpty ? "None" : Format.span(minutes: sleeps.reduce(0) { $0 + $1.minutes }),
+                label: String(localized: "Asleep"), value: sleeps.isEmpty ? none : Format.span(minutes: sleeps.reduce(0) { $0 + $1.minutes }),
                 detail: sleeps.count > 1
-                    ? "\(sleeps.count) times" : sleeps.first.map { Format.time($0.from, calendar) + "–" + Format.time($0.to, calendar) } ?? ""),
+                    ? times(sleeps.count) : sleeps.first.map { Format.time($0.from, calendar) + "–" + Format.time($0.to, calendar) } ?? ""),
         ]
         return HistorySeries(
             range: range, start: start, end: now, isRaw: range.bucket == nil, points: points, sleeps: sleeps, manual: manual,
@@ -214,7 +232,7 @@ struct HistorySeries: Sendable, Equatable {
 
     /// One point per bin of per-minute records; a bin with fewer than half of its minutes is a gap.
     static func buckets(
-        _ records: [TempRecord], start: Date, size: TimeInterval, count: Int, percent: (Double) -> Int? = { _ in nil }
+        _ records: [TempRecord], start: Date, size: TimeInterval, count: Int, percent: (Double) -> Int? = { _ in nil }, fans: Int = 2
     ) -> [HistoryPoint] {
         var bins = [[TempRecord]](repeating: [], count: max(count, 0))
         for record in records {
@@ -230,35 +248,54 @@ struct HistorySeries: Sendable, Equatable {
             point.average = averages.reduce(0, +) / Double(averages.count)
             point.low = bin.compactMap { $0.low ?? $0.average }.min()
             point.high = bin.compactMap { $0.high ?? $0.average }.max()
-            point.fans = (0..<2).map { fan in bin.reduce(0) { $0 + $1.fans[fan] } / Double(bin.count) }
+            point.fans = (0..<min(fans, bin.map(\.fans.count).max() ?? 0)).map { fan in
+                let speeds = bin.compactMap { $0.fans.indices.contains(fan) ? $0.fans[fan] : nil }
+                return speeds.reduce(0, +) / Double(max(speeds.count, 1))
+            }
             if bin.contains(where: \.isMaxCooling) {
-                (point.control, point.controlKind) = ("Max cooling", .maxCooling)
+                (point.control, point.controlKind) = (String(localized: "Max cooling"), .maxCooling)
             } else if bin.contains(where: \.isManual) {
-                (point.control, point.controlKind) = ("By hand" + (percent(to.timeIntervalSince1970).map { ", \($0)%" } ?? ""), .manual)
+                (point.control, point.controlKind) = (byHand(percent(to.timeIntervalSince1970)), .manual)
             } else {
                 point.control = Profile(index: last.profile)?.name ?? "—"
             }
+            if bin.allSatisfy(\.isPowerNap) { point.controlLabel = powerNap }
             return point
         }
     }
 
-    private static func rawPoint(_ record: TempRecord, percent: Int?) -> HistoryPoint {
+    private static func rawPoint(_ record: TempRecord, percent: Int?, fans: Int) -> HistoryPoint {
         let time = Date(timeIntervalSince1970: record.time)
         var point = HistoryPoint(
             time: time, from: time, to: time, average: record.average, reading: record.high ?? record.low, low: record.low,
-            high: record.high, fans: record.fans)
+            high: record.high, fans: Array(record.fans.prefix(fans)))
         let profile = Profile(index: record.profile)
+        // In Power Nap the Apple profile runs Moderate's curve.
         if record.isMaxCooling {
-            (point.control, point.controlKind) = ("Max cooling", .maxCooling)
+            (point.control, point.controlKind) = (String(localized: "Max cooling"), .maxCooling)
         } else if record.isManual {
-            (point.control, point.controlKind) = ("By hand" + (percent.map { ", \($0)%" } ?? ""), .manual)
-        } else if let curve = profile?.curve {
-            point.controlLabel = "Curve"
-            point.control = curve.label(record.level) + (curve.rpm[curve.clamped(record.level)] > 0 ? " rpm" : "")
+            (point.control, point.controlKind) = (byHand(percent), .manual)
+        } else if let curve = profile?.curve ?? (record.isPowerNap ? Profile.moderate.curve : nil) {
+            point.controlLabel = String(localized: "Curve")
+            point.control = curveLabel(curve, record.peakLevel)
         } else {
             point.control = profile?.name ?? "—"
         }
+        if record.isPowerNap { point.controlLabel = powerNap }
         return point
+    }
+
+    /// The label of a point recorded in Power Nap, in place of "Curve" or "Control".
+    private static var powerNap: String { String(localized: "Power Nap", comment: "Apple's name for DarkWake: the Mac wakes for a moment while it sleeps") }
+
+    /// "By hand, 40%"
+    private static func byHand(_ percent: Int?) -> String {
+        percent.map { String(localized: "By hand, \($0)%") } ?? String(localized: "By hand")
+    }
+
+    /// "4,000 rpm", "Apple", "Max"
+    private static func curveLabel(_ curve: Curve, _ level: Int) -> String {
+        curve.rpm[curve.clamped(level)] > 0 ? Format.speed(curve.rpm[curve.clamped(level)]) : curve.label(level)
     }
 
     private static func gap(from: Double, to: Double) -> HistoryPoint {
@@ -266,7 +303,8 @@ struct HistorySeries: Sendable, Equatable {
         return HistoryPoint(time: from.addingTimeInterval(to.timeIntervalSince(from) / 2), from: from, to: to, isGap: true)
     }
 
-    /// Each `sleep` event up to the next `wake`, clipped to the range.
+    /// Each `sleep` event up to the next `wake`, clipped to the range. A `wake` with arg 1 closes a sleep macOS
+    /// announced and never went through with: that span was not a sleep.
     static func sleepSpans(_ events: [EventRecord], start: Date, end: Date) -> [TimeSpan] {
         var spans: [TimeSpan] = []
         var asleep: Double?
@@ -275,6 +313,7 @@ struct HistorySeries: Sendable, Equatable {
                 asleep = event.time
             } else if event.kind == .wake, let from = asleep {
                 asleep = nil
+                if event.arg == 1 { continue }
                 let span = TimeSpan(from: max(start, Date(timeIntervalSince1970: from)), to: min(end, Date(timeIntervalSince1970: event.time)))
                 if span.to > span.from { spans.append(span) }
             }
@@ -306,12 +345,16 @@ struct HistorySeries: Sendable, Equatable {
         return hours
     }
 
+    /// "10 min ago"
+    static func ago(_ span: String) -> String { String(localized: "\(span) ago", comment: "A time span before now") }
+
     static func midnights(start: Date, end: Date, calendar: Calendar) -> [Date] {
         hours(start: start, end: end, calendar: calendar).filter { $0.hour == 0 }.map(\.date)
     }
 
     static func axis(_ range: HistoryRange, start: Date, end: Date, calendar: Calendar) -> [AxisLabel] {
-        let now = AxisLabel(text: "Now", time: end, anchor: .trailing)
+        let now = AxisLabel(
+            text: String(localized: "axis.now", defaultValue: "Now", comment: "The right end of a time axis: keep it short"), time: end, anchor: .trailing)
         let middle = start.addingTimeInterval(range.seconds / 2)
         let hours = hours(start: start, end: end, calendar: calendar)
         func far(_ date: Date, _ fromStart: Double, _ fromEnd: Double) -> Bool {
@@ -319,9 +362,10 @@ struct HistorySeries: Sendable, Equatable {
         }
         switch range {
         case .tenMinutes:
-            return [AxisLabel(text: "10 min ago", time: start, anchor: .leading), AxisLabel(text: "5 min ago", time: middle), now]
+            return [AxisLabel(text: ago(Format.minutes(10)), time: start, anchor: .leading), AxisLabel(text: ago(Format.minutes(5)), time: middle), now]
         case .hour:
-            return [AxisLabel(text: "1 h ago", time: start, anchor: .leading), AxisLabel(text: "30 min ago", time: middle), now]
+            return [AxisLabel(text: ago(String(localized: "1 h", comment: "Range: one hour, abbreviated")), time: start, anchor: .leading),
+                    AxisLabel(text: ago(Format.minutes(30)), time: middle), now]
         case .sixHours:
             // Every other hour, counted back from the last whole one.
             let last = hours.last?.hour ?? 0

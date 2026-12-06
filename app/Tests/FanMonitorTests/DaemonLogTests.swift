@@ -1,0 +1,225 @@
+import Foundation
+import Testing
+@testable import FanMonitor
+
+/// One line of each message fancurve writes to its log, as fancurve.c formats them.
+private let daemonLines = [
+    "06/12 09:00:00 --log with another file ignored: as root the log is /var/log/fancurve.log",
+    "06/12 09:00:00 AppleSMC cannot be opened",
+    "06/12 09:00:00 fan count not readable",
+    "06/12 09:00:00 a fancurve is already running (the service or a copy started by hand): exiting",
+    "06/12 09:00:01 history temps-5s.ring: open failed (Permission denied), retrying every minute",
+    "06/12 09:00:01 history fans-1m.ring: migration failed (No space left on device), retrying every minute",
+    "06/12 09:00:01 history temps-5s.ring: now holds 17280 records, the 720 it had are kept",
+    "06/12 09:01:01 history procs-1m.ring: back to normal",
+    "06/12 09:00:01 the requirement for Fan Monitor cannot be read: only root can send commands",
+    "06/12 09:00:01 /Library/Application Support/fancurve/client-requirement ignored: it must be a file that only root can write",
+    "06/12 09:00:01 /Library/Application Support/fancurve/client-requirement ignored: it is not a code requirement",
+    "06/12 09:00:01 commands enabled for the pinned client",
+    "06/12 09:00:01 the signature checks cannot start: only root can send commands",
+    "06/12 09:00:01 socket /var/run/fancurve.sock cannot be opened (Address already in use): the Fan Monitor app will not be able to send commands",
+    "06/12 09:00:01 fancurve 0.1.0 (build 1)",
+    "06/12 09:00:01 fancurve dev (build 0)",
+    "06/12 09:00:01 start: 2 fans, 138 chip sensors",
+    "06/12 09:00:01 start: 0 fans, 97 chip sensors (scan incomplete, retrying every minute); sleep notifications unavailable: handing the fans back before launchd retries",
+    "06/12 09:00:01 SMC: mode in F0md (now 0), without Ftst: direct manual; live sensors 138 of 138 (off 0, faulty 0)",
+    "06/12 09:00:01 SMC: mode in F0Md (now 3), with Ftst: macOS holds the fans, unlocked with Ftst; live sensors 61 of 70 (off 9, faulty 0)",
+    "06/12 09:00:01 SMC: mode in F0Md (now -1), Ftst NOT readable: handled as if it were 1; live sensors 61 of 70 (off 9, faulty 0)",
+    "06/12 09:00:01 SMC: no fans (FNum missing or 0): sensors, history and processes only; live sensors 40 of 44 (off 4, faulty 0)",
+    "06/12 09:00:01 SMC: fan mode key not found (neither F0md nor F0Md): fans stay with Apple; live sensors 40 of 44 (off 4, faulty 0)",
+    "06/12 09:00:01 start: Ftst is not 0 and the fans are in manual at maximum: holding them there until Ftst clears",
+    "06/12 09:00:01 start: the Mac is not fully awake (Power Nap), or macOS does not say: Power Nap rules until the full wake",
+    "06/12 09:00:02 profile moderate (charger)",
+    "06/12 09:00:02 profile apple (battery)",
+    "06/12 09:00:06 average pending, reading 61.2 °C (TVD0) -> automatic, rpm 0/0",
+    "06/12 09:00:26 average 91.5 °C, reading 92.0 °C (TCMb) -> maximum (heavy load), rpm 5336/5782 (written)",
+    "06/12 09:05:30 average 71.5 °C, sensors unreadable -> maximum (sensors unreadable), rpm -1/-1/2500",
+    "06/12 09:05:35 average 106.0 °C, reading 107.2 °C (Tp0D) -> maximum (emergency), rpm 5336/5782 (written)",
+    "06/12 09:06:00 average 55.0 °C, reading 56.0 °C (TVD0) -> automatic (profile apple), rpm 1350/1352 (Apple keeps them higher: they stay with Apple)",
+    "06/12 09:06:05 average 75.0 °C, reading 76.0 °C (TVD0) -> manual at 60 %, rpm 3700/3900 (written) (waiting for macOS to give them up)",
+    "06/12 09:06:10 average 80.0 °C, reading 81.0 °C (TVD0) -> 3200 rpm, rpm 3201/3190 (macOS does not give them up: they stay with Apple) (Power Nap: moderate curve)",
+    "06/12 09:06:15 average 80.0 °C, reading 81.0 °C (TVD0) -> automatic, rpm 3201/3190 (Power Nap: manual suspended) (quiet: manual suspended)",
+    "06/12 09:06:20 average 80.0 °C, reading 81.0 °C (TVD0) -> automatic, rpm 3201/3190 (quiet: curve suspended)",
+    "06/12 09:06:25 average 80.0 °C, reading 81.0 °C (TVD0) -> 4000 rpm, rpm 4012/3994 (the process behind the heat is still at work: holding)",
+    "06/12 09:06:30 average 70.0 °C, reading 71.0 °C (TVD0) -> 3200 rpm, rpm 4012/3994 (the process behind the heat is done: coming down)",
+    "06/12 09:07:00 cannot write /Library/Application Support/fancurve/settings: after a restart the previous settings come back",
+    "06/12 09:07:00 cannot write /var/run/fancurve.json: the Fan Monitor app will not see the state",
+    "06/12 09:07:01 live sensors dropped to 12 (were 138): the SMC gives 0 on sensors that used to answer, reading not valid",
+    "06/12 09:07:06 live sensors back to 138 (reference 138)",
+    "06/12 09:07:10 fan 1 is NOT held at maximum and Ftst cannot be cleared: NOBODY drives it (now on automatic). Retrying every cycle; if it lasts, restart the Mac",
+    "06/12 09:07:15 fan 1: held at maximum again",
+    "06/12 09:07:20 Ftst does NOT return to 0: macOS does not take the fans back. Holding them in manual at maximum and retrying Ftst every cycle",
+    "06/12 09:07:25 Ftst back to 0: fans to Apple",
+    "06/12 09:07:30 macOS holds the fans: requesting unlock (Ftst to 1) and retrying for 30 s",
+    "06/12 09:07:30 cannot write Ftst",
+    "06/12 09:08:00 macOS does not give up the fans: they stay with Apple, retrying in 10 minutes",
+    "06/12 09:08:00 macOS does not give up the fans: they stay with Apple, retrying in 10 minutes (could NOT give them all back)",
+    "06/12 09:08:05 macOS does not give up the fans and they are needed at maximum: no pause, retrying every cycle",
+    "06/12 09:08:10 cannot keep the Mac awake (assertion refused)",
+    "06/12 09:08:10 chip hot: keeping the Mac awake",
+    "06/12 09:11:10 no longer keeping the Mac awake",
+    "06/12 09:12:00 power mode (ac): changed outside fancurve to powermode 1: left as it is",
+    "06/12 09:12:01 power mode (battery): powermode 2, was 0",
+    "06/12 09:12:02 power mode: powermode 2 not in effect on ac",
+    "06/12 09:12:02 power mode: no powermode for battery",
+    "06/12 09:12:02 power mode: pmset -g custom failed",
+    "06/12 09:12:02 power mode: pmset timed out",
+    "06/12 09:12:02 power mode: cannot save settings",
+    "06/12 09:13:02 power mode: back to normal",
+    "06/12 09:14:00 idle sleep refused: Ftst cannot be cleared and a fan is NOT held at maximum",
+    "06/12 09:15:00 the Mac is going to sleep: fans to Apple",
+    "06/12 09:15:00 the Mac is going to sleep with Ftst at 1 and a fan NOT held at maximum: NOBODY drives it until wake",
+    "06/12 09:15:00 the Mac is going to sleep: Ftst cannot be cleared, fans left in manual at maximum",
+    "06/12 09:15:00 the Mac is going to sleep: could NOT give all the fans back to Apple",
+    "06/12 10:15:00 full wake",
+    "06/12 10:15:00 full wake (control had already resumed)",
+    "06/12 10:15:00 woke after 3600 s of sleep: resuming",
+    "06/12 10:16:00 the announced sleep did not arrive: resuming",
+    "06/12 10:17:00 chip sensors: 138",
+    "06/12 10:17:00 chip sensors: 97 (scan still incomplete)",
+    "06/12 10:17:00 fans found: 2",
+    "06/12 10:18:00 quiet ended: nobody renewed it, everything goes back as it was",
+    "06/12 10:18:00 quiet ended: everything goes back as it was",
+    "06/12 10:18:00 quiet for a call: fans to Apple and automatic power mode, until the app renews it",
+    "06/12 10:19:00 manual ended: time ran out",
+    "06/12 10:19:00 manual off: chip at 106 °C, fans at maximum",
+    "06/12 10:19:00 manual off: a profile was chosen",
+    "06/12 10:19:00 manual off",
+    "06/12 10:19:00 manual at 60 % for 900 s",
+    "06/12 10:19:00 manual at 100 % until you turn it off",
+    "06/12 10:20:00 fans to Apple: unlock removed (Ftst to 0)",
+    "06/12 10:20:00 fan 0: write failed, now in MANUAL",
+    "06/12 10:20:05 fan 0: driven again",
+    "06/12 10:20:10 with Ftst at 1 a fan does not take the target, or its mode cannot be read or set: giving all of them back to Apple (Ftst to 0) and retrying",
+    "06/12 10:21:00 the SMC has not answered for a minute: reopening the connection",
+    "06/12 10:21:00 AppleSMC cannot be reopened: exiting, launchd restarts me",
+    "06/12 10:22:00 battery at 18 %: not keeping the Mac awake on battery",
+    "06/12 10:23:00 profile for the battery: apple",
+    "06/12 10:23:00 profile for the charger: apple",
+    "06/12 10:23:00 keeping the Mac awake while hot: on",
+    "06/12 10:23:00 keeping the Mac awake while hot: off",
+    "06/12 10:23:00 power mode chosen for both sources: powermode 0",
+    "06/12 10:23:00 power mode chosen for the battery: powermode 1",
+    "06/12 10:24:00 fan 1: could NOT put it back on automatic, now in an unreadable state",
+    "06/12 10:24:00 Ftst stayed at 1: fans left in manual at maximum. If I do not start again, reboot the Mac",
+    "06/12 10:24:00 Ftst stayed at 1 and fan 1 is NOT at maximum: NOBODY drives it. Reboot the Mac",
+    "06/12 10:24:00 stopped: fans on automatic",
+    "06/12 10:24:00 stopped with errors: check with 'fans'",
+    "06/12 10:24:00 stopped in quiet: restoring the previous power mode",
+    "06/12 10:24:00 stopped: restoring the power mode found before",
+]
+
+/// What a log could also hold: typed by hand, from another program, from an older fancurve, or a message of
+/// fancurve's with something else where a field goes.
+private let otherLines = [
+    "note to self: the wifi password is hunter2",
+    "06/12 09:00:01 note to self: the wifi password is hunter2",
+    "06/12 09:00:26 average 91.5 °C, reading 92.0 °C (TCMb) -> maximum (heavy load), rpm 5336/5782 (written) and Alice was here",
+    "06/12 09:00:02 profile moderate (charger) for alice@example.com",
+    "06/12 09:00:02 profile banana (charger)",
+    "06/12 09:00:01 history ../../Users/alice/notes.ring: open failed (No such file or directory), retrying every minute",
+    "06/12 09:00:01 history temps-5s.ring: open failed (see /Users/alice/todo.txt), retrying every minute",
+    "06/12 09:00:01 socket /Users/alice/x.sock cannot be opened (Permission denied): the Fan Monitor app will not be able to send commands",
+    "06/12 09:00:01 cannot write /Users/alice/settings: after a restart the previous settings come back",
+    "06/12 09:12:02 power mode: whatever Alice typed here",
+    "06/12 09:00:01 SMC: Alice’s MacBook Pro",
+    "06/12 09:00:01 fancurve 0.1.0 (build 1) on Alices-MacBook-Pro.local",
+    "06/12 09:00:01 fancurve C02ZK1ABMD6T (build 1)",
+    "06/12 09:00:01 history temps-5s.ring: open failed (Permission denied) by alice, retrying every minute",
+    "06/12 09:00:01 history alice.ring: back to normal",
+    "06/12 09:00:01 history temps-5s.ring: hunter failed (Permission denied), retrying every minute",
+    "06/12 09:00:01 fancurve hunter2 (build 1)",
+    "05/12 23:04:49 media 35.5 °C, lettura 35.6 °C (TCMb) -> automatico, giri 0/0",
+    "Dec  6 09:00:01 Alices-MacBook-Pro fancurve[123]: started",
+    "06/12 09:00:01 fancurve 0.1.0 (build 1)\u{1B}[31m",
+    "  06/12 10:24:00 stopped: fans on automatic",
+    "",
+    "   ",
+]
+
+/// The format strings of fancurve.c's logf_ calls: every string of the first argument, adjacent ones joined.
+private func daemonFormats(in source: String) -> [String] {
+    var formats: [String] = []
+    var rest = source[...]
+    while let call = rest.range(of: "logf_(") {
+        rest = rest[call.upperBound...]
+        var depth = 0, inString = false, escaped = false, current = "", pending: String?
+        scan: for character in rest {
+            if inString {
+                if escaped {
+                    current.append(character == "n" ? "\n" : character)
+                    escaped = false
+                } else if character == "\\" {
+                    escaped = true
+                } else if character == "\"" {
+                    inString = false
+                    pending = (pending ?? "") + current
+                } else {
+                    current.append(character)
+                }
+                continue
+            }
+            switch character {
+            case "\"": (inString, current) = (true, "")
+            case _ where character.isWhitespace: continue
+            case "(": depth += 1
+            case ")" where depth == 0, "," where depth == 0: break scan
+            case ")": depth -= 1
+            default: break
+            }
+            if !inString, let done = pending {
+                formats.append(done)
+                pending = nil
+            }
+        }
+        if let pending { formats.append(pending) }
+    }
+    return formats
+}
+
+struct DaemonLogTests {
+    @Test func `every message fancurve writes is known`() {
+        for line in daemonLines { #expect(DaemonLog.isKnown(line), "\(line)") }
+    }
+
+    @Test func `a line in any other shape is not known`() {
+        for line in otherLines { #expect(!DaemonLog.isKnown(line), "\(line)") }
+        #expect(!DaemonLog.isKnown("06/12 09:00:02 profile moderate (charger)" + String(repeating: " ", count: 500)))
+    }
+
+    @Test func `other lines are left out and counted where they were`() {
+        let mixed = [daemonLines[0], otherLines[0], otherLines[1], otherLines[2], daemonLines[1], otherLines[3]]
+        #expect(DaemonLog.reportable(mixed) == [daemonLines[0], "(3 other lines omitted)", daemonLines[1], "(1 other line omitted)"])
+        #expect(DaemonLog.reportable(daemonLines) == daemonLines)
+        #expect(DaemonLog.reportable(otherLines) == ["(\(otherLines.count) other lines omitted)"])
+        #expect(DaemonLog.reportable([]).isEmpty)
+    }
+
+    @Test func `the report carries fancurve's lines and only a count of the others and scrubs the fields`() {
+        var inputs = DiagnosticInputs()
+        // A version shaped like an address is a version to the list, and the scrubber still takes it out.
+        inputs.log = [daemonLines[16], otherLines[1], otherLines[11], "06/12 09:00:01 fancurve 10.0.0.1 (build 1)"]
+        let text = DiagnosticReport.text(inputs, description: "")
+        #expect(text.contains("```text\n06/12 09:00:01 start: 2 fans, 138 chip sensors\n(2 other lines omitted)\n06/12 09:00:01 fancurve <ip> (build 1)\n```"))
+        #expect(!text.contains("hunter2") && !text.localizedCaseInsensitiveContains("alice"))
+    }
+
+    @Test func `every format in fancurve's source has its place in the list`() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../fancurve.c").standardizedFileURL
+        let source = try String(contentsOf: file, encoding: .utf8)
+        let formats = daemonFormats(in: source)
+        #expect(formats.count >= 50)
+        let known = Set(DaemonLog.formats.map(\.format))
+        for format in formats {
+            #expect(known.contains(format), "fancurve.c logs \"\(format)\": add it to DaemonLog.formats, with what its %s fields may hold")
+        }
+        // The two fields of the history line that fancurve.c spells out: the ring files and the steps that can fail on one.
+        let rings = source.matches(of: /"([a-z0-9-]+\.ring)"/).map { String($0.1) }
+        let steps = source.matches(of: /ring_fail\(\w+, "(\w+)"\)/).map { String($0.1) }
+        #expect(rings.count >= 6 && steps.count >= 5)
+        for ring in rings { #expect(DaemonLog.isKnown("06/12 09:00:01 history \(ring): back to normal"), "\(ring)") }
+        for step in steps {
+            #expect(DaemonLog.isKnown("06/12 09:00:01 history events.ring: \(step) failed (Permission denied), retrying every minute"), "\(step)")
+        }
+    }
+}

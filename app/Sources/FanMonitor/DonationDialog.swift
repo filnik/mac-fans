@@ -19,7 +19,8 @@ struct DonationDialog: View {
                     .accessibilityHidden(true)
                 Text("Enjoying Fan Monitor?").font(.ui(13, .bold)).foregroundStyle(t.fg).multilineTextAlignment(.center)
                     .accessibilityAddTraits(.isHeader)
-                Text("If it’s been useful, would you like to donate 1 € to support its development? It opens PayPal in your browser.")
+                Text(String(localized: "If it’s been useful, would you like to donate 1 € to support its development? It opens PayPal in your browser.")
+                     + " " + String(localized: "You can also donate any time from Settings › Donations."))
                     .font(.ui(11)).lineSpacing(2).foregroundStyle(t.fg2).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                 VStack(spacing: 6) {
@@ -41,7 +42,7 @@ struct DonationDialog: View {
         .modifier(EscapeKey(active: true) { answer(.notNow) })
     }
 
-    private func button(_ title: String, hint: String, primary: Bool = false, _ choice: DonationChoice) -> some View {
+    private func button(_ title: LocalizedStringKey, hint: LocalizedStringKey, primary: Bool = false, _ choice: DonationChoice) -> some View {
         Button { answer(choice) } label: {
             Text(title)
                 .font(.ui(13, primary ? .semibold : .medium))

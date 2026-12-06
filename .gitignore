@@ -5,3 +5,23 @@ fancurve-test
 # logs
 *.log
 .DS_Store
+.build/
+build/
+dist/
+*.dmg
+*.o
+*.dSYM/
+__pycache__/
+# Local signing material, private configuration and notarization reports.
+*.p12
+*.p8
+*.cer
+*.mobileprovision
+*.keychain*
+.env*
+notary*.json
+notarization*.json
+*.notary.json
+*.notarization.json
+notary*log*.txt
+notarization*log*.txt

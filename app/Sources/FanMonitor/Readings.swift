@@ -49,9 +49,11 @@ struct History: Sendable, Equatable {
     private(set) var samples: [HistorySample] = []
 
     mutating func append(_ sample: HistorySample) {
-        samples.append(sample)
         let cutoff = sample.time.addingTimeInterval(-Self.window)
-        samples.removeAll { $0.time < cutoff || $0.time > sample.time }
+        // Reopening the panel can sample faster than the timer. Keep the latest reading of each wall-clock second.
+        let second = Date(timeIntervalSinceReferenceDate: sample.time.timeIntervalSinceReferenceDate.rounded(.down))
+        samples.removeAll { $0.time < cutoff || $0.time >= second }
+        samples.append(sample)
     }
 
     func nearest(to time: Date) -> HistorySample? {

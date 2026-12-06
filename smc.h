@@ -1,11 +1,11 @@
-// smc.h: lettura e scrittura dell'SMC (il chip che comanda ventole e sensori) sui Mac Apple Silicon. Non sui Mac Intel:
-// lì i giri sono in un altro formato (fpe2) e le chiavi di modalità e sensori sono altre.
-// Usato da fans.c e fancurve.c. Leggere non richiede privilegi, scrivere sì (sudo).
+// smc.h: reads and writes the SMC (the chip that drives fans and sensors) on Apple Silicon Macs. Not on Intel Macs:
+// there rpm are in another format (fpe2) and the mode and sensor keys are different.
+// Used by fans.c and fancurve.c. Reading needs no privileges, writing does (sudo).
 #ifndef SMC_H
 #define SMC_H
 
 #if !defined(__arm64__) && !defined(__aarch64__)
-#error "mac-fans funziona solo sui Mac Apple Silicon (arm64): sui Mac Intel chiavi e formati dell'SMC sono altri"
+#error "mac-fans works only on Apple Silicon Macs (arm64): on Intel Macs the SMC keys and formats are different"
 #endif
 
 #include <IOKit/IOKitLib.h>
@@ -27,7 +27,7 @@ enum { SMC_READ = 5, SMC_WRITE = 6, SMC_KEY_AT = 8, SMC_INFO = 9 };
 enum { SMC_NOT_FOUND = 0x84 };
 
 static io_connect_t smc_conn;
-static uint8_t smc_result;  // esito dell'ultima chiamata: 0 ok, SMC_NOT_FOUND se la chiave non esiste, 0xFF se non è partita
+static uint8_t smc_result;  // result of the last call: 0 ok, SMC_NOT_FOUND if the key does not exist, 0xFF if it did not go out
 
 static inline int smc_open(void) {
   io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"));
@@ -55,16 +55,36 @@ static inline int smc_info(uint32_t key, SMCKeyInfo *ki) {
   return 0;
 }
 
+// A key's type and size do not change while the Mac is on: after the first good read they are remembered, so a read
+// is one call to the SMC instead of two (the chip sensors are read every cycle). A read that fails forgets them, and
+// the next one asks again. Only reads use this: smc_write asks every time. Like the rest of this file, one thread at a time.
+enum { SMC_CACHE = 1024, SMC_CACHE_PROBES = 8 };
+typedef struct { uint32_t key; SMCKeyInfo info; uint8_t known; } SMCCached;
+static SMCCached smc_cache[SMC_CACHE];
+// The key's slot, taking a free one nearby if it has none yet; NULL when there is no room: that key is never remembered.
+static inline SMCCached *smc_cached(uint32_t key) {
+  uint32_t h = (key * 2654435761u) >> 22;
+  for (uint32_t i = 0; i < SMC_CACHE_PROBES; i++) {
+    SMCCached *c = &smc_cache[(h + i) % SMC_CACHE];
+    if (c->key == key) return c;
+    if (!c->key) { c->key = key; c->known = 0; return c; }
+  }
+  return NULL;
+}
+
 static inline int smc_read(uint32_t key, uint8_t buf[32], SMCKeyInfo *ki) {
-  if (smc_info(key, ki) || ki->dataSize > 32) return -1;
+  SMCCached *c = smc_cached(key);
+  if (c && c->known) *ki = c->info;
+  else if (smc_info(key, ki) || ki->dataSize > 32) return -1;
   SMCKeyData in = {0}, out = {0};
   in.key = key; in.keyInfo.dataSize = ki->dataSize; in.data8 = SMC_READ;
-  if (smc_call(&in, &out)) return -1;
+  if (smc_call(&in, &out)) { if (c) c->known = 0; return -1; }
+  if (c && ki->dataSize > 0 && ki->dataType) { c->info = *ki; c->known = 1; }
   memcpy(buf, out.bytes, 32);
   return 0;
 }
 
-// Scrive solo se la chiave esiste con il tipo e la dimensione attesi.
+// Writes only if the key exists with the expected type and size.
 static inline int smc_write(const char *name, const char *type, const void *v, uint32_t n) {
   SMCKeyInfo ki;
   if (smc_info(smc_key(name), &ki) || ki.dataSize != n || ki.dataType != smc_key(type)) return -1;
@@ -77,7 +97,7 @@ static inline int smc_write(const char *name, const char *type, const void *v, u
 static inline int smc_float_key(uint32_t key, float *out) {
   uint8_t b[32]; SMCKeyInfo ki;
   if (smc_read(key, b, &ki) || ki.dataType != smc_key("flt ") || ki.dataSize != 4) return -1;
-  memcpy(out, b, 4);  // i float dell'SMC sono nell'ordine dei byte della macchina
+  memcpy(out, b, 4);  // the SMC's floats are in the machine's byte order
   return 0;
 }
 static inline int smc_float(const char *name, float *out) { return smc_float_key(smc_key(name), out); }
@@ -89,7 +109,7 @@ static inline int smc_u8(const char *name, int *out) {
   return 0;
 }
 
-// Numero di chiavi dell'SMC (#KEY, intero a 32 bit big-endian); -1 se non leggibile.
+// Number of SMC keys (#KEY, 32-bit big-endian integer); -1 if not readable.
 static inline int smc_key_count(void) {
   uint8_t b[32]; SMCKeyInfo ki;
   if (smc_read(smc_key("#KEY"), b, &ki) || ki.dataSize != 4) return -1;
@@ -104,11 +124,15 @@ static inline int smc_key_at(uint32_t i, uint32_t *key) {
   return 0;
 }
 
-// Sensori del chip: core CPU (Tp, e Te per i core E da M1 a M4), GPU (Tg), memoria e fabric del SoC (Tm, Tf), punti
-// caldi (TPD, TCM, TVD, TVV). Restano fuori le chiavi TVM*, TVm*, TVS* e simili: non sono sensori, a riposo stanno
-// ferme su valori tondi (40, 61 °C). Fuori anche Tf<cifra>5 e Tf<cifra>6 (M2 Pro/Max, M3, M4, M5 Max): sono il minimo
-// e il massimo toccati dall'avvio, fermi anche a 96 °C con il chip freddo.
-// Usata da fancurve e dall'app Fan Monitor, così contano gli stessi sensori.
+// Chip sensors: CPU cores (Tp, and Te for the E cores from M1 to M4, of the M6 and of the A18 Pro), GPU (Tg), memory
+// and SoC fabric (Tm, Tf), hot spots (TPD, TCM, TVD, TVV). The keys TVM*, TVm*, TVS* and the like are left out: they
+// are not sensors, at idle they sit still on round values (40, 61 °C). Also left out are Tf<digit>5 and Tf<digit>6
+// (M2 Pro/Max, M3, M4, M5 Max): they are the minimum and maximum reached since boot, stuck even at 96 °C with a cold chip.
+// M6 and A18 Pro (MacBook Neo), by research (the keys Stats lists for them): all Tp, Te and Tg, so they are in.
+// Tm0P, which Stats calls "Mainboard" (an Intel-era name), stays in: the reading is the highest sensor, so one more
+// can only make the fans louder, never quieter, and a board is cooler than the cores; on the M5 Pro the key does not
+// exist (its 40 Tm keys are the memory on the chip package, all within 2 °C of each other).
+// Used by fancurve and the Fan Monitor app, so the same sensors count.
 static inline int is_chip_sensor(const char *k) {
   static const char *prefixes[] = {"Tp", "Te", "Tg", "Tm", "Tf", "TPD", "TCM", "TVD", "TVV"};
   if (k[0] == 'T' && k[1] == 'f' && k[2] >= '0' && k[2] <= '9' && (k[3] == '5' || k[3] == '6')) return 0;
@@ -117,26 +141,27 @@ static inline int is_chip_sensor(const char *k) {
   return 0;
 }
 
-// --- Ventole -------------------------------------------------------------------------------
+// --- Fans ----------------------------------------------------------------------------------
 
-enum { FAN_MAX_COUNT = 4 };
+enum { FAN_MAX_COUNT = 10 };  // one digit in the key names (F0Ac … F9Ac)
 
-// Numero di ventole (FNum), al massimo FAN_MAX_COUNT; -1 se non leggibile. 0 se non ce ne sono: sui Mac senza ventole
-// (MacBook Air) la chiave FNum non esiste proprio.
+// Number of fans (FNum), at most FAN_MAX_COUNT; -1 if not readable. 0 if there are none: on Macs without fans
+// (MacBook Air) the FNum key does not exist at all.
 static inline int fan_count(void) {
   int n;
   if (smc_u8("FNum", &n)) return smc_result == SMC_NOT_FOUND ? 0 : -1;
   return n > FAN_MAX_COUNT ? FAN_MAX_COUNT : n;
 }
 
-// what: "Ac" giri attuali, "Tg" target, "Mn" minimo, "Mx" massimo.
+// what: "Ac" current rpm, "Tg" target, "Mn" minimum, "Mx" maximum.
 static inline int fan_value(int f, const char *what, float *out) {
   char k[5]; snprintf(k, sizeof k, "F%d%s", f, what);
   return smc_float(k, out);
 }
 
-// La chiave della modalità cambia nome con il Mac: "F0md" (M5, Mac Studio M4) o "F0Md" (da M1 a M4). Si prova sulla
-// ventola 0 e si tiene la lettera ('m' o 'M'); 0 finché nessuna delle due risponde.
+// The mode key's name changes with the Mac: "F0md" (M5, Mac Studio M4; by research M6 and later) or "F0Md" (M1 to
+// M4). It is tried on fan 0 and the letter ('m' or 'M') is kept; 0 until neither answers. No chip name is looked at:
+// a new Mac is driven by what its SMC has (mode key, Ftst, FNum), so it needs no entry here.
 static char fan_md_letter;
 static inline int fan_md_key(int f, char k[5]) {
   int m;
@@ -146,35 +171,52 @@ static inline int fan_md_key(int f, char k[5]) {
   return 0;
 }
 
-// Il valore della chiave: 0 automatico, 1 manuale, 3 automatico tenuto da macOS (portatili M3 e M4); -1 non leggibile.
+// The key's value: 0 automatic, 1 manual, 3 automatic held by macOS (M3 and M4 laptops); -1 not readable.
 static inline int fan_mode_raw(int f) {
   char k[5]; int m;
   return fan_md_key(f, k) || smc_u8(k, &m) ? -1 : m;
 }
 
-// 0 automatico (la comanda Apple: valori 0 e 3), 1 manuale, -1 non leggibile o valore sconosciuto.
+// 0 automatic (Apple drives it: values 0 and 3), 1 manual, -1 not readable or unknown value.
 static inline int fan_mode(int f) {
   int m = fan_mode_raw(f);
   return m == 3 ? 0 : m == 0 || m == 1 ? m : -1;
 }
 
-// Ftst, sui portatili M3 e M4: a 1 macOS (thermalmonitord) lascia le ventole e il manuale si può scrivere; a 0 se le
-// riprende in pochi secondi. Vale per tutte le ventole insieme: con Ftst a 1 nessuna va lasciata in automatico, perché
-// lì non è provato che qualcuno la comandi. -1 se la chiave non c'è (M1, M2, M5, i fissi) o non si legge.
-static inline int fan_ftst(void) { int v; return smc_u8("Ftst", &v) ? -1 : v; }
-static inline int fan_ftst_set(int on) { uint8_t v = (uint8_t)on; return smc_write("Ftst", "ui8 ", &v, 1); }
+// Ftst, on M3 and M4 laptops: at 1 macOS (thermalmonitord) lets go of the fans and manual can be written; at 0 it
+// takes them back within a few seconds. It applies to all fans together: with Ftst at 1 none must be left on
+// automatic, because there it is not proven that anyone drives it.
+// FTST_ABSENT: this Mac has no such key (M1, M2, M5, desktops).
+// FTST_UNREADABLE: the read failed: that is never proof that Ftst is 0. A key seen once is never absent again.
+enum { FTST_ABSENT = -1, FTST_UNREADABLE = -2 };
+static int fan_ftst_known;
+static inline int fan_ftst(void) {
+  uint8_t bytes[32]; SMCKeyInfo info;
+  if (!smc_read(smc_key("Ftst"), bytes, &info)) {
+    fan_ftst_known = 1;
+    return info.dataSize == 1 && info.dataType == smc_key("ui8 ") ? bytes[0] : FTST_UNREADABLE;
+  }
+  if (!smc_result) fan_ftst_known = 1;  // the key exists but its size exceeded the read buffer
+  return smc_result == SMC_NOT_FOUND && !fan_ftst_known ? FTST_ABSENT : FTST_UNREADABLE;
+}
+static inline int fan_ftst_set(int on) {
+  uint8_t v = (uint8_t)on;
+  int r = smc_write("Ftst", "ui8 ", &v, 1);
+  if (!r) fan_ftst_known = 1;
+  return r;
+}
 
-// Rimette la ventola in automatico e aspetta fino a mezzo secondo che l'SMC lo confermi. Se la scrittura
-// fallisce ma la ventola risulta già in automatico, va bene lo stesso.
+// Puts the fan back on automatic and waits up to half a second for the SMC to confirm. If the write
+// fails but the fan already reads as automatic, that is fine too.
 static inline int fan_auto(int f) {
   char k[5], tg[5]; snprintf(tg, sizeof tg, "F%dTg", f);
   uint8_t zero = 0; float none = 0;
   int failed = fan_md_key(f, k);
-  // Da M1 a M4 su una ventola già di Apple non si scrive niente (in modalità 3 la tiene macOS). Su M5 sì, come sempre:
-  // lì scrivere 0 azzera anche un target nostro rimasto dal tentativo di prenderla.
+  // From M1 to M4 nothing is written on a fan already Apple's (in mode 3 macOS holds it). On M5 it is, as always:
+  // there writing 0 also clears a target of ours left over from the attempt to take it.
   if (!failed && fan_md_letter == 'M' && fan_mode(f) == 0) return 0;
   if (!failed) failed = smc_write(k, "ui8 ", &zero, 1);
-  // Da M1 a M4 il target non si azzera da solo: se restasse il nostro, sembrerebbe che Apple la faccia girare così.
+  // From M1 to M4 the target does not clear by itself: if ours stayed, it would look like Apple spins it that way.
   if (!failed && fan_md_letter == 'M') smc_write(tg, "flt ", &none, 4);
   for (int i = 0;; i++) {
     if (fan_mode(f) == 0) return 0;
@@ -183,12 +225,12 @@ static inline int fan_auto(int f) {
   }
 }
 
-// Limiti di ogni ventola, gli ultimi letti bene: se una lettura fallisce si usano questi, così un errore di
-// passaggio non cambia cosa si comanda alla ventola.
+// Limits of each fan, the last ones read correctly: if a read fails these are used, so a passing error
+// does not change what the fan is told.
 static float fan_limits[FAN_MAX_COUNT][2];
 
-// Porta rpm dentro i limiti della ventola. -1 se i limiti non sono mai stati letti bene, o se rpm non è un numero:
-// in quel caso la ventola non va messa in manuale. (Controlli in positivo: un NaN li fallisce.)
+// Brings rpm inside the fan's limits. -1 if the limits were never read correctly, or if rpm is not a number:
+// in that case the fan must not be put in manual. (Positive checks: a NaN fails them.)
 static inline int fan_clamp(int f, float rpm, float *out) {
   float mn, mx;
   if (f < 0 || f >= FAN_MAX_COUNT || isnan(rpm)) return -1;
@@ -201,9 +243,9 @@ static inline int fan_clamp(int f, float rpm, float *out) {
   return 0;
 }
 
-// Ridà la ventola ad Apple, con qualche tentativo. Se l'SMC non lo accetta, prova almeno a metterne il
-// target al massimo: meglio rumorosa che ferma in manuale bassa con il chip caldo. 0 se è in automatico.
-// Senza la chiave della modalità non si scrive niente: la ventola non l'abbiamo mai potuta prendere.
+// Gives the fan back to Apple, with a few attempts. If the SMC does not accept it, it at least tries to set its
+// target to maximum: better loud than stuck in low manual with a hot chip. 0 if it is on automatic.
+// Without the mode key nothing is written: we could never have taken the fan.
 static inline int fan_release(int f) {
   char md[5];
   if (fan_md_key(f, md)) return -1;
@@ -216,28 +258,31 @@ static inline int fan_release(int f) {
   return -1;
 }
 
-// Toglie Ftst, se è a 1: macOS si riprende le ventole. Va fatto subito dopo averle rimesse tutte in automatico. 0 se
-// ora non è a 1; se resta a 1 le ventole non vanno lasciate in automatico (fancurve: release_all).
+// Clears Ftst: macOS takes the fans back. Do it right after putting them all on automatic. 0 only when a read says
+// Ftst is 0, or the Mac has no such key; -1 when it still reads 1, or cannot be read, after three writes: then the
+// fans must not be left on automatic (fancurve: give_back).
 static inline int fan_ftst_clear(void) {
-  for (int i = 0; i < 3 && fan_ftst() == 1; i++) {
+  for (int i = 0;; i++) {
+    int v = fan_ftst();
+    if (v == 0 || v == FTST_ABSENT) return 0;
+    if (i == 3) return -1;
     if (i) usleep(100000);
     fan_ftst_set(0);
   }
-  return fan_ftst() == 1 ? -1 : 0;
 }
 
-// Scrive manuale e target g (già dentro i limiti) e rilegge. 0 ok, -2 se l'SMC non accetta il manuale, -1 se la
-// rilettura non conferma. Non ridà la ventola: lo decide chi chiama.
+// Writes manual and target g (already inside the limits) and re-reads. 0 ok, -2 if the SMC does not accept manual, -1 if
+// the re-read does not confirm. It does not give the fan back: the caller decides.
 static inline int fan_manual_try(int f, float g) {
   char md[5], tg[5]; snprintf(tg, sizeof tg, "F%dTg", f);
   if (fan_md_key(f, md)) return -1;
-  // Prima il target: su M5 l'SMC lo accetta già in automatico e il manuale non parte da 0. Da M1 a M4 no: in automatico
-  // quel target lo scrive Apple, e il nostro rimasto lì sembrerebbe suo.
+  // Target first: on M5 the SMC already accepts it on automatic and manual does not start from 0. Not on M1 to M4: on automatic
+  // Apple writes that target, and ours left there would look like Apple's.
   if (fan_md_letter == 'm') smc_write(tg, "flt ", &g, 4);
   uint8_t one = 1;
   if (smc_write(md, "ui8 ", &one, 1)) return -2;
-  smc_write(tg, "flt ", &g, 4);  // l'esito non conta (su M4 a volte dà errore e il valore passa): decide la rilettura
-  for (int i = 0;; i++) {  // l'SMC può confermare con qualche decimo di ritardo (fino a 0,5 s)
+  smc_write(tg, "flt ", &g, 4);  // the outcome does not count (on M4 it sometimes errors and the value goes through): the re-read decides
+  for (int i = 0;; i++) {  // the SMC may confirm a few tenths late (up to 0.5 s)
     float back;
     if (fan_mode(f) == 1 && !fan_value(f, "Tg", &back) && fabsf(back - g) <= 50) return 0;
     if (i == 5) return -1;
@@ -245,9 +290,9 @@ static inline int fan_manual_try(int f, float g) {
   }
 }
 
-// Ventola in manuale a rpm (limitato tra minimo e massimo). Se qualcosa non va la ridà ad Apple, così non resta mai
-// in manuale con un target sbagliato. 0 ok, -1 errore, -2 se l'SMC non accetta il manuale e la ventola è rimasta ad
-// Apple: sui portatili M3 e M4 macOS la tiene finché Ftst è a 0.
+// Fan in manual at rpm (clamped between minimum and maximum). If anything goes wrong it gives it back to Apple, so it never
+// stays in manual with a wrong target. 0 ok, -1 error, -2 if the SMC does not accept manual and the fan stayed with
+// Apple: on M3 and M4 laptops macOS holds it while Ftst is 0.
 static inline int fan_manual(int f, float rpm) {
   float g;
   char md[5];
@@ -258,8 +303,8 @@ static inline int fan_manual(int f, float rpm) {
   return r;
 }
 
-// Come fan_manual, ma con Ftst a 1: lì la ventola non si ridà, perché in automatico non la comanderebbe nessuno. Se
-// rpm non passa resta in manuale con il massimo scritto (nel dubbio, più rumorosa). -2: la tiene ancora macOS.
+// Like fan_manual, but with Ftst at 1: there the fan is not given back, because on automatic nobody would drive it. If
+// rpm does not go through it stays in manual with the maximum written (when in doubt, louder). -2: macOS still holds it.
 static inline int fan_manual_unlocked(int f, float rpm) {
   float g, mx;
   if (fan_clamp(f, rpm, &g) || fan_clamp(f, 1e9f, &mx)) return -1;

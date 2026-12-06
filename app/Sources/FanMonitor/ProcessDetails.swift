@@ -24,6 +24,8 @@ struct ProcessDetails: Sendable, Equatable {
 
     @MainActor private static var cache: [Key: ProcessDetails] = [:]
 
+    @MainActor static var cachedCount: Int { cache.count }
+
     /// Kept per pid and start time. A pid that no longer holds the listed process gets only the user and the app.
     @MainActor static func of(_ process: ProcessEntry) -> ProcessDetails {
         var details = ProcessDetails(user: userName(process.uid), app: app(process))
@@ -90,28 +92,8 @@ struct ProcessDetails: Sendable, Equatable {
     }
 
     /// Only for the user's own processes: the kernel refuses other users'.
-    static func arguments(of pid: Int32) -> [String]? {
-        var mib = [CTL_KERN, KERN_PROCARGS2, pid]
-        var size = 0
-        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 0 else { return nil }
-        var buffer = [UInt8](repeating: 0, count: size)
-        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 else { return nil }
-        return arguments(procargs: Array(buffer.prefix(size)))
-    }
+    static func arguments(of pid: Int32) -> [String]? { argv(of: pid).map { Array($0.dropFirst()) } }
 
-    /// A KERN_PROCARGS2 buffer holds argc, the executable's path, NUL padding, argv, then the environment.
-    static func arguments(procargs buffer: [UInt8]) -> [String]? {
-        guard buffer.count > 4 else { return nil }
-        let argc = Int(buffer.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) })
-        guard argc > 0 else { return nil }
-        var index = buffer[4...].firstIndex(of: 0) ?? buffer.count
-        while index < buffer.count, buffer[index] == 0 { index += 1 }
-        var argv: [String] = []
-        while argv.count < argc, index < buffer.count {
-            let end = buffer[index...].firstIndex(of: 0) ?? buffer.count
-            argv.append(String(decoding: buffer[index..<end], as: UTF8.self))
-            index = end + 1
-        }
-        return Array(argv.dropFirst())
-    }
+    static func argv(of pid: Int32) -> [String]? { ProcessArguments.argv(of: pid) }
+    static func arguments(procargs buffer: [UInt8]) -> [String]? { ProcessArguments.argv(procargs: buffer).map { Array($0.dropFirst()) } }
 }

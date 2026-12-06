@@ -22,7 +22,31 @@ actor SMCReader {
     func handback() -> FanHandback.Reading {
         if !isOpen { isOpen = csmc_open() == 0 }
         guard isOpen else { return FanHandback.Reading(modes: [], ftst: -1, readable: false) }
-        return FanHandback.Reading(modes: (0..<max(0, csmc_fan_count())).map { csmc_fan_mode($0) }, ftst: csmc_ftst())
+        return FanHandback.reading(count: csmc_fan_count(), ftst: csmc_ftst()) { csmc_fan_mode($0) }
+    }
+
+    /// The shared reader's summary, for the report's sources.
+    @Sendable static func reportSummary() async -> SMCSummary? { await shared.summary() }
+
+    /// What the problem report says about the SMC: raw values, read only.
+    func summary() -> SMCSummary {
+        if !isOpen { isOpen = csmc_open() == 0 }
+        guard isOpen else { return SMCSummary(open: false) }
+        var key = [CChar](repeating: 0, count: 5)
+        let count = csmc_fan_count()
+        let fans = (0..<max(0, count)).map { fan in
+            func value(_ what: String) -> Float? {
+                var out: Float = 0
+                return csmc_fan_value(fan, what, &out) == 0 ? out : nil
+            }
+            return SMCSummary.Fan(
+                minimum: value("Mn"), maximum: value("Mx"), actual: value("Ac"), target: value("Tg"), mode: csmc_fan_mode_raw(fan))
+        }
+        let sensors = readSensors()
+        return SMCSummary(
+            modeKey: csmc_mode_key(&key) == 0 ? String(decoding: key.prefix(4).map { UInt8(bitPattern: $0) }, as: UTF8.self) : nil,
+            ftst: csmc_ftst(), fanCount: count, fans: fans, sensors: sensors.count,
+            answering: sensors.count { $0.value != nil }, hottest: sensors.first.flatMap { $0.value == nil ? nil : $0 })
     }
 
     private func fans() -> [FanReading] {

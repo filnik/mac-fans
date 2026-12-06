@@ -1,0 +1,7 @@
+profile_ac=aggressive
+profile_battery=low-power
+keep_awake=0
+saved_powermode_ac=2
+saved_powermode_battery=-1
+user_powermode_ac=1
+user_powermode_battery=-1

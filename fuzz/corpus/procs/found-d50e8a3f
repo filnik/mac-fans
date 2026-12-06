@@ -1,0 +1,5 @@
+clang	/usr/bin/–lang	-c|f0.c	40	2	3
+clang	/usr/bin/clang	-c|f1.c	40	2	3
+clang	/usr/bin/clang	-c|f2.c	40	"	3
+clang	/usr/bin/clang	-5c|f3.c	40	2	3
+clang	/u

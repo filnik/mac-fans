@@ -10,7 +10,10 @@ swift build -c release --package-path "$PROJECT_DIR"
 BINARY_DIR="$(swift build -c release --package-path "$PROJECT_DIR" --show-bin-path)"
 
 make_bundle "$APP" "$BINARY_DIR/FanMonitor"
-codesign --force --sign - "$APP"
+SIGN=(--sign -)
+sign_sparkle "$APP"
+codesign --force --options runtime --sign - "$APP"
+verify_update_bundle "$APP"
 echo "Built $APP"
 
 if [[ "${1:-}" == "--open" ]]; then

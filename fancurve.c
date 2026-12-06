@@ -1,66 +1,85 @@
-// fancurve: lascia le ventole in automatico finché il chip è tiepido e le alza prima di Apple quando scalda,
-// a piccoli passi. Obiettivo: chip più fresco di quanto lo tenga Apple con i giri più bassi possibili;
-// il massimo solo sotto carico pesante e prolungato. Nel dubbio, più rumoroso.
+// fancurve: leaves the fans on automatic while the chip is lukewarm and raises them before Apple does when it heats up,
+// in small steps. Goal: a chip cooler than Apple keeps it, with the lowest rpm possible;
+// maximum only under heavy, sustained load. When in doubt, louder.
 //
-//   sudo ./install.sh        compila, prova e installa come servizio che parte all'avvio
-//   sudo ./uninstall.sh      lo toglie e rimette le ventole in automatico
-//   sudo ./fancurve          a mano, finché non lo fermi (Ctrl-C o Ctrl-Z); --log FILE per scrivere su file.
-//                            Se il servizio è già attivo esce: due copie litigherebbero sulle ventole.
-//   ./fancurve               senza sudo: legge e dice cosa farebbe, senza scrivere niente
-//   cc -DTEST -o fancurve-test fancurve.c && ./fancurve-test     prova la logica
+//   sudo ./install.sh        builds, tests and installs it as a service that starts at boot
+//   sudo ./uninstall.sh      removes it and puts the fans back on automatic
+//   sudo ./fancurve          by hand, until you stop it (Ctrl-C or Ctrl-Z); --log FILE writes to a file.
+//                            It exits if the service is already running: two copies would fight over the fans.
+//   ./fancurve               without sudo: reads and says what it would do, writes nothing
+//   cc -DTEST -o fancurve-test fancurve.c && ./fancurve-test     runs the logic tests
 //
-// Come parla con l'app Fan Monitor (profili, manuale, socket, file di stato e di storia): PROTOCOL.md.
+// How it talks to the Fan Monitor app (profiles, manual, socket, state and history files): PROTOCOL.md.
 //
-// Temperatura usata: la più alta tra i sensori del chip (core CPU, GPU, punti caldi del SoC), in media
-// mobile su ~30 s. Curva del profilo "moderate": <68 °C automatico Apple · 68-75 2500 · 75-82 3200 · 82-88 4000 ·
-// 88-94 4800 · da 94 massimo. Il profilo "aggressive" parte prima e gira più forte (media su ~15 s); i tre profili
-// Apple (low-power, apple, high-power) lasciano le ventole ad Apple. Un profilo per l'alimentatore, uno per la batteria.
-// Sale subito; scende solo quando la media è sotto la soglia di almeno 4 °C per 3 minuti di fila, o per 1 minuto
-// se nel frattempo è crollata di due livelli o più.
-// Mai sotto Apple: se in automatico Apple fa già girare una ventola almeno quanto la curva, resta a lui. (Una volta
-// in manuale la curva non vede più cosa vorrebbe Apple: da lì in poi conta solo la curva.)
-// Emergenza (per l'utente "max cooling"): se la lettura istantanea resta ≥105 °C per due letture di fila, massimo
-// finché non scende sotto 100.
-// Se i sensori non rispondono (o più di un quarto non risponde o dà valori assurdi) per 3 letture di fila: massimo
-// finché non tornano.
-// Partenza e risveglio (più di 30 s senza letture): 5 letture a 1 s, e il livello viene dalla loro media; nel
-// frattempo resta al più quello di prima dello stop, e scende solo se anche la lettura più alta lo permette: un picco
-// del risveglio non accende le ventole, una sola lettura bassa non le spegne. Dopo 10 s chiude comunque con le
-// letture che ha. Dopo una pausa più breve la lettura nuova pesa in proporzione al tempo passato.
-// Prima che il Mac vada in stop ridà le ventole ad Apple, così non girano in borsa. Al risveglio, anche in DarkWake
-// (che non manda notifiche), riprende entro un secondo.
-// Quando si ferma rimette le ventole in automatico. Se l'SMC non lo accetta, ne mette il target al massimo.
+// Temperature used: the highest of the chip sensors (CPU cores, GPU, SoC hot spots), as a moving average
+// over ~30 s. "moderate" profile curve: <68 °C Apple automatic · 68-75 2500 · 75-82 3200 · 82-88 4000 ·
+// 88-94 4800 · from 94 maximum. The "aggressive" profile starts earlier and runs harder (average over ~15 s); the
+// Apple profile leaves the fans to macOS. One profile for the charger, one for the battery.
+// It steps up at once. It steps down one level at a time, when the average is at least 4 °C under the threshold and the
+// reading itself allows the lower level, and how fast depends on who made the heat (the process name using the most CPU
+// when the curve climbed, if that is a core and a half or more): while it is still at work, one level every 3 minutes;
+// once it is done, at once and then one level every 20 s; with nobody to name the first level after the wait there has
+// always been (3 minutes, or 1 when the average dropped two levels or more), then one every 30 s. The lowest speed is
+// kept 90 s before the fans go back to Apple.
+// Never below Apple: if on automatic Apple already spins a fan at least as fast as the curve, it stays with Apple. (Once
+// in manual the curve no longer sees what Apple would want: from then on only the curve counts.)
+// Emergency (for the user "max cooling"): if the instant reading stays ≥105 °C for two readings in a row, maximum
+// until it drops below 100.
+// If the sensors do not answer (or more than a quarter do not answer or give absurd values) for 3 readings in a row:
+// maximum until they come back.
+// Start and wake (more than 30 s without readings): 5 readings at 1 s, and the level comes from their average; in the
+// meantime it stays at most at the level from before sleep, and drops only if even the highest reading allows it: a
+// wake-up spike does not turn the fans on, a single low reading does not turn them off. After 10 s it closes with the
+// readings it has anyway. After a shorter pause the new reading weighs in proportion to the time passed.
+// Before the Mac goes to sleep it gives the fans back to Apple, so they do not spin in a bag. On wake, also in DarkWake
+// (which sends no notifications), it resumes within a second.
+// When it stops it puts the fans back on automatic. If the SMC does not accept that, it sets their target to maximum.
+// Quiet during calls (the app's "quiet" command): fans to Apple and automatic power mode as long as the app
+// renews it; emergency and silent sensors still go to maximum.
+// Energy choices are queued independently of fan control. Only quiet can temporarily use Automatic instead.
 #include "smc.h"
 #include <math.h>
+#include <errno.h>
+// The service's version and build, for the app to tell an old service from its own. The build passes them
+// (install.sh and the app's release script read them from app/scripts/bundle.sh); built by hand it is "dev", build 0.
+#ifndef FANCURVE_VERSION
+#define FANCURVE_VERSION "dev"
+#endif
+#ifndef FANCURVE_BUILD
+#define FANCURVE_BUILD 0
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
-// --- Profili e curve --------------------------------------------------------------------------------------------
-// L'ordine è quello di PROTOCOL.md: l'indice finisce nei file di storia.
-enum { P_LOW, P_APPLE, P_HIGH, P_MODERATE, P_AGGRESSIVE, NPROFILES };
-static const char *const PROFILE_ID[NPROFILES] = {"low-power", "apple", "high-power", "moderate", "aggressive"};
+// --- Profiles and curves ----------------------------------------------------------------------------------------
+// The order is the one in PROTOCOL.md: the index ends up in the history files.
+enum { P_APPLE = 1, P_MODERATE = 3, P_AGGRESSIVE, NPROFILES };  // 0 and 2 are retired ring IDs
+static const char *const PROFILE_ID[NPROFILES] = {[P_APPLE]="apple", [P_MODERATE]="moderate", [P_AGGRESSIVE]="aggressive"};
 int profile_index(const char *id) {
-  for (int p = 0; p < NPROFILES; p++) if (!strcmp(id, PROFILE_ID[p])) return p;
+  for (int p = 0; p < NPROFILES; p++) if (PROFILE_ID[p] && !strcmp(id, PROFILE_ID[p])) return p;
   return -1;
 }
 
-enum { NLEVELS = 6, LEVEL_MAX = NLEVELS, HYST = 4, HOLD = 180, HOLD_FAR = 60, GAP = 30, MAX_FAILS = 3, HOT_READS = 2, WARM = 5,
-       WARM_MAX_S = 10 };
-// rpm: 0 = automatico Apple, -1 = massimo della ventola. keep: quanto resta della media vecchia dopo un campione a 5 s
-// (5/6 = media su ~30 s, 2/3 = su ~15 s).
+enum { NLEVELS = 6, LEVEL_MAX = NLEVELS, HYST = 4, HOLD = 180, HOLD_FAR = 60, HOLD_LAST = 90, STEP = 20, STEP_SLOW = 30, GAP = 30,
+       MAX_FAILS = 3, HOT_READS = 2, WARM = 5, WARM_MAX_S = 10 };
+// Who is behind the heat, for the way down (down_wait). DOWN_SLOW: nobody to name (diffuse load, DarkWake, a process
+// that could not be told); DOWN_HOLD: the responsible process is still at work; DOWN_FAST: it is done.
+enum { DOWN_SLOW, DOWN_HOLD, DOWN_FAST };
+// rpm: 0 = Apple automatic, -1 = the fan's maximum. keep: how much of the old average is left after a 5 s sample
+// (5/6 = average over ~30 s, 2/3 = over ~15 s).
 typedef struct { float thresh[NLEVELS - 1], rpm[NLEVELS], keep; } Curve;
 static const Curve MODERATE = {{68, 75, 82, 88, 94}, {0, 2500, 3200, 4000, 4800, -1}, 5.0f / 6.0f};
 static const Curve AGGRESSIVE = {{62, 68, 74, 80, 86}, {0, 2800, 3500, 4300, 5000, -1}, 2.0f / 3.0f};
 static const float EMERG_ON = 105, EMERG_OFF = 100;
 
-// Curva del profilo; NULL per i tre profili Apple, che non toccano le ventole.
+// The profile's curve; NULL for the Apple profile.
 const Curve *profile_curve(int p) { return p == P_MODERATE ? &MODERATE : p == P_AGGRESSIVE ? &AGGRESSIVE : NULL; }
-// Curva con cui si tiene la media anche quando il profilo non ne ha una: la media serve comunque (tenere sveglio il
-// Mac, manuale, storia).
+// The curve used to keep the average even when the profile has none: the average is still needed (keeping the Mac
+// awake, manual, history).
 const Curve *tracking_curve(int p) { return p == P_AGGRESSIVE ? &AGGRESSIVE : &MODERATE; }
-// Curva che comanda le ventole adesso. In DarkWake (Power Nap, dark = 1) i profili Apple usano quella di moderate con
-// tutte le sue sicurezze: è proprio lì che macOS tiene le ventole ferme sotto carico, fino al Thermal Emergency Sleep.
+// The curve that drives the fans now. In DarkWake (Power Nap, dark = 1) the Apple profile uses the moderate one with
+// all its safeguards: that is exactly where macOS keeps the fans still under load, until Thermal Emergency Sleep.
 const Curve *running_curve(int p, int dark) { const Curve *c = profile_curve(p); return !c && dark ? &MODERATE : c; }
 
 static int level_for(const Curve *c, float t) {
@@ -69,7 +88,7 @@ static int level_for(const Curve *c, float t) {
   return l;
 }
 
-// Livello nuovo dato quello attuale: sale subito, scende con isteresi.
+// New level given the current one: steps up at once, steps down with hysteresis.
 int next_level(const Curve *c, int cur, float t) {
   int up = level_for(c, t), down = level_for(c, t + HYST);
   if (up > cur) return up;
@@ -77,83 +96,113 @@ int next_level(const Curve *c, int cur, float t) {
   return cur;
 }
 
-// Quanto aspettare prima di scendere: HOLD, oppure HOLD_FAR se la media chiede già due livelli o più sotto. L'attesa
-// serve a non oscillare vicino a una soglia, non a tenere il massimo dopo un crollo di 30 °C a carico finito.
-int hold_for(const Curve *c, int cur, float t) { return cur - next_level(c, cur, t) >= 2 ? HOLD_FAR : HOLD; }
-
-// Come next_level, ma scende solo se il livello più basso resta valido per tutta l'attesa (hold_for), contata
-// sempre dalla prima richiesta di scendere: se la media risale e il salto torna di un livello solo, vale di nuovo
-// HOLD dallo stesso inizio. *low_since è l'istante di quella prima richiesta (0 = nessuna).
-int held_level(const Curve *c, int cur, float t, double now, double *low_since) {
-  int cand = next_level(c, cur, t);
-  if (cand >= cur) { *low_since = 0; return cand; }
-  if (*low_since == 0) *low_since = now;
-  if (now - *low_since >= hold_for(c, cur, t)) { *low_since = 0; return cand; }
-  return cur;
-}
-
-// Media mobile esponenziale: su circa 30 s per "moderate" (con un campione ogni 5 s quello nuovo pesa 1/6), su circa
-// 15 s per "aggressive" (pesa 1/3). Se dall'ultimo sono passati dt secondi (pausa, letture fallite) pesa quanto
-// avrebbero pesato i campioni mancati.
+// Exponential moving average: about 30 s for "moderate" (with a sample every 5 s the new one weighs 1/6), about
+// 15 s for "aggressive" (weighs 1/3). If dt seconds have passed since the last one (pause, failed readings) it weighs
+// as much as the missed samples would have.
 float smooth(const Curve *c, float avg, float t, double dt) { return avg + (t - avg) * (1 - powf(c->keep, (float)(dt / 5))); }
 
 typedef struct {
-  const Curve *c;    // curva in uso (mai NULL: con i profili Apple serve solo per la media)
-  int level;         // livello della curva, 0..NLEVELS-1
-  float avg;         // media mobile (valida finita la ripartenza)
-  double low_since;  // per l'attesa prima di scendere
-  double last;       // istante dell'ultima lettura buona (orologio monotono, conta anche durante lo stop)
-  int warm;          // letture raccolte dall'ultima ripartenza; da WARM in poi la media è pronta
-  float wsum, wmax;  // somma e massimo di quelle letture
-  int wfrom;         // livello all'inizio della ripartenza: durante la ripartenza non si va sopra
-  double wstart;     // istante della prima lettura della ripartenza
-  int hot;           // letture di fila sopra EMERG_ON
-  int emergency;     // 1 = massimo per temperatura
-  int fails;         // letture fallite di fila
+  const Curve *c;    // curve in use (never NULL: with the Apple profile it is only for the average)
+  int level;         // curve level, 0..NLEVELS-1
+  float avg;         // moving average (valid once the restart is over)
+  double low_since;  // since when the average has been asking for a lower level (0 = it is not)
+  double last_down;  // when the last level was given up (0 = none since the last climb)
+  int mode;          // DOWN_*: set by the caller before step()
+  int climbed;       // step() raised the level, or took it from a new curve: the caller looks for who is responsible
+  double last;       // time of the last good reading (monotonic clock, counts during sleep too)
+  int warm;          // readings collected since the last restart; from WARM on the average is ready
+  float wsum, wmax;  // sum and maximum of those readings
+  int wfrom;         // level at the start of the restart: during the restart it never goes above it
+  double wstart;     // time of the first reading of the restart
+  int hot;           // consecutive readings above EMERG_ON
+  int emergency;     // 1 = maximum because of temperature
+  int fails;         // consecutive failed readings
 } State;
 
-// Partenza: livello 0 (automatico Apple) finché la ripartenza non ha le sue WARM letture.
+// Start: level 0 (Apple automatic) until the restart has its WARM readings.
 void start(State *s, const Curve *c, double now) { memset(s, 0, sizeof *s); s->c = c; s->last = now; }
 
-// 1 mentre raccoglie le letture della ripartenza: il ciclo legge ogni secondo invece che ogni 5.
+// 1 while it collects the restart readings: the loop reads every second instead of every 5.
 int warming(const State *s) { return s->warm < WARM; }
 
-// Cambio di profilo: il livello della curva nuova viene dalla media di adesso, senza isteresi né attese (le soglie
-// sono altre: il livello di prima non dice niente).
+// Profile change: the new curve's level comes from the current average, with no hysteresis or wait (the thresholds
+// are different: the previous level means nothing).
 void use_curve(State *s, const Curve *c) {
   if (s->c == c) return;
-  s->c = c; s->low_since = 0;
+  s->c = c; s->low_since = 0; s->last_down = 0; s->climbed = 1;
   if (!warming(s)) s->level = level_for(c, s->avg);
 }
 
-// Un passo per lettura. t = temperatura più alta letta ora (< 0 se i sensori non hanno risposto).
-// Ritorna il livello da applicare: 0..NLEVELS-1, oppure LEVEL_MAX per il massimo.
+// Since when the wait for the next step down has been running (0 = no step is pending): from the request, or from
+// the previous step if that came later.
+double down_since(const State *s) { return s->low_since == 0 ? 0 : s->low_since > s->last_down ? s->low_since : s->last_down; }
+
+// How long the request to step down must have lasted before one level is given up (never more than one at a time: no
+// jump from maximum to off). The wait is there to avoid oscillating near a threshold, not to keep the maximum on a
+// cold chip once the load is gone.
+// - DOWN_HOLD, the responsible process is still at work: HOLD above the lowest speed, however far the average has dropped.
+//   Long builds have cool phases, and the fans should still be there when the next hot one starts; but a process that
+//   is busy without heating the chip (one thread, efficiency cores) must not pin them for ever, so they still come
+//   down, at the pace of the old wait and never faster than before.
+// - the last level, the lowest speed before the fans go back to Apple: HOLD_LAST, whoever made the heat.
+// - DOWN_FAST, the responsible process is done: the first level at once, then one every STEP seconds.
+// - DOWN_SLOW, nobody to name: the first level after the wait there has always been (HOLD for a single level,
+//   HOLD_FAR when the average asks two or more lower), so until then the fans are never quieter than they used to
+//   be; then one level every STEP_SLOW seconds for the rest of that descent (the request has not stopped since the
+//   level before was given up).
+int down_wait(const State *s) {
+  int far = s->level - next_level(s->c, s->level, s->avg) >= 2;
+  int going = s->low_since > 0 && s->low_since <= s->last_down;
+  if (s->level == 1) return HOLD_LAST;
+  if (s->mode == DOWN_HOLD) return HOLD;
+  if (s->mode == DOWN_FAST) return s->last_down > 0 ? STEP : 0;
+  return going ? STEP_SLOW : far ? HOLD_FAR : HOLD;
+}
+
+// The level after this reading, with the average already updated. Up at once, to wherever the average asks. Down one
+// level, when the average has asked for less (next_level, with its hysteresis) for the whole wait (down_wait) and the
+// reading of this cycle allows the lower level too: never below what the chip asks for right now. If the average
+// climbs back above the threshold minus the hysteresis the request is over, and a new one starts from scratch.
+static int come_down(State *s, float t, double now) {
+  int cand = next_level(s->c, s->level, s->avg);
+  if (cand > s->level) { s->low_since = 0; s->last_down = 0; s->climbed = 1; return cand; }
+  if (cand == s->level) { s->low_since = 0; return cand; }
+  if (s->low_since == 0) s->low_since = now;
+  if (now - down_since(s) < down_wait(s)) return s->level;
+  if (level_for(s->c, t) >= s->level) return s->level;
+  s->last_down = now;
+  return s->level - 1;
+}
+
+// One step per reading. t = highest temperature read now (< 0 if the sensors did not answer).
+// Returns the level to apply: 0..NLEVELS-1, or LEVEL_MAX for the maximum.
 int step(State *s, float t, double now) {
   if (t < 0) {
-    s->low_since = 0;  // un buco di letture interrompe i 3 minuti prima di scendere; la serie dei 105 °C invece resta
+    s->low_since = 0;  // a gap in readings interrupts the 3 minutes before stepping down; the 105 °C streak instead stays
     if (++s->fails >= MAX_FAILS) return LEVEL_MAX;
     return s->emergency ? LEVEL_MAX : s->level;
   }
   s->fails = 0;
-  if (now - s->last > GAP) {  // risveglio, o un lungo buco di letture: si riparte
+  if (now - s->last > GAP) {  // wake, or a long gap in readings: restart
     s->warm = 0; s->wsum = 0; s->wmax = 0; s->wfrom = s->level; s->hot = 0;
   }
   if (s->warm < WARM) {
-    // Ripartenza: il livello viene dalla media delle prime WARM letture. Intanto resta al più quello di prima
-    // (un picco del risveglio non accende le ventole) e scende solo quanto permette la lettura più alta (se il chip
-    // si è raffreddato durante lo stop si torna subito giù, ma una sola lettura bassa non spegne le ventole).
+    // Restart: the level comes from the average of the first WARM readings. Meanwhile it stays at most at the previous
+    // one (a wake-up spike does not turn the fans on) and drops only as much as the highest reading allows (if the chip
+    // cooled down during sleep it goes straight back down, but a single low reading does not turn the fans off).
     if (s->warm == 0) s->wstart = now;
     s->wsum += t; s->warm++;
     if (t > s->wmax) s->wmax = t;
-    if (s->warm == WARM || now - s->wstart >= WARM_MAX_S) {  // letture intermittenti: non si aspetta all'infinito
-      s->avg = s->wsum / s->warm; s->level = level_for(s->c, s->avg); s->low_since = 0; s->warm = WARM;
+    if (s->warm == WARM || now - s->wstart >= WARM_MAX_S) {  // intermittent readings: it does not wait forever
+      s->avg = s->wsum / s->warm; s->level = level_for(s->c, s->avg); s->low_since = 0; s->last_down = 0; s->warm = WARM;
+      s->climbed = 1;
     } else {
       int l = level_for(s->c, s->wmax);
       s->level = l < s->wfrom ? l : s->wfrom;
     }
   } else {
     s->avg = smooth(s->c, s->avg, t, now - s->last);
-    s->level = held_level(s->c, s->level, s->avg, now, &s->low_since);
+    s->level = come_down(s, t, now);
   }
   s->last = now;
   if (t >= EMERG_ON) { if (++s->hot >= HOT_READS) s->emergency = 1; }
@@ -161,52 +210,60 @@ int step(State *s, float t, double now) {
   return s->emergency ? LEVEL_MAX : s->level;
 }
 
-// Cosa fare di una ventola in modalità mode (0 auto, 1 manuale, -1 non letta) con target tg, se la curva vuole want:
-// 0 = è già a posto, 2 = resta ad Apple, che in automatico la fa già girare almeno quanto la curva (nel dubbio,
-// più rumoroso), 1 = va scritto. Un target non leggibile (NaN, infinito) non prova niente: si scrive.
-// unlocked: Ftst è a 1 (vedi take_step), macOS ha lasciato le ventole e in automatico non resta nessuna.
+// What to do with a fan in mode `mode` (0 auto, 1 manual, -1 not read) with target tg, if the curve wants `want`:
+// 0 = already fine, 2 = stays with Apple, which on automatic already spins it at least as fast as the curve (when in
+// doubt, louder), 1 = must be written. An unreadable target (NaN, infinity) proves nothing: write it.
+// unlocked: Ftst is not proven 0 (it is 1, or cannot be read: see take_step). macOS may have let go of the fans, so
+// none stays on automatic, and a mode that cannot be read is written again instead of trusted.
 int fan_decision(int mode, float tg, float want, int unlocked) {
   if (!isfinite(tg)) return 1;
-  if (mode < 0 && tg >= want - 50) return 0;  // Apple o noi, gira già almeno così: non la si abbassa alla cieca
+  // Apple or us, it already spins at least this fast: not lowered blindly
+  if (mode < 0 && tg >= want - 50 && !unlocked) return 0;
   if (mode == 1 && fabsf(tg - want) <= 50) return 0;
   if (mode == 0 && tg >= want - 50 && !unlocked) return 2;
   return 1;
 }
 
-// --- Ventole che macOS non cede ----------------------------------------------------------------------------------
-// Sui portatili M3 e M4 macOS (thermalmonitord) tiene le ventole: il manuale si scrive solo dopo aver messo la chiave
-// Ftst a 1 e atteso qualche secondo che le lasci. Se entro UNLOCK_MAX secondi non le lascia (sotto carico pesante può
-// non farlo), o se si riprende più di LOST_MAX volte in LOST_WINDOW secondi una ventola che comandavamo, per YIELD_FOR
-// secondi le ventole restano ad Apple: non ci si contende le ventole con macOS. Tranne quando servono al massimo
-// (top): lì la pausa non si prende mai, si ridà tutto e si riprova dal giro dopo.
-// Una ventola rifiutata risulta in errore nello stato: subito se Ftst non c'è, dopo UNLOCK_GRACE secondi se c'è (lo
-// sblocco normale ne dura circa 4).
+// --- Fans that macOS does not give up ----------------------------------------------------------------------------
+// On M3 and M4 laptops macOS (thermalmonitord) holds the fans: manual is written only after setting the key Ftst to 1
+// and waiting a few seconds for it to let go. If within UNLOCK_MAX seconds it does not let go (under heavy load it may
+// not), or if a fan we were driving is taken back more than LOST_MAX times in LOST_WINDOW seconds, the fans stay with
+// Apple for YIELD_FOR seconds: we do not fight macOS over the fans. Except when they are needed at maximum (top): there
+// the pause is never taken, everything is given back and it tries again on the next cycle.
+// A refused fan shows as an error in the state: at once if Ftst is missing, after UNLOCK_GRACE seconds if it is there
+// (a normal unlock takes about 4).
 enum { UNLOCK_MAX = 30, UNLOCK_GRACE = 10, YIELD_FOR = 600, LOST_MAX = 3, LOST_WINDOW = 300 };
 enum { TAKE_NONE, TAKE_UNLOCK, TAKE_WAIT, TAKE_YIELD };
-// fast: c'è Ftst, si riprova ogni secondo (macOS cede in pochi secondi); senza, ogni giro normale.
-typedef struct { int waiting, lost, fast; double since, until, first; } Take;
-// Dopo aver provato a comandare le ventole. refused: almeno una non ha accettato il manuale; ftst: valore della chiave
-// (-1 se non c'è). TAKE_UNLOCK: mettere Ftst a 1; TAKE_WAIT: riprovare al giro dopo; TAKE_YIELD: ridare tutto ad Apple.
+// fast: the Mac has Ftst, it retries every second (macOS lets go within a few seconds); without it, every normal cycle.
+// asked: Ftst was set to 1 in this wait (the caller sets it when the write went through).
+// lost_at: when the last fans were taken back by macOS, at most LOST_MAX of them (lost).
+typedef struct { int waiting, lost, fast, asked; double since, until, lost_at[LOST_MAX]; } Take;
+// After trying to drive the fans. refused: at least one did not accept manual; ftst: value of the key (fan_ftst).
+// TAKE_UNLOCK: set Ftst to 1; TAKE_WAIT: retry on the next cycle; TAKE_YIELD: give everything back to Apple.
+// The unlock is asked for whenever Ftst reads 0 and was not set in this wait: also after a first read that failed,
+// or a write that did not go through. Once set it is not set again in the same wait, even if the fans were given back.
 int take_step(Take *t, int refused, int ftst, int top, double now) {
   if (!refused) { t->waiting = 0; return TAKE_NONE; }
-  if (!t->waiting) { t->waiting = 1; t->fast = ftst >= 0; t->since = now; return ftst == 0 ? TAKE_UNLOCK : TAKE_WAIT; }
-  if (now - t->since < UNLOCK_MAX) return TAKE_WAIT;
-  t->waiting = 0; t->until = top ? 0 : now + YIELD_FOR;
-  return TAKE_YIELD;
+  if (!t->waiting) { t->waiting = 1; t->asked = 0; t->fast = ftst != FTST_ABSENT; t->since = now; }
+  else if (now - t->since >= UNLOCK_MAX) { t->waiting = 0; t->until = top ? 0 : now + YIELD_FOR; return TAKE_YIELD; }
+  return ftst == 0 && !t->asked ? TAKE_UNLOCK : TAKE_WAIT;
 }
-// Una ventola che comandavamo è tornata in automatico da sola. 1 se è successo troppe volte: ridare tutto ad Apple.
+// A fan we were driving went back to automatic by itself. 1 if it is the fourth time within LOST_WINDOW seconds,
+// counted back from now (not from the first one): give everything back to Apple.
 int take_lost(Take *t, double now) {
-  if (t->lost == 0 || now - t->first > LOST_WINDOW) { t->first = now; t->lost = 0; }
-  if (++t->lost <= LOST_MAX) return 0;
-  t->lost = 0; t->waiting = 0; t->until = now + YIELD_FOR;
-  return 1;
+  int recent = 0;
+  for (int i = 0; i < t->lost; i++) recent += now - t->lost_at[i] <= LOST_WINDOW;
+  if (recent >= LOST_MAX) { t->lost = 0; t->waiting = 0; t->until = now + YIELD_FOR; return 1; }
+  if (t->lost == LOST_MAX) { memmove(t->lost_at, t->lost_at + 1, (LOST_MAX - 1) * sizeof *t->lost_at); t->lost--; }
+  t->lost_at[t->lost++] = now;
+  return 0;
 }
 
-// Lettura dei sensori, un valore alla volta: tiene il più caldo tra quelli plausibili (10-130 °C). Un sensore che non
-// risponde, o che dà 130 °C o più o un non-numero (NaN, più o meno infinito), conta come guasto. Uno a 10 °C o meno è
-// spento: su M2 Pro/Max, M3 e M4 i sensori dei core fermi stanno a 0 o a pochi gradi sopra o sotto, anche un terzo di
-// tutti insieme. La lettura fallisce (-1) con più di un quarto di guasti, perché i più caldi potrebbero essere proprio
-// quelli, o con meno di un terzo di sensori vivi.
+// Sensor reading, one value at a time: keeps the hottest among the plausible ones (10-130 °C). A sensor that does not
+// answer, or gives 130 °C or more or a non-number (NaN, plus or minus infinity), counts as faulty. One at 10 °C or less
+// is off: on M2 Pro/Max, M3 and M4 the sensors of idle cores sit at 0 or a few degrees above or below, even a third of
+// them at once. The reading fails (-1) with more than a quarter faulty, because the hottest might be exactly those,
+// or with fewer than a third of the sensors alive.
 typedef struct { float max; int idx, bad, off, n; } Reading;
 static const Reading READING_START = {-1, -1, 0, 0, 0};
 void reading_add(Reading *r, int ok, float x, int i) {
@@ -220,12 +277,12 @@ float reading_result(const Reading *r) {
   int live = reading_live(r);
   return live == 0 || r->bad * 4 > r->n || live * 3 < r->n ? -1 : r->max;
 }
-// I sensori spenti di un Mac sono sempre quelli. base = i vivi alla prima lettura buona: se poi scendono sotto la metà,
-// l'SMC sta dando 0 su sensori che prima rispondevano, forse proprio i più caldi, e la lettura non vale.
+// The off sensors of a Mac are always the same ones. base = the live ones at the first good reading: if they then fall
+// below half, the SMC is giving 0 on sensors that used to answer, maybe the hottest, and the reading is not valid.
 int reading_lost(const Reading *r, int base) { return reading_live(r) * 2 < base; }
 
-// Lista dei sensori dopo una scansione: quelli trovati ora e, se la scansione ha avuto errori, anche quelli della
-// lista vecchia che questa volta mancano, così un errore di passaggio non toglie un sensore. out: nnew + nold posti.
+// Sensor list after a scan: those found now and, if the scan had errors, also those of the old list that are missing
+// this time, so a passing error does not remove a sensor. out: nnew + nold slots.
 int merge_keys(const uint32_t *old, int nold, const uint32_t *found, int nfound, int errors, uint32_t *out) {
   int n = 0;
   for (int i = 0; i < nfound; i++) out[n++] = found[i];
@@ -238,54 +295,98 @@ int merge_keys(const uint32_t *old, int nold, const uint32_t *found, int nfound,
   return n;
 }
 
-// --- Manuale ----------------------------------------------------------------------------------------------------
-// L'utente fissa le ventole a una percentuale della corsa di ciascuna, per un tempo o finché non torna indietro.
-// until: scadenza sull'orologio monotono, che conta anche lo stop (0 = nessuna); until_wall: la stessa, come ora
-// Unix, per l'app. hold_max: il manuale è finito per emergenza e il massimo resta finché l'emergenza non passa,
-// anche con un profilo Apple (che di suo non avrebbe un massimo nostro).
-typedef struct { int active, percent; double until, until_wall; int hold_max; } Manual;
+// --- Manual -----------------------------------------------------------------------------------------------------
+// The user pins the fans to a percentage of each one's travel, for a time or until they go back.
+// until: expiry on the monotonic clock, which counts sleep too (0 = none); until_wall: the same, as Unix time, for the
+// app.
+typedef struct { int active, percent; double until, until_wall; } Manual;
 enum { ACT_APPLE, ACT_CURVE, ACT_MAX, ACT_MANUAL };
-// Eventi, nell'ordine di PROTOCOL.md: il numero finisce in events.ring.
+// Events, in PROTOCOL.md order: the number ends up in events.ring. A wake with argument WAKE_NO_SLEEP closes a
+// sleep that was announced and never came.
+enum { WAKE_NO_SLEEP = 1 };
 enum { EV_NONE = -1, EV_PROFILE, EV_MANUAL_ON, EV_MANUAL_OFF, EV_MANUAL_OFF_MAX, EV_MAX_ON, EV_MAX_OFF, EV_SLEEP,
-       EV_WAKE, NEVENTS };
+       EV_WAKE, EV_QUIET_ON, EV_QUIET_OFF, NEVENTS };
 static const char *const EVENT_ID[NEVENTS] = {"profile", "manual_on", "manual_off", "manual_off_max_cooling",
-                                              "max_cooling_on", "max_cooling_off", "sleep", "wake"};
+                                              "max_cooling_on", "max_cooling_off", "sleep", "wake", "quiet_on", "quiet_off"};
 
 void manual_on(Manual *m, int percent, int seconds, double now, double wall) {
   m->active = 1; m->percent = percent;
   m->until = seconds > 0 ? now + seconds : 0;
   m->until_wall = seconds > 0 ? wall + seconds : 0;
 }
-// 1 se era attivo.
+// 1 if it was active.
 int manual_off(Manual *m) { int was = m->active; m->active = 0; return was; }
 
 float manual_rpm(float mn, float mx, int percent) { return mn + (float)percent / 100 * (mx - mn); }
 
-// Dopo step(): cosa fare delle ventole in questo giro (ACT_*). has_curve: c'è una curva che comanda (running_curve).
-// *ended = EV_MANUAL_OFF se il manuale finisce qui perché il tempo è scaduto, EV_MANUAL_OFF_MAX se lo chiude
-// l'emergenza; altrimenti resta com'è. L'emergenza si guarda per prima: se il tempo scade nello stesso giro della
-// seconda lettura a 105 °C vale lei, con il suo massimo. Sensori muti in manuale: massimo finché non tornano, poi di
-// nuovo il manuale. In DarkWake (dark) il manuale è sospeso: comanda la curva, a qualunque temperatura, perché dal
-// DarkWake il Mac torna a dormire senza avvisare e le ventole resterebbero forzate in borsa (o ferme sotto carico).
-// Riprende al risveglio completo, se il suo tempo non è scaduto.
-int decide(Manual *m, const State *s, int has_curve, int dark, double now, int *ended) {
-  if (m->active && s->emergency && !dark) { m->active = 0; m->hold_max = 1; *ended = EV_MANUAL_OFF_MAX; }
+// A fan's rpm as the SMC gives it: a number no fan reaches (or not a number) is a broken reading, not a speed.
+int rpm_plausible(float rpm) { return rpm >= 0 && rpm < 100000; }
+// The fans' rpm for the log, "a/b/c" (always the first two): never past the n bytes of buf, whatever the values.
+void rpm_text(char *buf, size_t n, const float *rpm, int nfans) {
+  size_t at = 0;
+  if (n) buf[0] = 0;
+  for (int f = 0; f < (nfans < 2 ? 2 : nfans); f++) {
+    int w = at < n ? snprintf(buf + at, n - at, "%s%.0f", f ? "/" : "", rpm[f]) : -1;
+    if (w < 0 || (size_t)w >= n - at) { if (at < n) buf[at] = 0; return; }  // no room for this one: it stops here
+    at += (size_t)w;
+  }
+}
+
+// After step(): what to do with the fans in this cycle (ACT_*). has_curve: there is a curve in charge (running_curve).
+// *ended = EV_MANUAL_OFF if manual ends here because its time ran out, EV_MANUAL_OFF_MAX if emergency closes it;
+// otherwise it stays as it is. Emergency is looked at first: if the time runs out in the same cycle as the second
+// reading at 105 °C, emergency wins, with its maximum. Silent sensors in manual: maximum until they come back, then
+// manual again. In DarkWake (dark) manual is suspended: the curve drives, at any temperature, because from DarkWake
+// the Mac goes back to sleep without warning and the fans would stay forced in a bag (or still under load).
+// It resumes at full wake, if its time has not run out.
+// Emergency and silent sensors lead to maximum whatever else is going on: with a curve, with manual, in quiet (where
+// curve and manual are suspended and the fans go to Apple) and with an Apple profile too, which has no curve of ours
+// (decided on 5 Dec 2026: before, an Apple profile had no maximum of its own). In DarkWake quiet does not count:
+// the curve drives there. The caller leaves a Mac without fans out of all this.
+int decide(Manual *m, const State *s, int has_curve, int dark, int quiet, double now, int *ended) {
+  if (m->active && s->emergency && !dark) { m->active = 0; *ended = EV_MANUAL_OFF_MAX; }
   if (m->active && m->until > 0 && now >= m->until) { m->active = 0; *ended = EV_MANUAL_OFF; }
-  if (!s->emergency) m->hold_max = 0;
-  if (m->active && !dark) return s->fails >= MAX_FAILS ? ACT_MAX : ACT_MANUAL;
-  if (!has_curve) return m->hold_max ? ACT_MAX : ACT_APPLE;
   if (s->emergency || s->fails >= MAX_FAILS) return ACT_MAX;
+  if (m->active && !dark && !quiet) return ACT_MANUAL;
+  if (!has_curve || (quiet && !dark)) return ACT_APPLE;
   return s->c->rpm[s->level] == 0 ? ACT_APPLE : ACT_CURVE;
 }
 
-// --- Tenere sveglio il Mac mentre è caldo -------------------------------------------------------------------------
-// Con la media da AWAKE_ON in su si tiene sveglio; si lascia quando resta sotto AWAKE_OFF per HOLD secondi di fila.
-// allowed = impostazione accesa e alimentatore collegato: senza, si lascia subito.
+// --- Quiet during calls --------------------------------------------------------------------------------------------
+// The app asks for it for a time (QUIET_MIN..QUIET_MAX seconds) and renews it while the call lasts: if the app dies
+// nobody renews it, and at expiry everything goes back as it was. It is not a profile and is not saved: after a reboot
+// it is gone. until: expiry on the monotonic clock (counts sleep too); until_wall: the same as Unix time, for the app.
+enum { QUIET_MIN = 30, QUIET_MAX = 600 };
+typedef struct { int active; double until, until_wall; } Quiet;
+// 1 if it starts here, 0 if it was already active and is only renewed.
+int quiet_on(Quiet *q, int seconds, double now, double wall) {
+  int was = q->active;
+  q->active = 1; q->until = now + seconds; q->until_wall = wall + seconds;
+  return !was;
+}
+// 1 if it was active.
+int quiet_off(Quiet *q) { int was = q->active; q->active = 0; return was; }
+// 1 if it expires here.
+int quiet_expired(Quiet *q, double now) { return q->active && now >= q->until ? quiet_off(q) : 0; }
+// 1 if in this cycle it is quiet that leaves the fans to Apple: without it, the curve or manual would drive.
+int quiet_rules(int quiet, int dark, int act, int has_curve, int manual) {
+  return quiet && !dark && act == ACT_APPLE && (has_curve || manual);
+}
+
+// --- Keeping the Mac awake while it is hot ------------------------------------------------------------------------
+// From an average of AWAKE_ON up it keeps the Mac awake; it lets go when the average stays under AWAKE_OFF for HOLD
+// seconds in a row. allowed (awake_allowed): without, it lets go at once.
 static const float AWAKE_ON = 68, AWAKE_OFF = 64;
+// On battery only while the charge is above AWAKE_BATTERY percent (percent < 0 = not known, which is not above): a
+// build must be able to finish with the fans running, but not to empty the battery. Never in DarkWake.
+enum { AWAKE_BATTERY = 20 };
+int awake_allowed(int enabled, int dark, int on_battery, int percent) {
+  return enabled && !dark && (!on_battery || percent > AWAKE_BATTERY);
+}
 typedef struct { int active; double low_since; } Awake;
 int awake_step(Awake *a, int allowed, int avg_ok, float avg, double now) {
   if (!allowed) { a->active = 0; a->low_since = 0; return 0; }
-  if (!avg_ok) return a->active;  // ripartenza: la media non c'è ancora, resta com'è
+  if (!avg_ok) return a->active;  // restart: the average is not there yet, stays as it is
   if (avg >= AWAKE_ON) { a->active = 1; a->low_since = 0; }
   else if (a->active && avg < AWAKE_OFF) {
     if (a->low_since == 0) a->low_since = now;
@@ -294,67 +395,78 @@ int awake_step(Awake *a, int allowed, int avg_ok, float avg, double now) {
   return a->active;
 }
 
-// --- Impostazioni e modalità energetica ----------------------------------------------------------------------------
-// Indice 0 = alimentatore, 1 = batteria.
-typedef struct { int profile[2], keep_awake, saved_powermode[2]; } Settings;
-static const Settings SETTINGS_DEFAULT = {{P_MODERATE, P_MODERATE}, 1, {-1, -1}};
+// --- Settings and power mode ---------------------------------------------------------------------------------------
+// Index 0 = charger, 1 = battery.
+// A saved mode belongs to a call. A user choice belongs to macOS once confirmed.
+// pending distinguishes a durable, unconfirmed command from a choice changed in System Settings while we were down.
+typedef struct { int profile[2], keep_awake, saved_powermode[2], user_powermode[2], pending[2]; } Settings;
+static const Settings SETTINGS_DEFAULT = {{P_MODERATE, P_MODERATE}, 1, {-1, -1}, {-1, -1}, {0, 0}};
 
-static void settings_set(Settings *s, const char *key, const char *val) {
-  int src = !strcmp(key, "profile_battery") || !strcmp(key, "saved_powermode_battery");
+static void settings_set(Settings *s, const char *key, const char *val, int legacy[2]) {
+  int src = !strcmp(key, "profile_battery") || !strcmp(key, "saved_powermode_battery") || !strcmp(key, "user_powermode_battery") ||
+            !strcmp(key, "pending_powermode_battery");
+  int user = !strncmp(key, "user_", 5);
   if (!strcmp(key, "profile_ac") || !strcmp(key, "profile_battery")) {
     int p = profile_index(val);
-    if (p >= 0) s->profile[src] = p;
+    int old = !strcmp(val, "low-power") ? 1 : !strcmp(val, "high-power") ? 2 : 0;
+    if (p >= 0 || old) { s->profile[src] = old ? P_APPLE : p; legacy[src] = old; }
   } else if (!strcmp(key, "keep_awake")) {
     if (!strcmp(val, "1") || !strcmp(val, "0")) s->keep_awake = val[0] == '1';
-  } else if (!strcmp(key, "saved_powermode_ac") || !strcmp(key, "saved_powermode_battery")) {
-    if (!strcmp(val, "-1")) s->saved_powermode[src] = -1;
-    else if (val[0] >= '0' && val[0] <= '2' && !val[1]) s->saved_powermode[src] = val[0] - '0';
+  } else if (!strcmp(key, "pending_powermode_ac") || !strcmp(key, "pending_powermode_battery")) {
+    if (!strcmp(val, "1") || !strcmp(val, "0")) s->pending[src] = val[0] == '1';
+  } else if (!strcmp(key, "saved_powermode_ac") || !strcmp(key, "saved_powermode_battery") ||
+             !strcmp(key, "user_powermode_ac") || !strcmp(key, "user_powermode_battery")) {
+    int *mode = user ? &s->user_powermode[src] : &s->saved_powermode[src];
+    if (!strcmp(val, "-1")) *mode = -1;
+    else if (val[0] >= '0' && val[0] <= '2' && !val[1]) *mode = val[0] - '0';
   }
 }
-// File delle impostazioni: righe chiave=valore. Quello che manca o non è valido resta al valore predefinito.
-void settings_parse(const char *text, Settings *out) {
+// Settings file: key=value lines. Whatever is missing or invalid stays at the default.
+int settings_parse(const char *text, Settings *out) {
+  int legacy[2] = {0, 0};
   *out = SETTINGS_DEFAULT;
+  out->pending[0] = out->pending[1] = -1;  // older files had no confirmation flag
   while (*text) {
     const char *end = strchr(text, '\n');
     size_t n = end ? (size_t)(end - text) : strlen(text);
     char line[64], *eq;
     if (n < sizeof line) {
       memcpy(line, text, n); line[n] = 0;
-      if ((eq = strchr(line, '='))) { *eq = 0; settings_set(out, line, eq + 1); }
+      if ((eq = strchr(line, '='))) { *eq = 0; settings_set(out, line, eq + 1, legacy); }
     }
     text += n + (end ? 1 : 0);
   }
+  for (int i = 0; i < 2; i++) {
+    if (out->pending[i] < 0) out->pending[i] = out->user_powermode[i] >= 0;
+    if (legacy[i]) {
+      if (out->user_powermode[i] < 0) out->user_powermode[i] = legacy[i];
+      out->saved_powermode[i] = -1;
+    }
+  }
+  return legacy[0] || legacy[1];
 }
 int settings_format(char *buf, size_t n, const Settings *s) {
   int w = snprintf(buf, n, "profile_ac=%s\nprofile_battery=%s\nkeep_awake=%d\nsaved_powermode_ac=%d\n"
-                   "saved_powermode_battery=%d\n", PROFILE_ID[s->profile[0]], PROFILE_ID[s->profile[1]],
-                   s->keep_awake, s->saved_powermode[0], s->saved_powermode[1]);
+                   "saved_powermode_battery=%d\nuser_powermode_ac=%d\nuser_powermode_battery=%d\n"
+                   "pending_powermode_ac=%d\npending_powermode_battery=%d\n",
+                   PROFILE_ID[s->profile[0]], PROFILE_ID[s->profile[1]], s->keep_awake, s->saved_powermode[0],
+                   s->saved_powermode[1], s->user_powermode[0], s->user_powermode[1], s->pending[0],
+                   s->pending[1]);
   return w < 0 || (size_t)w >= n ? -1 : w;
 }
 
-// Modalità energetica che il profilo vuole per la sua sorgente (pmset powermode): 1 risparmio, 2 prestazioni,
-// -1 = il profilo non la tocca.
-int energy_want(int profile) { return profile == P_LOW ? 1 : profile == P_HIGH ? 2 : -1; }
-
-// Cosa chiedere a pmset per una sorgente: la modalità da impostare, o -1 se non c'è niente da fare. cur = quella di
-// adesso (-1 non letta), *saved = quella trovata prima del nostro primo cambio (-1 = niente da rimettere): la salva
-// quando serve cambiarla e la fa rimettere quando il profilo non la vuole più. Va richiamata dopo aver riletto: a
-// modalità rimessa dimentica *saved; se ritorna ancora un valore, pmset non l'ha accettato.
-int energy_plan(int profile, int cur, int *saved) {
-  int want = energy_want(profile);
-  if (cur < 0) return -1;
-  if (want >= 0) {
-    if (cur == want) return -1;
-    if (*saved < 0) *saved = cur;
-    return want;
+// Only a call may change the mode temporarily. A confirmed choice on its own never triggers a write.
+static int desired_mode(const Settings *set, int i, int call) {
+  if (call) return 0;
+  if (set->pending[i] || set->saved_powermode[i] >= 0) {
+    if (set->user_powermode[i] >= 0) return set->user_powermode[i];
+    return set->saved_powermode[i];
   }
-  if (*saved < 0) return -1;
-  if (cur == *saved) { *saved = -1; return -1; }
-  return *saved;
+  return -1;
 }
 
-// Dall'uscita di "pmset -g custom" la powermode di alimentatore [0] e batteria [1]: -1 se la sezione o la riga non
-// c'è. Una riga che manca non vuol dire 0: non si sa, e una modalità che non si conosce non si tocca.
+// From the output of "pmset -g custom" the powermode of charger [0] and battery [1]: -1 if the section or the line is
+// missing. A missing line does not mean 0: it is not known, and a mode that is not known is not touched.
 void parse_powermode(const char *text, int mode[2]) {
   int sec = -1;
   mode[0] = mode[1] = -1;
@@ -373,15 +485,16 @@ void parse_powermode(const char *text, int mode[2]) {
   }
 }
 
-// --- Comandi dal socket --------------------------------------------------------------------------------------------
-// Una riga ASCII per connessione, al massimo REQ_MAX byte compreso il fine riga. Tutto ciò che non è esattamente un
-// comando previsto viene rifiutato: chi scrive qui può essere qualunque processo del Mac.
+// --- Socket commands -----------------------------------------------------------------------------------------------
+// One ASCII line per connection, at most REQ_MAX bytes including the newline. Anything that is not exactly an
+// expected command is refused: whoever writes here can be any process on the Mac.
 enum { REQ_MAX = 256 };
-enum { CMD_PROFILE, CMD_MANUAL, CMD_AUTO, CMD_KEEP_AWAKE, CMD_PROCS };
-typedef struct { int kind, source, profile, percent, seconds, on; } Command;
+enum { CMD_PROFILE, CMD_MANUAL, CMD_AUTO, CMD_KEEP_AWAKE, CMD_PROCS, CMD_QUIET, CMD_ENERGY };
+// source: 0 charger, 1 battery, 2 both ("energy-mode all"); mode: the powermode of "energy-mode".
+typedef struct { int kind, source, profile, percent, seconds, on, mode; } Command;
 
-// Dai byte arrivati finora: 1 = riga completa, lunga *n senza il fine riga; 0 = ne servono altri; -1 = da rifiutare
-// (*err dice perché): troppo lunga, o altri byte dopo il fine riga.
+// From the bytes received so far: 1 = complete line, *n long without the newline; 0 = more needed; -1 = refuse
+// (*err says why): too long, or more bytes after the newline.
 int request_scan(const char *buf, size_t len, size_t *n, const char **err) {
   const char *nl = memchr(buf, '\n', len);
   if (!nl) { *err = "too long"; return len >= REQ_MAX ? -1 : 0; }
@@ -390,7 +503,7 @@ int request_scan(const char *buf, size_t len, size_t *n, const char **err) {
   return 1;
 }
 
-// Intero decimale senza segno, senza zeri davanti, tra 0 e max.
+// Unsigned decimal integer, no leading zeros, between 0 and max.
 static int parse_uint(const char *s, int max, int *out) {
   long v = 0;
   if (!*s || (s[0] == '0' && s[1])) return -1;
@@ -403,8 +516,8 @@ static int parse_uint(const char *s, int max, int *out) {
   return 0;
 }
 
-// La riga (senza fine riga) in un comando. NULL se va bene, altrimenti il motivo del rifiuto. Parole separate da un
-// solo spazio, niente spazi in testa o in coda, solo ASCII stampabile.
+// The line (without newline) into a command. NULL if fine, otherwise the reason for refusing. Words separated by a
+// single space, no spaces at the start or end, printable ASCII only.
 const char *parse_command(const char *line, size_t len, Command *c) {
   char buf[REQ_MAX], *tok[3];
   int n = 0;
@@ -432,6 +545,15 @@ const char *parse_command(const char *line, size_t len, Command *c) {
     if (n != 2) return "malformed";
     if (strcmp(tok[1], "on") && strcmp(tok[1], "off")) return "bad value";
     c->kind = CMD_KEEP_AWAKE; c->on = tok[1][1] == 'n';
+  } else if (!strcmp(tok[0], "energy-mode")) {  // pmset's own numbers: 0 automatic, 1 low power, 2 high power
+    if (n != 3) return "malformed";
+    if (strcmp(tok[1], "ac") && strcmp(tok[1], "battery") && strcmp(tok[1], "all")) return "unknown power source";
+    if (parse_uint(tok[2], 2, &c->mode)) return "bad value";
+    c->kind = CMD_ENERGY; c->source = tok[1][0] == 'b' ? 1 : tok[1][1] == 'l' ? 2 : 0;
+  } else if (!strcmp(tok[0], "quiet")) {  // seconds = 0: "quiet off"
+    if (n != 2) return "malformed";
+    if (strcmp(tok[1], "off") && (parse_uint(tok[1], QUIET_MAX, &c->seconds) || c->seconds < QUIET_MIN)) return "bad value";
+    c->kind = CMD_QUIET;
   } else if (!strcmp(tok[0], "auto") || !strcmp(tok[0], "procs")) {
     if (n != 1) return "malformed";
     c->kind = tok[0][0] == 'a' ? CMD_AUTO : CMD_PROCS;
@@ -439,42 +561,53 @@ const char *parse_command(const char *line, size_t len, Command *c) {
   return NULL;
 }
 
-// Un comando valido che in questo momento va rifiutato: il motivo, o NULL. Il manuale non si accende mentre il chip
-// è in emergenza (≥105 °C due volte, non ancora sotto 100): finirebbe al primo giro, con il massimo. E nemmeno su un
-// Mac senza ventole.
+// A valid command that must be refused right now: the reason, or NULL. Manual is not turned on while the chip is in
+// emergency (≥105 °C twice, not yet under 100): it would end at the first cycle, with the maximum. Nor on a Mac with
+// no fans.
 const char *command_refusal(const Command *c, const State *s, int nfans) {
   if (c->kind != CMD_MANUAL) return NULL;
   return nfans == 0 ? "no fans" : s->emergency ? "max-cooling" : NULL;
 }
 
-// Chi è amministratore, ricordato per ADMIN_TTL secondi per uid: la domanda vera va a opendirectoryd e può farsi
-// aspettare, e nessuno deve poterla far ripetere a ogni richiesta. Vale anche per i no, e per le domande fallite
-// (opendirectoryd lento o fermo), che contano come no per ADMIN_FAIL_TTL secondi.
-enum { ADMIN_SLOTS = 8, ADMIN_TTL = 300, ADMIN_FAIL_TTL = 30 };
-typedef struct { unsigned uid; int member; double until; } AdminSlot;  // until = 0: posto libero
-typedef struct { AdminSlot e[ADMIN_SLOTS]; int next; } AdminCache;
-// 1 o 0 se la risposta per uid è ancora valida, -1 se va chiesta.
-int admin_cached(const AdminCache *c, unsigned uid, double now) {
-  for (int i = 0; i < ADMIN_SLOTS; i++)
-    if (c->e[i].until > now && c->e[i].uid == uid) return c->e[i].member;
-  return -1;
+// Who may change something: root, or Fan Monitor (see "Command socket" in the daemon part). That a process
+// is Fan Monitor is remembered for PEER_TTL seconds, because asking reads its program from disk. Only the yes
+// answers are kept, by pid and pid version: the pair names one program in one process, and an exec changes it.
+enum { PEER_SLOTS = 8, PEER_TTL = 300 };
+typedef struct { unsigned pid, version; double until; } PeerSlot;  // until = 0: free slot
+typedef struct { PeerSlot e[PEER_SLOTS]; int next; } PeerCache;
+int peer_cached(const PeerCache *c, unsigned pid, unsigned version, double now) {
+  for (int i = 0; i < PEER_SLOTS; i++)
+    if (c->e[i].until > now && c->e[i].pid == pid && c->e[i].version == version) return 1;
+  return 0;
 }
-void admin_remember(AdminCache *c, unsigned uid, int member, double now, double ttl) {
-  int at = -1;
-  for (int i = 0; i < ADMIN_SLOTS; i++) if (c->e[i].until > 0 && c->e[i].uid == uid) at = i;
-  if (at < 0) { at = c->next; c->next = (c->next + 1) % ADMIN_SLOTS; }
-  c->e[at] = (AdminSlot){uid, member, now + ttl};
+void peer_remember(PeerCache *c, unsigned pid, unsigned version, double now) {
+  c->e[c->next] = (PeerSlot){pid, version, now + PEER_TTL};
+  c->next = (c->next + 1) % PEER_SLOTS;
+}
+// The answer to "challenge <nonce>" is "response <nonce>", byte for byte.
+enum { NONCE_LEN = 16 };
+int response_ok(const char *line, size_t len, const char *nonce) {
+  return len == 9 + NONCE_LEN && !memcmp(line, "response ", 9) && !memcmp(line + 9, nonce, NONCE_LEN);
+}
+// Result of the nonblocking one-byte read immediately after checking the peer token.
+static int response_finished(long count, int error) {
+  return count == 0 || (count < 0 && (error == EAGAIN || error == EWOULDBLOCK));
+}
+// The file that names one more program to accept (install.sh --trust-app) counts only if nobody but root can have
+// written it: a regular file of root's, not writable by group or others, that fits in max bytes.
+int requirement_file_ok(int regular, unsigned uid, unsigned mode, long long size, long long max) {
+  return regular && uid == 0 && !(mode & 022) && size > 0 && size < max;
 }
 
-// 1 se è ora di un giro: alla scadenza (next), o prima se un comando lo chiede (kick), ma mai a meno di 1 s dal giro
-// prima (last). Ogni giro conta come una lettura: una raffica di comandi non deve poter fare di un solo picco le
-// "due letture a 105 °C", né chiudere la ripartenza in pochi millisecondi.
+// 1 if it is time for a cycle: at expiry (next), or earlier if a command asks for it (kick), but never less than 1 s
+// after the previous cycle (last). Every cycle counts as a reading: a burst of commands must not be able to make a single
+// spike into the "two readings at 105 °C", nor close the restart in a few milliseconds.
 int cycle_due(double now, double next, double last, int kick) { return now >= next || (kick && now - last >= 1); }
 
-// --- File di storia ad anello ----------------------------------------------------------------------------------------
-// Dimensione fissa, scritti sul posto un record alla volta (PROTOCOL.md). I campi sono impacchettati a mano, byte
-// per byte in little endian: il formato non dipende da come il compilatore allinea le struct.
-enum { RING_HEADER = 32, TEMP_REC = 48, EVENT_REC = 16, PROCS_REC = 400, PROCS_TOP = 8, PROCS_NAME = 32 };
+// --- Ring history files ----------------------------------------------------------------------------------------------
+// Fixed size, written in place one record at a time (PROTOCOL.md). Fields are packed by hand, byte by byte in
+// little endian: the format does not depend on how the compiler aligns structs.
+enum { RING_HEADER = 32, TEMP_REC = 48, FANS_REC = 48, EVENT_REC = 16, PROCS_REC = 400, PROCS_TOP = 8, PROCS_NAME = 32 };
 static uint8_t *put_u16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); return p + 2; }
 static uint8_t *put_u32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); return p + 4; }
 static uint8_t *put_f32(uint8_t *p, float f) { uint32_t v; memcpy(&v, &f, 4); return put_u32(p, v); }
@@ -496,22 +629,32 @@ void ring_header_pack(uint8_t h[RING_HEADER], const char *magic, uint32_t rec, u
   memcpy(h, magic, 4);
   put_u32(put_u32(put_u32(put_u32(put_u32(h + 4, 1), rec), cap), next), count);
 }
-// 0 se l'intestazione è di questo anello ed è coerente; altrimenti il file va rifatto.
+// 0 if the header belongs to this ring and is consistent; otherwise the file must be rebuilt. Until the ring is full
+// the next record goes right after the last one (next = count): readers take the first count records as the history,
+// and with any other next the new ones would land where nobody looks.
 int ring_header_parse(const uint8_t h[RING_HEADER], const char *magic, uint32_t rec, uint32_t cap, uint32_t *next,
                       uint32_t *count) {
   if (memcmp(h, magic, 4) || get_u32(h + 4) != 1 || get_u32(h + 8) != rec || get_u32(h + 12) != cap) return -1;
   *next = get_u32(h + 16); *count = get_u32(h + 20);
-  return *next < cap && *count <= cap ? 0 : -1;
+  return *next < cap && (*count == cap || *count == *next) ? 0 : -1;
 }
 
-// Un campione o un record di temps-*.ring. flags: bit 0 manuale, 1 emergenza, 2 Mac tenuto sveglio, 3 sensori muti.
-// Come campione di un giro: rmin = rmax = lettura; lettura, media e giri < 0 = non disponibili.
-typedef struct { double time; float avg, rmin, rmax, rpm[2], target; uint8_t level, profile, flags; } TempRec;
+// A sample or a record of temps-*.ring. flags: bit 0 manual, 1 emergency, 2 Mac kept awake, 3 silent sensors,
+// 4 DarkWake (Power Nap). level_max: the highest level of the interval (level is the last one).
+// As a one-cycle sample: rmin = rmax = reading; reading, average and rpm < 0 = not available.
+enum { TEMP_DARK = 16 };
+typedef struct { double time; float avg, rmin, rmax, rpm[FAN_MAX_COUNT], target; uint8_t level, profile, flags, level_max; } TempRec;
 void temp_pack(uint8_t out[TEMP_REC], const TempRec *r) {
   memset(out, 0, TEMP_REC);
   uint8_t *p = put_f32(put_f32(put_f32(put_f64(out, r->time), r->avg), r->rmin), r->rmax);
   p = put_f32(put_f32(put_f32(p, r->rpm[0]), r->rpm[1]), r->target);
-  p[0] = r->level; p[1] = r->profile; p[2] = r->flags;
+  p[0] = r->level; p[1] = r->profile; p[2] = r->flags; p[3] = r->level_max;
+}
+// A record of fans-*.ring, written next to the one of temps-*.ring (same time) on Macs with more than two fans: the
+// rpm of every fan, which the temps record has no room for. The first two are the same as there.
+void fans_pack(uint8_t out[FANS_REC], const TempRec *r) {
+  uint8_t *p = put_f64(out, r->time);
+  for (int i = 0; i < FAN_MAX_COUNT; i++) p = put_f32(p, r->rpm[i]);
 }
 
 void event_pack(uint8_t out[EVENT_REC], double time, uint32_t seq, int type, int arg) {
@@ -521,8 +664,8 @@ void event_unpack(const uint8_t in[EVENT_REC], double *time, uint32_t *seq, int 
   *time = get_f64(in); *seq = get_u32(in + 8); *type = in[12] | (in[13] << 8);
 }
 
-// Il numero più alto tra gli n record di events.ring in recs (0 se non ce ne sono di validi), con tipo e ora di
-// quell'evento: dopo un riavvio la numerazione continua da lì. Un record mai scritto ha l'ora a zero.
+// The highest number among the n records of events.ring in recs (0 if none are valid), with the type and time of
+// that event: after a restart the numbering continues from there. A never-written record has time zero.
 uint32_t events_last(const uint8_t *recs, uint32_t n, int *type, double *time) {
   uint32_t best = 0;
   for (uint32_t i = 0; i < n; i++) {
@@ -546,56 +689,58 @@ void procs_pack(uint8_t out[PROCS_REC], const ProcsRec *r) {
   }
 }
 
-// Raccoglie i campioni dei giri e ne fa un record ogni span secondi (5 s e 1 minuto): media della media, minimo e
-// massimo delle letture, media dei giri; target, livello e profilo sono gli ultimi; i flag si sommano.
+// Collects the cycle samples and makes a record every span seconds (5 s and 1 minute): average of the average, minimum
+// and maximum of the readings, average of the rpm; target, level and profile are the last ones; flags are OR-ed and
+// level_max is the highest level.
 typedef struct {
-  double since, avg, rpm[2];
-  int n, navg, nread, nrpm[2];
+  double since, avg, rpm[FAN_MAX_COUNT];
+  int n, navg, nread, nrpm[FAN_MAX_COUNT];
   float rmin, rmax;
   TempRec last;
-  uint8_t flags;
+  uint8_t flags, level_max;
 } TempAcc;
 void temp_acc_reset(TempAcc *a, double now) { memset(a, 0, sizeof *a); a->since = now; }
 void temp_acc_add(TempAcc *a, const TempRec *x) {
   a->n++; a->last = *x; a->flags |= x->flags;
+  if (x->level > a->level_max) a->level_max = x->level;
   if (x->avg >= 0) { a->avg += x->avg; a->navg++; }
   if (x->rmin >= 0) {
     if (!a->nread || x->rmin < a->rmin) a->rmin = x->rmin;
     if (!a->nread || x->rmax > a->rmax) a->rmax = x->rmax;
     a->nread++;
   }
-  for (int i = 0; i < 2; i++) if (x->rpm[i] >= 0) { a->rpm[i] += x->rpm[i]; a->nrpm[i]++; }
+  for (int i = 0; i < FAN_MAX_COUNT; i++) if (x->rpm[i] >= 0) { a->rpm[i] += x->rpm[i]; a->nrpm[i]++; }
 }
-// 1 se l'intervallo è finito (mezzo secondo di tolleranza sul passo del ciclo) e c'è un record da scrivere in *out.
+// 1 if the interval is over (half a second of tolerance on the loop step) and there is a record to write in *out.
 int temp_acc_close(TempAcc *a, double now, double span, double wall, TempRec *out) {
   if (now - a->since < span - 0.5) return 0;
   int n = a->n;
   if (n) {
-    *out = a->last; out->time = wall; out->flags = a->flags;
+    *out = a->last; out->time = wall; out->flags = a->flags; out->level_max = a->level_max;
     out->avg = a->navg ? (float)(a->avg / a->navg) : 0;
     out->rmin = a->nread ? a->rmin : 0; out->rmax = a->nread ? a->rmax : 0;
-    for (int i = 0; i < 2; i++) out->rpm[i] = a->nrpm[i] ? (float)(a->rpm[i] / a->nrpm[i]) : 0;
+    for (int i = 0; i < FAN_MAX_COUNT; i++) out->rpm[i] = a->nrpm[i] ? (float)(a->rpm[i] / a->nrpm[i]) : 0;
   }
   temp_acc_reset(a, now);
   return n > 0;
 }
 
-// --- Processi ----------------------------------------------------------------------------------------------------
-// Un processo a un campionamento. start, energy_nj, cpu_ns e memory vengono da proc_pid_rusage; watts e cpu (%) sono
-// calcolati sull'intervallo dal campionamento prima.
+// --- Processes ---------------------------------------------------------------------------------------------------
+// A process at one sampling. start, energy_nj, cpu_ns and memory come from proc_pid_rusage; watts and cpu (%) are
+// computed over the interval since the previous sampling.
 typedef struct {
   int pid; unsigned uid;
   uint64_t start, energy_nj, cpu_ns, memory;
   char name[33];
-  const char *hint;  // "" o una descrizione nota (java_hint)
+  const char *hint;  // "" or a known description (java_hint)
   float watts, cpu;
-  uint8_t counted;   // già contato tra i pid del suo nome in questo minuto
+  uint8_t counted;   // already counted among the pids of its name in this minute
 } Proc;
 
-// Consumo e CPU di cur sull'intervallo di dt secondi. prev = lo stesso pid al campionamento prima (NULL se non
-// c'era), prev_abs = l'istante di quel campionamento nell'unità di start. Un pid riusato da un altro processo si
-// riconosce da start diverso; un processo nato dentro l'intervallo conta per intero; di uno più vecchio mai visto
-// non si sa quanto ha consumato in questo intervallo: zero.
+// Power and CPU of cur over an interval of dt seconds. prev = the same pid at the previous sampling (NULL if it was not
+// there), prev_abs = the time of that sampling in start's unit. A pid reused by another process is recognised by a
+// different start; a process born inside the interval counts in full; for an older one never seen before it is not
+// known how much it used in this interval: zero.
 void proc_rate(Proc *cur, const Proc *prev, uint64_t prev_abs, double dt) {
   uint64_t e0 = 0, c0 = 0;
   cur->watts = cur->cpu = 0;
@@ -606,7 +751,7 @@ void proc_rate(Proc *cur, const Proc *prev, uint64_t prev_abs, double dt) {
   if (cur->cpu_ns > c0) cur->cpu = (float)((double)(cur->cpu_ns - c0) / 1e9 / dt * 100);
 }
 
-// v è ordinato per pid.
+// v is sorted by pid.
 const Proc *proc_find(const Proc *v, int n, int pid) {
   int lo = 0, hi = n - 1;
   while (lo <= hi) {
@@ -617,7 +762,7 @@ const Proc *proc_find(const Proc *v, int n, int pid) {
   return NULL;
 }
 
-// Gli indici dei k processi che consumano di più, dal maggiore. Ritorna quanti ne ha messi.
+// The indices of the k processes that use the most, from the largest. Returns how many it put.
 int top_procs(const Proc *v, int n, int *idx, int k) {
   int m = 0;
   for (int i = 0; i < n; i++) {
@@ -631,8 +776,83 @@ int top_procs(const Proc *v, int n, int *idx, int k) {
   return m;
 }
 
-// Dal buffer di sysctl KERN_PROCARGS2 (argc, percorso dell'eseguibile, riempimento, argomenti, ambiente) di un
-// processo java: cosa sta girando, se è una delle classi note. Guarda solo gli argomenti, non l'ambiente.
+// --- The responsible process ---------------------------------------------------------------------------------------
+// Who made the heat: the name using the most CPU while the curve is up, all its processes together (a build is a
+// swarm of short-lived compilers, and the Gradle and Kotlin daemons are both "java": the name is what lasts), if
+// that is at least BUSY_CPU percent of a core. It is looked for when the curve climbs and, while nobody is named, at
+// every sampling. pid and start identify the process for the app.
+// BUSY_CPU is a core and a half, from a week of the owner's history: the busiest name of an idle minute reaches it
+// 2 times in 100, at the top level it is over it 86 times in 100 (the rest are minutes a build only partly filled).
+// A single thread stuck at 100 % must not qualify: it never ends, and the fans would wait for it for ever (that week
+// one such process ran for over an hour).
+// As long as the name stays at work (STAY_CPU: a build has lighter phases) the fans hold (DOWN_HOLD); when it is not,
+// they start coming down (DOWN_FAST): at once if no process has its name any more, after IDLE_SAMPLES samplings in
+// a row under STAY_CPU if one is still there (a pause between two tasks is not the end). If it gets busy again before
+// the fans are back with Apple, they hold again. A name seen at work for fewer than BUSY_MIN samplings was a burst,
+// not the cause: when it stops there is nobody to name (DOWN_SLOW).
+enum { BUSY_CPU = 150, STAY_CPU = 80, PICK_CPU = 5, IDLE_SAMPLES = 2, BUSY_MIN = 3 };
+enum { RESP_NONE, RESP_BUSY, RESP_IDLE, RESP_ENDED };
+typedef struct { int state, pid, idle, seen; uint64_t start; char name[33]; const char *hint; float cpu; } Resp;
+
+// CPU of all the processes called name; *top = the one using the most (-1 if there is none).
+static float name_cpu(const Proc *v, int n, const char *name, int *top) {
+  float sum = 0;
+  *top = -1;
+  for (int i = 0; i < n; i++) {
+    if (strcmp(v[i].name, name)) continue;
+    sum += v[i].cpu;
+    if (*top < 0 || v[i].cpu > v[*top].cpu) *top = i;
+  }
+  return sum;
+}
+static void resp_point(Resp *r, const Proc *p) {
+  r->pid = p->pid; r->start = p->start; r->hint = p->hint;
+  snprintf(r->name, sizeof r->name, "%s", p->name);
+}
+// Who is responsible now: 1 if a name is busy enough to be it. If none is, the one from before stays while it is
+// still at work; otherwise there is nobody to name (RESP_NONE). Only processes over PICK_CPU are tried as names, so
+// the cost stays a few passes over the list.
+int resp_pick(Resp *r, const Proc *v, int n) {
+  int best = -1; float best_cpu = 0;
+  for (int i = 0; i < n; i++) {
+    if (v[i].cpu < PICK_CPU) continue;
+    int top; float cpu = name_cpu(v, n, v[i].name, &top);
+    if (cpu > best_cpu) { best_cpu = cpu; best = top; }
+  }
+  if (best < 0 || best_cpu < BUSY_CPU) {
+    if (r->state != RESP_BUSY) r->state = RESP_NONE;
+    return 0;
+  }
+  if (r->state == RESP_NONE || strcmp(r->name, v[best].name)) r->seen = 0;
+  if (r->seen == 0) r->seen = 1;
+  resp_point(r, &v[best]);
+  r->state = RESP_BUSY; r->idle = 0; r->cpu = best_cpu;
+  return 1;
+}
+// After every sampling (v sorted by pid): is the responsible still at work?
+void resp_sample(Resp *r, const Proc *v, int n) {
+  if (r->state == RESP_NONE) return;
+  int top; float cpu = name_cpu(v, n, r->name, &top);
+  const Proc *p = proc_find(v, n, r->pid);
+  r->cpu = cpu;
+  if (top >= 0 && !(p && p->start == r->start)) resp_point(r, &v[top]);  // it is gone: another with its name stands in
+  if (cpu >= BUSY_CPU || (r->state == RESP_BUSY && cpu >= STAY_CPU)) {
+    r->state = RESP_BUSY; r->idle = 0;
+    if (r->seen < BUSY_MIN) r->seen++;
+    return;
+  }
+  if (r->state != RESP_BUSY) { if (top < 0) r->state = RESP_ENDED; return; }
+  if (top >= 0 && ++r->idle < IDLE_SAMPLES) return;
+  r->state = r->seen < BUSY_MIN ? RESP_NONE : top < 0 ? RESP_ENDED : RESP_IDLE;
+}
+// How the fans come down with this responsible (DOWN_*). In DarkWake nobody is named: the Mac goes back to sleep
+// without notice, and a process must not hold the fans in a bag.
+int resp_mode(const Resp *r, int dark) {
+  return dark || r->state == RESP_NONE ? DOWN_SLOW : r->state == RESP_BUSY ? DOWN_HOLD : DOWN_FAST;
+}
+
+// From the sysctl KERN_PROCARGS2 buffer (argc, executable path, padding, arguments, environment) of a java process:
+// what is running, if it is one of the known classes. It looks only at the arguments, not the environment.
 const char *java_hint(const char *b, size_t len) {
   int argc;
   if (len < sizeof argc) return "";
@@ -642,7 +862,7 @@ const char *java_hint(const char *b, size_t len) {
   while (i < len && !b[i]) i++;
   for (int a = 0; a < argc && i < len; a++) {
     size_t n = strnlen(b + i, len - i);
-    if (n == len - i) break;  // argomento tagliato dal buffer
+    if (n == len - i) break;  // argument cut off by the buffer
     if (a > 0 && memmem(b + i, n, "KotlinCompileDaemon", 19)) return "Kotlin daemon";
     if (a > 0 && memmem(b + i, n, "GradleDaemon", 12)) return "Gradle daemon";
     i += n + 1;
@@ -650,8 +870,8 @@ const char *java_hint(const char *b, size_t len) {
   return "";
 }
 
-// Claude Code, installato col suo installer, gira da ~/.local/share/claude/versions/<versione>, quindi il processo
-// si chiama solo "2.1.334". Se path è quel file, name diventa "Claude Code 2.1.334"; altrimenti resta com'è.
+// Claude Code, installed with its installer, runs from ~/.local/share/claude/versions/<version>, so the process
+// is just called "2.1.334". If path is that file, name becomes "Claude Code 2.1.334"; otherwise it stays as it is.
 void claude_name(char name[33], const char *path) {
   static const char dir[] = "/.local/share/claude/versions/";
   const char *v = strstr(path, dir);
@@ -661,19 +881,19 @@ void claude_name(char name[33], const char *path) {
   memcpy(name, out, sizeof out);
 }
 
-// Nome per procs-1m.ring: il nome del processo più " (descrizione)" se c'è, in ASCII stampabile, al più 31 caratteri.
+// Name for procs-1m.ring: the process name plus " (description)" if there is one, in printable ASCII, at most 31 characters.
 void proc_label(char out[PROCS_NAME], const char *name, const char *hint) {
   snprintf(out, PROCS_NAME, hint && *hint ? "%s (%s)" : "%s", name, hint);
   for (char *p = out; *p; p++) if ((unsigned char)*p < 0x20 || (unsigned char)*p > 0x7e) *p = '?';
 }
 
-// Il minuto di procs-1m.ring: energia, CPU e memoria per nome (i processi brevi con lo stesso nome si sommano).
-enum { NAMES_MAX = 1024 };  // su questo Mac ~600 nomi diversi in esecuzione
+// The minute of procs-1m.ring: energy, CPU and memory per name (short-lived processes with the same name are summed).
+enum { NAMES_MAX = 1024 };  // on this Mac ~600 different names running
 typedef struct { char name[PROCS_NAME]; double joules, cpu_s, mem_s; int count; } NameAcc;
 typedef struct { NameAcc e[NAMES_MAX]; int n; double total_j, seconds; } MinuteAcc;
 
-// Un processo in un intervallo di dt secondi. first = questo pid non è ancora stato contato nel minuto. Oltre
-// NAMES_MAX nomi diversi il consumo finisce solo nel totale, cioè in "altro".
+// One process over an interval of dt seconds. first = this pid has not been counted yet in the minute. Beyond
+// NAMES_MAX different names the consumption goes only into the total, that is into "other".
 void minute_add(MinuteAcc *m, const char *label, double watts, double cpu, double memory, double dt, int first) {
   int i = 0;
   m->total_j += watts * dt;
@@ -687,7 +907,7 @@ void minute_add(MinuteAcc *m, const char *label, double watts, double cpu, doubl
   m->e[i].joules += watts * dt; m->e[i].cpu_s += cpu * dt; m->e[i].mem_s += memory * dt;
   if (first) m->e[i].count++;
 }
-// Chiude il minuto: i PROCS_TOP nomi che hanno consumato di più, in media sul minuto, e il resto in other_watts.
+// Closes the minute: the PROCS_TOP names that used the most, on average over the minute, and the rest in other_watts.
 void minute_close(MinuteAcc *m, double wall, ProcsRec *out) {
   double sec = m->seconds > 0 ? m->seconds : 1, top_j = 0;
   memset(out, 0, sizeof *out);
@@ -703,7 +923,7 @@ void minute_close(MinuteAcc *m, double wall, ProcsRec *out) {
     out->top[k].memory_mb = (float)(e->mem_s / sec / 1048576);
     out->top[k].count = (uint16_t)(e->count > 65535 ? 65535 : e->count);
     top_j += e->joules;
-    e->count = -1;  // già preso
+    e->count = -1;  // already taken
   }
   out->other_watts = (float)((m->total_j > top_j ? m->total_j - top_j : 0) / sec);
   memset(m, 0, sizeof *m);
@@ -713,15 +933,15 @@ void minute_close(MinuteAcc *m, double wall, ProcsRec *out) {
 #define ADD(...) do { int w_ = snprintf(buf + len, n - len, __VA_ARGS__); \
                       if (w_ < 0 || (size_t)w_ >= n - len) return -1; len += (size_t)w_; } while (0)
 
-// Lunghezza della sequenza UTF-8 valida che comincia in s (1-4), 0 se non lo è.
+// Length of the valid UTF-8 sequence starting at s (1-4), 0 if it is not one.
 static int utf8_len(const unsigned char *s) {
   int n = s[0] < 0x80 ? 1 : s[0] >= 0xc2 && s[0] <= 0xdf ? 2 : s[0] >= 0xe0 && s[0] <= 0xef ? 3 : s[0] >= 0xf0 && s[0] <= 0xf4 ? 4 : 0;
   for (int i = 1; i < n; i++) if ((s[i] & 0xc0) != 0x80) return 0;
   if ((s[0] == 0xe0 && s[1] < 0xa0) || (s[0] == 0xed && s[1] > 0x9f) || (s[0] == 0xf0 && s[1] < 0x90) || (s[0] == 0xf4 && s[1] > 0x8f)) return 0;
   return n;
 }
-// s tra virgolette come stringa JSON. Nomi e percorsi dei processi li sceglie chi li lancia: i caratteri di controllo
-// vengono scritti come \u00XX e i byte che non sono UTF-8 valido come '?', così la riga resta una e resta leggibile.
+// s in quotes as a JSON string. Process names and paths are chosen by whoever launches them: control characters
+// are written as \u00XX and bytes that are not valid UTF-8 as '?', so the line stays one line and stays readable.
 int json_string(char *buf, size_t n, const char *str) {
   size_t len = 0;
   const unsigned char *s = (const unsigned char *)str;
@@ -739,7 +959,7 @@ int json_string(char *buf, size_t n, const char *str) {
   return (int)len;
 }
 
-// Risposta al comando "procs": una riga di JSON. paths[i] = percorso dell'eseguibile di v[i] ("" se non si sa).
+// Reply to the "procs" command: one line of JSON. paths[i] = executable path of v[i] ("" if unknown).
 int procs_json(char *buf, size_t n, double updated, double interval, double total, const Proc *const *v,
                const char *const *paths, int count) {
   size_t len = 0;
@@ -759,11 +979,12 @@ int procs_json(char *buf, size_t n, double updated, double interval, double tota
   return (int)len;
 }
 
-// Stato per l'app Fan Monitor, in JSON su una riga, versione 2 (chi lo legge: app/Sources/FanMonitor/FancurveStatus.swift).
-// state: "running", "asleep", "stopped"; act: cosa è applicato (ACT_*); t < 0: lettura fallita; manual_rpm: giri
-// chiesti in manuale alla ventola 0. reason dice chi comanda: "curve", "manual", "apple" (profilo senza curva),
-// "sensors" (massimo per sensori muti), "emergency" (massimo per temperatura: il nome resta quello della versione 1); energy: powermode letta per alimentatore e batteria (-1 non letta),
-// energy_error: "" se va tutto bene; ev_seq = 0: nessun evento ancora.
+// State for the Fan Monitor app, as JSON on one line, version 2 (reader: app/Sources/FanMonitor/FancurveStatus.swift).
+// state: "running", "asleep", "stopped"; act: what is applied (ACT_*); t < 0: failed reading; manual_rpm: rpm
+// requested in manual on fan 0. reason says who is in charge: "curve", "manual", "apple" (profile without a curve),
+// "sensors" (maximum because of silent sensors), "emergency" (maximum because of temperature: the name stays the one from
+// version 1), "quiet" (quiet for a call: fans to Apple instead of the curve or manual); energy: powermode read
+// for charger and battery (-1 not read), energy_error: "" if all is well; ev_seq = 0: no event yet.
 typedef struct {
   const State *s; const char *state; int act; float t; const char *sensor; double now, wall; int pid;
   int nfans; const int *by_apple, *error;
@@ -771,46 +992,53 @@ typedef struct {
   int on_battery, profile; const Settings *set;
   int energy[2]; const char *energy_error;
   const Manual *man;
-  int awake, dark;  // dark: DarkWake (Power Nap), manuale sospeso e profili Apple sulla curva di moderate
+  const Quiet *quiet;
+  int awake, dark;  // dark: DarkWake (Power Nap), manual suspended and the Apple profile on the moderate curve
   unsigned ev_seq; int ev_type; double ev_time;
+  const Resp *resp;      // the responsible process (NULL = none)
+  int battery_low;       // the setting would keep the Mac awake, but the battery is at AWAKE_BATTERY percent or less
+  int energy_yield[2];   // call released this source after an external change
+  const int *pending;    // latest target awaiting verification, -1 if none
 } Status;
 
-// Ritorna la lunghezza, -1 se buf è troppo piccolo (ne bastano 2 KB). Su un Mac senza ventole (nfans = 0) nessuna
-// curva comanda: "curve" null, "reason" "apple", "fans" vuoto.
+// Returns the length, -1 if buf is too small (2 KB is enough). On a Mac without fans (nfans = 0) no curve is in
+// charge: "curve" null, "reason" "apple", "fans" empty.
 int status_json(char *buf, size_t n, const Status *st) {
   const State *s = st->s;
   const Curve *c = st->nfans ? running_curve(st->profile, st->dark) : NULL;
   size_t len = 0;
   char key[5] = "";
-  for (int i = 0; st->t >= 0 && st->sensor && i < 4 && st->sensor[i]; i++) {  // chiave SMC: solo lettere e cifre nel JSON
+  for (int i = 0; st->t >= 0 && st->sensor && i < 4 && st->sensor[i]; i++) {  // SMC key: only letters and digits in the JSON
     char ch = st->sensor[i];
     key[i] = (ch >= '0' && ch <= '9') || ((ch | 32) >= 'a' && (ch | 32) <= 'z') ? ch : '?';
     key[i + 1] = 0;
   }
-  // level: quello applicato (LEVEL_MAX = massimo di sicurezza). Con un profilo Apple non c'è curva: livello 0.
+  // level: the applied one (LEVEL_MAX = safety maximum). With an Apple profile there is no curve: level 0; in
+  // quiet too, and curve_level says where the curve would be.
   int max = st->act == ACT_MAX, warm = warming(s), level = c ? s->level : 0;
-  int waiting = c && !warm && s->low_since > 0 && (st->act == ACT_CURVE || st->act == ACT_APPLE);
+  int hush = quiet_rules(st->quiet->active, st->dark, st->act, c != NULL, st->man->active);
+  int waiting = c && !warm && !hush && s->low_since > 0 && (st->act == ACT_CURVE || st->act == ACT_APPLE);
   float rpm = max ? -1 : st->act == ACT_MANUAL ? st->manual_rpm : st->act == ACT_CURVE && c ? c->rpm[level] : 0;
   ADD("{\"version\":2,\"pid\":%d,\"updated\":%.1f,\"state\":\"%s\",\"warming\":%s,\"warm_readings\":%d,",
       st->pid, st->wall, st->state, warm ? "true" : "false", s->warm);
   if (warm) ADD("\"average\":null,"); else ADD("\"average\":%.1f,", s->avg);
   if (st->t < 0) ADD("\"reading\":null,"); else ADD("\"reading\":%.1f,", st->t);
   ADD("\"sensor\":\"%s\",\"failed_readings\":%d,\"level\":%d,\"curve_level\":%d,\"target_rpm\":%.0f,\"reason\":\"%s\",",
-      key, s->fails, max ? LEVEL_MAX : level, level, rpm,
-      max ? (s->fails >= MAX_FAILS ? "sensors" : "emergency") : st->act == ACT_MANUAL ? "manual" : c ? "curve" : "apple");
-  if (waiting) {
-    int hold = hold_for(c, s->level, s->avg);
-    double left = hold - (st->now - s->low_since);
-    ADD("\"down_in\":%.0f,\"down_to_rpm\":%.0f,\"down_hold\":%d,", left > 0 ? left : 0,
-        c->rpm[next_level(c, s->level, s->avg)], hold);
+      key, s->fails, max ? LEVEL_MAX : hush ? 0 : level, level, rpm,
+      max ? (s->fails >= MAX_FAILS ? "sensors" : "emergency") : st->act == ACT_MANUAL ? "manual" : hush ? "quiet" : c ? "curve" : "apple");
+  if (waiting) {  // one level at a time: the next one down, and the wait that applies to it now
+    int hold = down_wait(s);
+    double left = hold - (st->now - down_since(s));
+    ADD("\"down_in\":%.0f,\"down_to_rpm\":%.0f,\"down_hold\":%d,", left > 0 ? left : 0, c->rpm[s->level - 1], hold);
   } else ADD("\"down_in\":null,\"down_to_rpm\":null,\"down_hold\":null,");
   if (c) {
     ADD("\"curve\":{\"thresholds\":[");
     for (int i = 0; i < NLEVELS - 1; i++) ADD("%s%.0f", i ? "," : "", c->thresh[i]);
     ADD("],\"rpm\":[");
     for (int i = 0; i < NLEVELS; i++) ADD("%s%.0f", i ? "," : "", c->rpm[i]);
-    ADD("],\"hysteresis\":%d,\"hold\":%d,\"hold_far\":%d,\"emergency_on\":%.0f,\"emergency_off\":%.0f},", HYST, HOLD,
-        HOLD_FAR, EMERG_ON, EMERG_OFF);
+    ADD("],\"hysteresis\":%d,\"hold\":%d,\"hold_far\":%d,\"emergency_on\":%.0f,\"emergency_off\":%.0f,"
+        "\"step\":%d,\"step_slow\":%d,\"hold_last\":%d,\"busy_cpu\":%d},", HYST, HOLD, HOLD_FAR, EMERG_ON, EMERG_OFF, STEP, STEP_SLOW,
+        HOLD_LAST, BUSY_CPU);
   } else ADD("\"curve\":null,");
   ADD("\"fans\":[");
   for (int f = 0; f < st->nfans; f++)
@@ -829,6 +1057,45 @@ int status_json(char *buf, size_t n, const Status *st) {
   if (st->man->active && st->man->until > 0) ADD("%.1f", st->man->until_wall); else ADD("null");
   ADD("},\"keep_awake\":{\"enabled\":%s,\"active\":%s},\"dark\":%s,", st->set->keep_awake ? "true" : "false",
       st->awake ? "true" : "false", st->dark ? "true" : "false");
+  if (st->quiet->active) ADD("\"quiet\":{\"active\":true,\"until\":%.1f},", st->quiet->until_wall);
+  else ADD("\"quiet\":{\"active\":false,\"until\":null},");
+  // Who the fans are waiting for on the way down: only while the curve itself drives them above Apple.
+  if (c && !warm && !max && st->act == ACT_CURVE && level > 0) {
+    int mode = resp_mode(st->resp ? st->resp : &(Resp){0}, st->dark);
+    ADD("\"descent\":{\"reason\":\"%s\",\"process\":", mode == DOWN_HOLD ? "process_busy" : mode == DOWN_FAST ? "process_done" : "no_process");
+    if (mode == DOWN_SLOW) ADD("null},");
+    else {
+      int w;
+      ADD("{\"pid\":%d,\"name\":", st->resp->pid);
+      if ((w = json_string(buf + len, n - len, st->resp->name)) < 0) return -1;
+      len += (size_t)w;
+      ADD(",\"hint\":\"%s\",\"cpu\":%.0f}},", st->resp->hint ? st->resp->hint : "", st->resp->cpu);
+    }
+  } else ADD("\"descent\":null,");
+  ADD("\"energy_override\":{");
+  for (int i = 0; i < 2; i++) {
+    ADD("%s\"%s\":", i ? "," : "", i ? "battery" : "ac");
+    if (st->energy[i] >= 0 && st->quiet->active && i == st->on_battery) {
+      int user = st->set->user_powermode[i], saved = st->set->saved_powermode[i];
+      int released = st->energy_yield[i];
+      int after = released ? st->energy[i] : user >= 0 ? user : saved >= 0 ? saved : st->energy[i];
+      ADD("{\"by\":\"quiet\",\"after\":%d,\"released\":%s", after, released ? "true" : "false");
+      if (user >= 0) ADD(",\"choice\":%d", user);
+      ADD("}");
+    } else ADD("null");
+  }
+  ADD("},\"keep_awake_blocked\":%s,", st->battery_low ? "\"battery_low\"" : "null");
+  if (st->pending) {
+    ADD("\"energy_mode_pending\":{");
+    for (int i = 0; i < 2; i++) {
+      ADD("%s\"%s\":", i ? "," : "", i ? "battery" : "ac");
+      if (st->pending[i] < 0) ADD("null"); else ADD("%d", st->pending[i]);
+    }
+    ADD("},");
+  }
+  char version[48];
+  if (json_string(version, sizeof version, FANCURVE_VERSION) < 0) return -1;
+  ADD("\"service\":{\"version\":%s,\"build\":%d},", version, (int)(FANCURVE_BUILD));
   ADD("\"event\":{\"seq\":%u,\"type\":\"%s\",\"time\":%.1f}}\n", st->ev_seq,
       st->ev_seq && st->ev_type >= 0 && st->ev_type < NEVENTS ? EVENT_ID[st->ev_type] : "", st->ev_seq ? st->ev_time : 0);
   return (int)len;
@@ -838,12 +1105,12 @@ int status_json(char *buf, size_t n, const Status *st) {
 #ifdef TEST
 #include <assert.h>
 
-static int run(State *s, float t, int n, double *now) {  // n letture a 5 s alla stessa temperatura
+static int run(State *s, float t, int n, double *now) {  // n readings 5 s apart at the same temperature
   int l = 0;
   for (int i = 0; i < n; i++) { *now += 5; l = step(s, t, *now); }
   return l;
 }
-static int warm_up(State *s, float t, double *now) {  // le WARM letture a 1 s di una ripartenza
+static int warm_up(State *s, float t, double *now) {  // the WARM readings, 1 s apart, of a restart
   int l = 0;
   for (int i = 0; i < WARM; i++) { *now += 1; l = step(s, t, *now); }
   return l;
@@ -851,18 +1118,18 @@ static int warm_up(State *s, float t, double *now) {  // le WARM letture a 1 s d
 
 static void test_profiles(void) {
   const Curve *m = &MODERATE, *a = &AGGRESSIVE;
-  assert(profile_index("low-power") == 0 && profile_index("apple") == 1 && profile_index("high-power") == 2);
+  assert(profile_index("low-power") == -1 && profile_index("apple") == 1 && profile_index("high-power") == -1);
   assert(profile_index("moderate") == 3 && profile_index("aggressive") == 4 && profile_index("Apple") == -1);
-  assert(!profile_curve(P_LOW) && !profile_curve(P_APPLE) && !profile_curve(P_HIGH));
+  assert(!profile_curve(P_APPLE));
   assert(profile_curve(P_MODERATE) == m && profile_curve(P_AGGRESSIVE) == a && tracking_curve(P_APPLE) == m);
-  // aggressive: soglie più basse e giri più alti a ogni livello; stessa isteresi
+  // aggressive: lower thresholds and higher rpm at every level; same hysteresis
   float rpm[] = {0, 2800, 3500, 4300, 5000, -1}, at[] = {61, 62, 68, 74, 80, 86};
   for (int l = 0; l < NLEVELS; l++) assert(a->rpm[l] == rpm[l] && next_level(a, 0, at[l]) == l);
   assert(next_level(a, 2, 66) == 2 && next_level(a, 2, 63.9f) == 1);
-  // la media di aggressive segue in fretta: un campione a 5 s pesa 1/3 invece di 1/6
+  // the aggressive average follows quickly: a 5 s sample weighs 1/3 instead of 1/6
   assert(fabsf(smooth(a, 60, 90, 5) - 70) < 0.01f && fabsf(smooth(m, 60, 90, 5) - 65) < 0.01f);
-  assert(fabsf(smooth(a, 60, 90, 10) - (90 - 30 * 4.0f / 9)) < 0.01f);  // due campioni mancati: resta (2/3)^2
-  // a 75 °C fissi: moderate va a 3200 quando la media ci arriva, aggressive a 4300 e ci arriva prima
+  assert(fabsf(smooth(a, 60, 90, 10) - (90 - 30 * 4.0f / 9)) < 0.01f);  // two missed samples: (2/3)^2 stays
+  // at a steady 75 °C: moderate goes to 3200 when the average gets there, aggressive to 4300 and gets there sooner
   State s, g; double now = 1000, gnow = 1000;
   start(&s, m, now); start(&g, a, gnow);
   warm_up(&s, 50, &now); warm_up(&g, 50, &gnow);
@@ -870,155 +1137,256 @@ static void test_profiles(void) {
   while (sn < 100 && run(&s, 76, 1, &now) < 2) sn++;
   while (gn < 100 && run(&g, 76, 1, &gnow) < 3) gn++;
   assert(gn < sn && sn < 100 && g.c->rpm[g.level] == 4300 && s.c->rpm[s.level] == 3200);
-  // cambio di profilo a caldo: il livello viene subito dalla media, senza i 3 minuti
+  // profile change while hot: the level comes from the average at once, without the 3 minutes
   start(&s, m, now); warm_up(&s, 70, &now);
   assert(s.level == 1);
   use_curve(&s, a); assert(s.level == 2 && s.low_since == 0);
   use_curve(&s, m); assert(s.level == 1);
-  run(&s, 50, 3, &now); assert(s.low_since > 0);  // in attesa di scendere: il cambio azzera l'attesa
+  run(&s, 50, 3, &now); assert(s.low_since > 0);  // waiting to step down: the change resets the wait
   use_curve(&s, a); assert(s.low_since == 0 && s.level == level_for(a, s.avg));
 }
 
 static void test_manual(void) {
   State s; Manual m = {0}; double now = 1000; int ended = EV_NONE;
   start(&s, &MODERATE, now); warm_up(&s, 85, &now);
-  // senza manuale: la curva, o Apple se il profilo non ne ha una
-  assert(decide(&m, &s, 1, 0, now, &ended) == ACT_CURVE && decide(&m, &s, 0, 0, now, &ended) == ACT_APPLE);
+  // without manual: the curve, or Apple if the profile has none
+  assert(decide(&m, &s, 1, 0, 0, now, &ended) == ACT_CURVE && decide(&m, &s, 0, 0, 0, now, &ended) == ACT_APPLE);
   assert(manual_rpm(1200, 5700, 0) == 1200 && manual_rpm(1200, 5700, 100) == 5700 && manual_rpm(1000, 5000, 25) == 2000);
-  // manuale a tempo: vale finché non scade, poi torna il profilo e lo dice una volta sola
+  // timed manual: holds until it expires, then the profile comes back and it says so once
   manual_on(&m, 40, 600, now, 5000);
   assert(m.until == now + 600 && m.until_wall == 5600);
-  assert(decide(&m, &s, 1, 0, now + 599, &ended) == ACT_MANUAL && ended == EV_NONE);
-  assert(decide(&m, &s, 1, 0, now + 600, &ended) == ACT_CURVE && ended == EV_MANUAL_OFF && !m.active);
+  assert(decide(&m, &s, 1, 0, 0, now + 599, &ended) == ACT_MANUAL && ended == EV_NONE);
+  assert(decide(&m, &s, 1, 0, 0, now + 600, &ended) == ACT_CURVE && ended == EV_MANUAL_OFF && !m.active);
   ended = EV_NONE;
-  assert(decide(&m, &s, 1, 0, now + 605, &ended) == ACT_CURVE && ended == EV_NONE);
-  // senza scadenza resta; "auto" lo spegne
+  assert(decide(&m, &s, 1, 0, 0, now + 605, &ended) == ACT_CURVE && ended == EV_NONE);
+  // with no expiry it stays; "auto" turns it off
   manual_on(&m, 0, 0, now, 5000);
-  assert(m.until == 0 && decide(&m, &s, 0, 0, now + 1e6, &ended) == ACT_MANUAL);
-  assert(manual_off(&m) == 1 && manual_off(&m) == 0 && decide(&m, &s, 0, 0, now, &ended) == ACT_APPLE);
-  // sensori muti in manuale: massimo mentre mancano, poi di nuovo il manuale
+  assert(m.until == 0 && decide(&m, &s, 0, 0, 0, now + 1e6, &ended) == ACT_MANUAL);
+  assert(manual_off(&m) == 1 && manual_off(&m) == 0 && decide(&m, &s, 0, 0, 0, now, &ended) == ACT_APPLE);
+  // silent sensors in manual: maximum while they are missing, then manual again
   manual_on(&m, 30, 0, now, 5000);
   step(&s, -1, now += 5); step(&s, -1, now += 5);
-  assert(decide(&m, &s, 1, 0, now, &ended) == ACT_MANUAL);
+  assert(decide(&m, &s, 1, 0, 0, now, &ended) == ACT_MANUAL);
   step(&s, -1, now += 5);
-  assert(decide(&m, &s, 1, 0, now, &ended) == ACT_MAX && m.active && ended == EV_NONE);
+  assert(decide(&m, &s, 1, 0, 0, now, &ended) == ACT_MAX && m.active && ended == EV_NONE);
   step(&s, 85, now += 5);
-  assert(decide(&m, &s, 1, 0, now, &ended) == ACT_MANUAL);
-  // emergenza: un picco solo non tocca il manuale, due di fila lo chiudono per sempre e mettono il massimo
+  assert(decide(&m, &s, 1, 0, 0, now, &ended) == ACT_MANUAL);
+  // emergency: a single spike does not touch manual, two in a row close it for good and set the maximum
   step(&s, 106, now += 5);
-  assert(decide(&m, &s, 1, 0, now, &ended) == ACT_MANUAL && ended == EV_NONE);
+  assert(decide(&m, &s, 1, 0, 0, now, &ended) == ACT_MANUAL && ended == EV_NONE);
   step(&s, 106, now += 5);
-  assert(decide(&m, &s, 1, 0, now, &ended) == ACT_MAX && ended == EV_MANUAL_OFF_MAX && !m.active);
+  assert(decide(&m, &s, 1, 0, 0, now, &ended) == ACT_MAX && ended == EV_MANUAL_OFF_MAX && !m.active);
   ended = EV_NONE;
   step(&s, 102, now += 5);
-  assert(decide(&m, &s, 1, 0, now, &ended) == ACT_MAX && ended == EV_NONE);
-  step(&s, 98, now += 5);  // passata: riprende la curva, il manuale non torna da solo
-  assert(decide(&m, &s, 1, 0, now, &ended) == ACT_CURVE && !m.active);
-  // lo stesso con un profilo Apple: massimo finché l'emergenza non passa, poi di nuovo ad Apple
+  assert(decide(&m, &s, 1, 0, 0, now, &ended) == ACT_MAX && ended == EV_NONE);
+  step(&s, 98, now += 5);  // over: the curve resumes, manual does not come back by itself
+  assert(decide(&m, &s, 1, 0, 0, now, &ended) == ACT_CURVE && !m.active);
+  // the same with an Apple profile: maximum until the emergency is over, then back to Apple
   manual_on(&m, 10, 0, now, 5000);
   step(&s, 106, now += 5); step(&s, 106, now += 5);
-  assert(decide(&m, &s, 0, 0, now, &ended) == ACT_MAX && ended == EV_MANUAL_OFF_MAX && m.hold_max);
+  // (Manual.hold_max is gone: since 5 Dec 2026 the maximum does not need manual to hold it, see below)
+  assert(decide(&m, &s, 0, 0, 0, now, &ended) == ACT_MAX && ended == EV_MANUAL_OFF_MAX && !m.active);
   step(&s, 103, now += 5);
-  assert(decide(&m, &s, 0, 0, now, &ended) == ACT_MAX);
+  assert(decide(&m, &s, 0, 0, 0, now, &ended) == ACT_MAX);
   step(&s, 99, now += 5);
-  assert(decide(&m, &s, 0, 0, now, &ended) == ACT_APPLE && !m.hold_max);
-  // profilo Apple senza manuale: nessun massimo nostro, nemmeno a 106 °C o con i sensori muti
+  assert(decide(&m, &s, 0, 0, 0, now, &ended) == ACT_APPLE);
+  // Apple profile without manual: the maximum of ours applies there too, at 106 °C twice and with silent sensors.
+  // (It used to expect ACT_APPLE: the Apple profiles had no maximum of their own until the owner decided otherwise
+  // on 5 Dec 2026, finding F09 of the Ftst review.)
+  step(&s, 106, now += 5);
+  assert(!s.emergency && decide(&m, &s, 0, 0, 0, now, &ended) == ACT_APPLE);  // one spike is not enough
+  step(&s, 106, now += 5);
+  assert(s.emergency && decide(&m, &s, 0, 0, 0, now, &ended) == ACT_MAX);
+  step(&s, 99, now += 5);
+  assert(decide(&m, &s, 0, 0, 0, now, &ended) == ACT_APPLE);
+  for (int i = 0; i < MAX_FAILS - 1; i++) step(&s, -1, now += 5);
+  assert(decide(&m, &s, 0, 0, 0, now, &ended) == ACT_APPLE);
+  step(&s, -1, now += 5);
+  assert(decide(&m, &s, 0, 0, 0, now, &ended) == ACT_MAX && decide(&m, &s, 1, 0, 0, now, &ended) == ACT_MAX);
   step(&s, 106, now += 5); step(&s, 106, now += 5);
-  assert(s.emergency && decide(&m, &s, 0, 0, now, &ended) == ACT_APPLE);
-  for (int i = 0; i < MAX_FAILS; i++) step(&s, -1, now += 5);
-  assert(decide(&m, &s, 0, 0, now, &ended) == ACT_APPLE && decide(&m, &s, 1, 0, now, &ended) == ACT_MAX);
-  // chiesto con l'emergenza già in corso: finisce subito, con il massimo
+  // requested with the emergency already under way: it ends at once, with the maximum
   ended = EV_NONE; manual_on(&m, 50, 0, now, 5000);
-  assert(decide(&m, &s, 0, 0, now, &ended) == ACT_MAX && ended == EV_MANUAL_OFF_MAX);
-  // tempo scaduto nello stesso giro della seconda lettura a 106 °C, con un profilo Apple: vince l'emergenza, con il
-  // suo massimo e il suo evento (prima le ventole tornavano ad Apple a 106 °C)
+  assert(decide(&m, &s, 0, 0, 0, now, &ended) == ACT_MAX && ended == EV_MANUAL_OFF_MAX);
+  // time ran out in the same cycle as the second reading at 106 °C, with an Apple profile: the emergency wins, with its
+  // maximum and its event (before, the fans went back to Apple at 106 °C)
   start(&s, &MODERATE, now); warm_up(&s, 90, &now); ended = EV_NONE; m = (Manual){0};
   manual_on(&m, 30, 10, now, 5000);
   step(&s, 106, now += 5);
-  assert(decide(&m, &s, 0, 0, now, &ended) == ACT_MANUAL && ended == EV_NONE);
+  assert(decide(&m, &s, 0, 0, 0, now, &ended) == ACT_MANUAL && ended == EV_NONE);
   step(&s, 106, now += 5);
-  assert(now >= m.until && decide(&m, &s, 0, 0, now, &ended) == ACT_MAX && ended == EV_MANUAL_OFF_MAX && m.hold_max && !m.active);
-  // DarkWake: il manuale è sospeso a qualunque temperatura e comanda la curva; al risveglio completo riprende
+  assert(now >= m.until && decide(&m, &s, 0, 0, 0, now, &ended) == ACT_MAX && ended == EV_MANUAL_OFF_MAX && !m.active);
+  // DarkWake: manual is suspended at any temperature and the curve drives; at full wake it resumes
   start(&s, &MODERATE, now); warm_up(&s, 50, &now); ended = EV_NONE; m = (Manual){0};
   manual_on(&m, 100, 0, now, 5000);
-  assert(decide(&m, &s, 1, 1, now, &ended) == ACT_APPLE && m.active && ended == EV_NONE);  // chip freddo: ventole ad Apple, non al 100 %
-  assert(decide(&m, &s, 1, 0, now, &ended) == ACT_MANUAL);
-  manual_on(&m, 0, 0, now, 5000); run(&s, 90, 30, &now);                                   // manuale al minimo e carico in DarkWake
-  assert(decide(&m, &s, 1, 1, now, &ended) == ACT_CURVE && s.level == 4 && m.active);
-  step(&s, 106, now += 5); step(&s, 106, now += 5);                                        // emergenza in DarkWake: massimo dalla curva,
-  assert(decide(&m, &s, 1, 1, now, &ended) == ACT_MAX && m.active && ended == EV_NONE);    // il manuale resta sospeso, non chiuso
+  assert(decide(&m, &s, 1, 1, 0, now, &ended) == ACT_APPLE && m.active && ended == EV_NONE);  // cold chip: fans to Apple, not at 100 %
+  assert(decide(&m, &s, 1, 0, 0, now, &ended) == ACT_MANUAL);
+  manual_on(&m, 0, 0, now, 5000); run(&s, 90, 30, &now);                                   // manual at minimum and load in DarkWake
+  assert(decide(&m, &s, 1, 1, 0, now, &ended) == ACT_CURVE && s.level == 4 && m.active);
+  step(&s, 106, now += 5); step(&s, 106, now += 5);                                        // emergency in DarkWake: maximum from the curve,
+  assert(decide(&m, &s, 1, 1, 0, now, &ended) == ACT_MAX && m.active && ended == EV_NONE);    // manual stays suspended, not closed
   step(&s, 90, now += 5);
-  assert(decide(&m, &s, 1, 1, now, &ended) == ACT_CURVE && decide(&m, &s, 1, 0, now, &ended) == ACT_MANUAL);
-  for (int i = 0; i < MAX_FAILS; i++) step(&s, -1, now += 5);                              // sensori muti in DarkWake: massimo
-  assert(decide(&m, &s, 1, 1, now, &ended) == ACT_MAX);
-  manual_on(&m, 50, 60, now, 5000);                                                        // il tempo scade anche da sospeso
-  assert(decide(&m, &s, 1, 1, now + 59, &ended) == ACT_MAX && m.active && decide(&m, &s, 1, 1, now + 60, &ended) == ACT_MAX);
+  assert(decide(&m, &s, 1, 1, 0, now, &ended) == ACT_CURVE && decide(&m, &s, 1, 0, 0, now, &ended) == ACT_MANUAL);
+  for (int i = 0; i < MAX_FAILS; i++) step(&s, -1, now += 5);                              // silent sensors in DarkWake: maximum
+  assert(decide(&m, &s, 1, 1, 0, now, &ended) == ACT_MAX);
+  manual_on(&m, 50, 60, now, 5000);                                                        // the time runs out while suspended too
+  assert(decide(&m, &s, 1, 1, 0, now + 59, &ended) == ACT_MAX && m.active && decide(&m, &s, 1, 1, 0, now + 60, &ended) == ACT_MAX);
   assert(!m.active && ended == EV_MANUAL_OFF);
-  // in DarkWake i profili Apple hanno la curva di moderate; da svegli nessuna
-  assert(running_curve(P_APPLE, 1) == &MODERATE && running_curve(P_LOW, 1) == &MODERATE && running_curve(P_HIGH, 1) == &MODERATE);
+  // in DarkWake the Apple profile has the moderate curve; awake, none
+  assert(running_curve(P_APPLE, 1) == &MODERATE);
   assert(!running_curve(P_APPLE, 0) && running_curve(P_AGGRESSIVE, 1) == &AGGRESSIVE && running_curve(P_MODERATE, 0) == &MODERATE);
-  // dopo lo stop (l'orologio monotono conta anche quello): riprende se il tempo non è scaduto
+  // after sleep (the monotonic clock counts that too): it resumes if the time has not run out
   start(&s, &MODERATE, now); warm_up(&s, 50, &now); ended = EV_NONE; m = (Manual){0};
   manual_on(&m, 60, 3600, now, 5000);
-  assert(decide(&m, &s, 1, 0, now + 1800, &ended) == ACT_MANUAL);
-  assert(decide(&m, &s, 1, 0, now + 7200, &ended) == ACT_APPLE && ended == EV_MANUAL_OFF);
+  assert(decide(&m, &s, 1, 0, 0, now + 1800, &ended) == ACT_MANUAL);
+  assert(decide(&m, &s, 1, 0, 0, now + 7200, &ended) == ACT_APPLE && ended == EV_MANUAL_OFF);
+}
+
+static const char *cmd_err(const char *line, Command *c);
+static void test_quiet(void) {
+  State s; Manual m = {0}; Quiet q = {0}; double now = 1000; int ended = EV_NONE;
+  // the loan: starts, is renewed without restarting, expires by itself if nobody renews it
+  assert(!quiet_expired(&q, now) && !quiet_off(&q));
+  assert(quiet_on(&q, 150, now, 5000) == 1 && q.active && q.until == now + 150 && q.until_wall == 5150);
+  assert(quiet_on(&q, 150, now + 60, 5060) == 0 && q.until == now + 210 && q.until_wall == 5210);
+  assert(!quiet_expired(&q, now + 209) && q.active && quiet_expired(&q, now + 210) == 1 && !q.active);
+  assert(!quiet_expired(&q, now + 300) && quiet_on(&q, 30, now, 5000) == 1 && quiet_off(&q) == 1 && quiet_off(&q) == 0);
+  // curve at 4000 rpm: in quiet the fans go to Apple; without quiet, the curve
+  start(&s, &MODERATE, now); warm_up(&s, 85, &now);
+  assert(s.level == 3 && decide(&m, &s, 1, 0, 1, now, &ended) == ACT_APPLE && decide(&m, &s, 1, 0, 0, now, &ended) == ACT_CURVE);
+  assert(quiet_rules(1, 0, ACT_APPLE, 1, 0) && !quiet_rules(0, 0, ACT_APPLE, 1, 0) && !quiet_rules(1, 0, ACT_MAX, 1, 0));
+  assert(!quiet_rules(1, 0, ACT_APPLE, 0, 0) && quiet_rules(1, 0, ACT_APPLE, 0, 1) && !quiet_rules(1, 1, ACT_APPLE, 1, 0));
+  // manual suspended, not closed: it resumes when quiet ends, and its time runs out while suspended too
+  manual_on(&m, 80, 600, now, 5000);
+  assert(decide(&m, &s, 1, 0, 1, now, &ended) == ACT_APPLE && m.active && ended == EV_NONE);
+  assert(decide(&m, &s, 0, 0, 1, now, &ended) == ACT_APPLE && decide(&m, &s, 1, 0, 0, now, &ended) == ACT_MANUAL);
+  assert(decide(&m, &s, 1, 0, 1, now + 600, &ended) == ACT_APPLE && !m.active && ended == EV_MANUAL_OFF);
+  // silent sensors in quiet: maximum, with the curve and with manual (also on an Apple profile); then Apple again
+  ended = EV_NONE; manual_on(&m, 80, 0, now, 5000);
+  for (int i = 0; i < MAX_FAILS; i++) step(&s, -1, now += 5);
+  assert(decide(&m, &s, 1, 0, 1, now, &ended) == ACT_MAX && decide(&m, &s, 0, 0, 1, now, &ended) == ACT_MAX && m.active);
+  manual_off(&m);
+  assert(decide(&m, &s, 1, 0, 1, now, &ended) == ACT_MAX);
+  step(&s, 85, now += 5);
+  assert(decide(&m, &s, 1, 0, 1, now, &ended) == ACT_APPLE);
+  // emergency in quiet: one spike is not enough, two in a row give the maximum until it drops below 100
+  step(&s, 106, now += 5);
+  assert(decide(&m, &s, 1, 0, 1, now, &ended) == ACT_APPLE);
+  step(&s, 106, now += 5);
+  assert(decide(&m, &s, 1, 0, 1, now, &ended) == ACT_MAX && ended == EV_NONE);
+  step(&s, 101, now += 5);
+  assert(decide(&m, &s, 1, 0, 1, now, &ended) == ACT_MAX);
+  step(&s, 99, now += 5);
+  assert(decide(&m, &s, 1, 0, 1, now, &ended) == ACT_APPLE);
+  // emergency with manual suspended by quiet: it closes it as usual, and the maximum holds on an Apple profile too
+  manual_on(&m, 20, 0, now, 5000);
+  step(&s, 106, now += 5); step(&s, 106, now += 5);
+  assert(decide(&m, &s, 0, 0, 1, now, &ended) == ACT_MAX && ended == EV_MANUAL_OFF_MAX && !m.active);
+  step(&s, 99, now += 5);
+  assert(decide(&m, &s, 0, 0, 1, now, &ended) == ACT_APPLE);
+  // Apple profile without manual, in quiet: the maximum applies as everywhere else (it used to expect ACT_APPLE,
+  // "quiet does not add a maximum the profile does not have": now the profile has it, F09)
+  step(&s, 106, now += 5); step(&s, 106, now += 5);
+  assert(decide(&m, &s, 0, 0, 1, now, &ended) == ACT_MAX);
+  step(&s, 99, now += 5);
+  assert(decide(&m, &s, 0, 0, 1, now, &ended) == ACT_APPLE);
+  // DarkWake: quiet does not count, the curve drives
+  start(&s, &MODERATE, now); warm_up(&s, 85, &now);
+  assert(decide(&m, &s, 1, 1, 1, now, &ended) == ACT_CURVE);
+
+  Settings set = SETTINGS_DEFAULT;
+  set.saved_powermode[0] = 2;
+  assert(desired_mode(&set, 0, 1) == 0 && desired_mode(&set, 0, 0) == 2);
+  set.user_powermode[0] = 1;
+  assert(desired_mode(&set, 0, 1) == 0 && desired_mode(&set, 0, 0) == 1);
+  assert(desired_mode(&set, 1, 0) == -1);
+
+  // the command: "quiet <seconds>" between 30 and 600, "quiet off"
+  Command c;
+  assert(!cmd_err("quiet 150", &c) && c.kind == CMD_QUIET && c.seconds == 150);
+  assert(!cmd_err("quiet 30", &c) && c.seconds == 30 && !cmd_err("quiet 600", &c) && c.seconds == 600);
+  assert(!cmd_err("quiet off", &c) && c.kind == CMD_QUIET && c.seconds == 0);
+  const char *bad[] = {"quiet", "quiet 29", "quiet 601", "quiet 0", "quiet on", "quiet -30", "quiet 030", "quiet 150 x", "quiet  150", "quiet OFF"};
+  for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) assert(cmd_err(bad[i], &c));
+  assert(!strcmp(cmd_err("quiet 29", &c), "bad value") && !strcmp(cmd_err("quiet", &c), "malformed"));
+  State hot = {.emergency = 1};
+  assert(!cmd_err("quiet 150", &c) && !command_refusal(&c, &hot, 2) && !command_refusal(&c, &hot, 0));  // never refused
+  assert(EV_QUIET_ON == 8 && EV_QUIET_OFF == 9 && !strcmp(EVENT_ID[EV_QUIET_ON], "quiet_on") && !strcmp(EVENT_ID[EV_QUIET_OFF], "quiet_off"));
 }
 
 static void test_awake(void) {
   Awake a = {0, 0};
-  assert(!awake_step(&a, 1, 1, 67.9f, 100) && awake_step(&a, 1, 1, 68, 105));  // da 68 in su
-  assert(awake_step(&a, 1, 1, 65, 110) && a.low_since == 0);                   // tra 64 e 68 resta, senza conto
-  assert(awake_step(&a, 1, 1, 63, 200) && awake_step(&a, 1, 1, 63, 379));      // sotto 64: 3 minuti di fila
-  assert(awake_step(&a, 1, 1, 64.5f, 380) && a.low_since == 0);                // risale sopra 64: il conto riparte
+  assert(!awake_step(&a, 1, 1, 67.9f, 100) && awake_step(&a, 1, 1, 68, 105));  // from 68 up
+  assert(awake_step(&a, 1, 1, 65, 110) && a.low_since == 0);                   // between 64 and 68 it stays, with no count
+  assert(awake_step(&a, 1, 1, 63, 200) && awake_step(&a, 1, 1, 63, 379));      // under 64: 3 minutes in a row
+  assert(awake_step(&a, 1, 1, 64.5f, 380) && a.low_since == 0);                // climbs back over 64: the count restarts
   assert(awake_step(&a, 1, 1, 60, 400) && awake_step(&a, 1, 1, 60, 579) && !awake_step(&a, 1, 1, 60, 580));
-  assert(!awake_step(&a, 1, 1, 66, 600));                                      // spento, 66 non basta a riaccendere
-  assert(awake_step(&a, 1, 1, 90, 605) && awake_step(&a, 1, 0, 0, 610));       // in ripartenza resta com'è
-  assert(!awake_step(&a, 0, 1, 90, 615) && !a.active);                         // batteria o impostazione spenta: subito
+  assert(!awake_step(&a, 1, 1, 66, 600));                                      // off, 66 is not enough to turn it on again
+  assert(awake_step(&a, 1, 1, 90, 605) && awake_step(&a, 1, 0, 0, 610));       // during a restart it stays as it is
+  assert(!awake_step(&a, 0, 1, 90, 615) && !a.active);                         // battery or setting off: at once
+  // on battery too, but only above 20 %; never in DarkWake or with the setting off; a charge that is not known is not above
+  assert(awake_allowed(1, 0, 0, -1) && awake_allowed(1, 0, 1, 21) && awake_allowed(1, 0, 1, 100));
+  assert(!awake_allowed(1, 0, 1, 20) && !awake_allowed(1, 0, 1, 0) && !awake_allowed(1, 0, 1, -1));
+  assert(!awake_allowed(0, 0, 0, 80) && !awake_allowed(1, 1, 0, 80) && !awake_allowed(1, 1, 1, 80));
 }
 
 static void test_settings(void) {
   Settings s; char buf[256];
   settings_parse("", &s);
-  assert(s.profile[0] == P_MODERATE && s.profile[1] == P_MODERATE && s.keep_awake == 1);  // le sicurezze valgono anche a batteria
+  assert(s.profile[0] == P_MODERATE && s.profile[1] == P_MODERATE && s.keep_awake == 1);  // the safeguards apply on battery too
   assert(s.saved_powermode[0] == -1 && s.saved_powermode[1] == -1);
   settings_parse("profile_ac=aggressive\nprofile_battery=low-power\nkeep_awake=0\nsaved_powermode_ac=2\n"
                  "saved_powermode_battery=0\n", &s);
-  assert(s.profile[0] == P_AGGRESSIVE && s.profile[1] == P_LOW && !s.keep_awake);
-  assert(s.saved_powermode[0] == 2 && s.saved_powermode[1] == 0);
+  assert(s.profile[0] == P_AGGRESSIVE && s.profile[1] == P_APPLE && !s.keep_awake);
+  assert(s.saved_powermode[0] == 2 && s.saved_powermode[1] == -1 && s.user_powermode[1] == 1);
   assert(settings_format(buf, sizeof buf, &s) > 0);
   Settings back; settings_parse(buf, &back);
   assert(!memcmp(&s, &back, sizeof s) && settings_format(buf, 20, &s) == -1);
-  // righe non valide, chiavi sconosciute, valori fuori campo, riga lunghissima, ultima riga senza fine riga
+  // invalid lines, unknown keys, out-of-range values, a very long line, last line without a newline
   char junk[600] = "profile_ac=turbo\nkeep_awake=2\nsaved_powermode_ac=3\nsaved_powermode_battery=-2\nnonsense\n=x\nfoo=bar\n";
   size_t n = strlen(junk);
   memset(junk + n, 'x', 400); strcpy(junk + n + 400, "\nprofile_battery=high-power");
   settings_parse(junk, &s);
-  assert(s.profile[0] == P_MODERATE && s.profile[1] == P_HIGH && s.keep_awake == 1);
+  assert(s.profile[0] == P_MODERATE && s.profile[1] == P_APPLE && s.keep_awake == 1);
   assert(s.saved_powermode[0] == -1 && s.saved_powermode[1] == -1);
-  settings_parse("keep_awake=0 \nprofile_ac= apple\n", &s);  // niente spazi tollerati
+  settings_parse("keep_awake=0 \nprofile_ac= apple\n", &s);  // no spaces tolerated
   assert(s.keep_awake == 1 && s.profile[0] == P_MODERATE);
+  // The mode chosen with "energy-mode" has its own two keys, -1 when missing.
+  assert(s.user_powermode[0] == -1 && s.user_powermode[1] == -1);
+  settings_parse("user_powermode_ac=2\nuser_powermode_battery=0\nsaved_powermode_ac=1\n", &s);
+  assert(s.user_powermode[0] == 2 && s.user_powermode[1] == 0 && s.saved_powermode[0] == 1 && s.saved_powermode[1] == -1);
+  assert(settings_format(buf, sizeof buf, &s) > 0 && strstr(buf, "saved_powermode_battery=-1\nuser_powermode_ac=2\nuser_powermode_battery=0\n"));
+  settings_parse("user_powermode_ac=3\nuser_powermode_battery=x\n", &s);
+  assert(s.user_powermode[0] == -1 && s.user_powermode[1] == -1);
+  // the durable pending flag accepts only 0 and 1
+  assert(!s.pending[0] && !s.pending[1]);
+  settings_parse("pending_powermode_battery=1\npending_powermode_ac=2\n", &s);
+  assert(!s.pending[0] && s.pending[1] == 1);
+  assert(settings_format(buf, sizeof buf, &s) > 0 && strstr(buf, "user_powermode_battery=-1\npending_powermode_ac=0\npending_powermode_battery=1\n"));
+  settings_parse(buf, &back);
+  assert(!memcmp(&s, &back, sizeof s));
+  // the rpm in the log: values no fan reaches never write past the buffer, and are not speeds
+  struct { char text[80]; char guard[8]; } rp;
+  float wild[FAN_MAX_COUNT], fine[FAN_MAX_COUNT] = {1200, 1300, -1, 0, 0, 0, 0, 0, 0, 0};
+  for (int f = 0; f < FAN_MAX_COUNT; f++) wild[f] = 1e30f;
+  memset(&rp, 'G', sizeof rp);
+  rpm_text(rp.text, sizeof rp.text, wild, FAN_MAX_COUNT);
+  assert(strlen(rp.text) < sizeof rp.text && !memcmp(rp.guard, "GGGGGGGG", 8));
+  rpm_text(rp.text, sizeof rp.text, fine, 1);
+  assert(!strcmp(rp.text, "1200/1300"));
+  rpm_text(rp.text, sizeof rp.text, fine, 3);
+  assert(!strcmp(rp.text, "1200/1300/-1"));
+  rpm_text(rp.text, 7, fine, 3);
+  assert(!strcmp(rp.text, "1200"));
+  assert(rpm_plausible(0) && rpm_plausible(7000) && !rpm_plausible(-1) && !rpm_plausible(1e30f) && !rpm_plausible(NAN) && !rpm_plausible(INFINITY));
 
-  // modalità energetica: low-power la porta a 1 e salva quella trovata, una volta sola; cambiando profilo la rimette
-  int saved = -1, mode[2];
-  assert(energy_want(P_LOW) == 1 && energy_want(P_HIGH) == 2 && energy_want(P_APPLE) == -1 && energy_want(P_MODERATE) == -1);
-  assert(energy_plan(P_MODERATE, 0, &saved) == -1 && saved == -1);
-  assert(energy_plan(P_LOW, 0, &saved) == 1 && saved == 0);
-  assert(energy_plan(P_LOW, 1, &saved) == -1 && saved == 0);         // riletta: è passata
-  assert(energy_plan(P_HIGH, 1, &saved) == 2 && saved == 0);         // da low a high: resta salvata quella di partenza
-  assert(energy_plan(P_HIGH, 1, &saved) == 2);                       // riletta e non è cambiata: pmset l'ha rifiutata
-  assert(energy_plan(P_APPLE, 2, &saved) == 0 && saved == 0);        // si rimette quella salvata
-  assert(energy_plan(P_APPLE, 0, &saved) == -1 && saved == -1);      // rimessa: dimenticata
-  assert(energy_plan(P_LOW, 1, &saved) == -1 && saved == -1);        // era già in risparmio: niente da salvare
-  assert(energy_plan(P_AGGRESSIVE, 1, &saved) == -1);                // e niente da rimettere
-  assert(energy_plan(P_LOW, -1, &saved) == -1 && saved == -1);       // non letta: non si tocca
+  int mode[2];
   parse_powermode("Battery Power:\n Sleep On Power Button 1\n powermode            1\n sleep                1\n"
                   "AC Power:\n sleep                0\n powermode            2\n", mode);
   assert(mode[0] == 2 && mode[1] == 1);
   parse_powermode("Battery Power:\n sleep 1\n powermode 0\nAC Power:\n sleep 0\n lowpowermode 1\nSystem-wide power settings:\n powermode 2\n", mode);
-  assert(mode[0] == -1 && mode[1] == 0);  // la riga manca: non si sa (non è 0), e allora energy_plan non tocca niente
-  saved = -1; assert(energy_plan(P_LOW, mode[0], &saved) == -1 && saved == -1);
+  assert(mode[0] == -1 && mode[1] == 0);  // the line is missing: not known (it is not 0), so the daemon leaves it alone
   parse_powermode("AC Power:\n powermode 7\n powermode x\n", mode);
-  assert(mode[0] == -1 && mode[1] == -1);  // Mac senza batteria; valori assurdi ignorati
+  assert(mode[0] == -1 && mode[1] == -1);  // Mac without a battery; absurd values ignored
   parse_powermode("", mode);
   assert(mode[0] == -1 && mode[1] == -1);
 }
@@ -1027,12 +1395,20 @@ static const char *cmd_err(const char *line, Command *c) { return parse_command(
 static void test_commands(void) {
   Command c; size_t n = 0; const char *err = NULL;
   assert(!cmd_err("profile ac aggressive", &c) && c.kind == CMD_PROFILE && c.source == 0 && c.profile == P_AGGRESSIVE);
-  assert(!cmd_err("profile battery low-power", &c) && c.source == 1 && c.profile == P_LOW);
+  assert(!strcmp(cmd_err("profile battery low-power", &c), "unknown profile"));
   assert(!cmd_err("manual 0 0", &c) && c.kind == CMD_MANUAL && c.percent == 0 && c.seconds == 0);
   assert(!cmd_err("manual 100 86400", &c) && c.percent == 100 && c.seconds == 86400);
   assert(!cmd_err("auto", &c) && c.kind == CMD_AUTO && !cmd_err("procs", &c) && c.kind == CMD_PROCS);
   assert(!cmd_err("keep-awake on", &c) && c.kind == CMD_KEEP_AWAKE && c.on == 1);
   assert(!cmd_err("keep-awake off", &c) && c.on == 0);
+  // "energy-mode <source> <mode>": pmset's numbers, per source or for both
+  assert(!cmd_err("energy-mode ac 2", &c) && c.kind == CMD_ENERGY && c.source == 0 && c.mode == 2);
+  assert(!cmd_err("energy-mode battery 1", &c) && c.kind == CMD_ENERGY && c.source == 1 && c.mode == 1);
+  assert(!cmd_err("energy-mode all 0", &c) && c.kind == CMD_ENERGY && c.source == 2 && c.mode == 0);
+  const char *bad_energy[] = {"energy-mode", "energy-mode ac", "energy-mode ac 3", "energy-mode ac high", "energy-mode ac -1",
+                              "energy-mode usb 1", "energy-mode ac 1 x", "energy-mode ac 01", "energy-mode  ac 1", "energy-mode AC 1"};
+  for (size_t i = 0; i < sizeof bad_energy / sizeof *bad_energy; i++) assert(cmd_err(bad_energy[i], &c));
+  assert(!strcmp(cmd_err("energy-mode ac 3", &c), "bad value") && !strcmp(cmd_err("energy-mode usb 1", &c), "unknown power source"));
   const char *bad[] = {"", " ", "auto ", " auto", "auto  ", "AUTO", "auto x", "procs 1", "profile", "profile ac",
                        "profile ac moderate x", "profile  ac moderate", "profile usb moderate", "profile ac turbo",
                        "manual", "manual 50", "manual 101 0", "manual 50 86401", "manual -1 0", "manual +5 0",
@@ -1042,30 +1418,40 @@ static void test_commands(void) {
   for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) assert(cmd_err(bad[i], &c));
   assert(!strcmp(cmd_err("profile ac turbo", &c), "unknown profile") && !strcmp(cmd_err("reboot", &c), "unknown command"));
   assert(!strcmp(cmd_err("manual 101 0", &c), "bad value") && !strcmp(cmd_err("auto ", &c), "malformed"));
-  assert(parse_command("auto\0x", 6, &c));  // un NUL in mezzo non accorcia la riga
+  assert(parse_command("auto\0x", 6, &c));  // a NUL in the middle does not shorten the line
   char big[400]; memset(big, 'a', sizeof big);
   assert(!strcmp(parse_command(big, 256, &c), "too long") && !strcmp(parse_command(big, 255, &c), "unknown command"));
-  // manuale chiesto in emergenza: rifiutato; gli altri comandi passano
+  // manual requested during an emergency: refused; the other commands go through
   State hot = {.emergency = 1}, cool = {0};
   assert(!cmd_err("manual 50 0", &c) && !strcmp(command_refusal(&c, &hot, 2), "max-cooling") && !command_refusal(&c, &cool, 2));
-  assert(!strcmp(command_refusal(&c, &cool, 0), "no fans"));  // Mac senza ventole
+  assert(!strcmp(command_refusal(&c, &cool, 0), "no fans"));  // Mac without fans
   assert(!cmd_err("auto", &c) && !command_refusal(&c, &hot, 2) && !cmd_err("profile ac apple", &c) && !command_refusal(&c, &hot, 0));
-  // amministratori ricordati 5 minuti per uid, i no compresi; poi si richiede
-  static AdminCache ac;
-  assert(admin_cached(&ac, 501, 100) == -1 && admin_cached(&ac, 0, 100) == -1);
-  admin_remember(&ac, 501, 1, 100, ADMIN_TTL); admin_remember(&ac, 502, 0, 100, ADMIN_TTL);
-  assert(admin_cached(&ac, 501, 399) == 1 && admin_cached(&ac, 502, 399) == 0 && admin_cached(&ac, 503, 399) == -1);
-  assert(admin_cached(&ac, 501, 400) == -1 && admin_cached(&ac, 502, 400) == -1);
-  admin_remember(&ac, 501, 0, 400, ADMIN_TTL);  // richiesto di nuovo: la risposta nuova prende il posto della vecchia
-  assert(admin_cached(&ac, 501, 401) == 0 && ac.next == 2);
-  for (unsigned u = 600; u < 600 + ADMIN_SLOTS; u++) admin_remember(&ac, u, 1, 401, ADMIN_TTL);  // più uid che posti: escono i più vecchi
-  assert(admin_cached(&ac, 501, 402) == -1 && admin_cached(&ac, 607, 402) == 1 && admin_cached(&ac, 600, 402) == 1);
-  admin_remember(&ac, 700, 0, 500, ADMIN_FAIL_TTL);  // domanda fallita: no, ma solo per poco
-  assert(admin_cached(&ac, 700, 529) == 0 && admin_cached(&ac, 700, 530) == -1);
-  // giro chiesto da un comando: subito, ma mai a meno di 1 s da quello prima; senza comandi alla scadenza
+  // Fan Monitor remembered 5 minutes by pid and pid version: another version of the same pid (an exec) is another
+  // program; then it is asked again; more processes than slots: the oldest go out
+  static PeerCache pc;
+  assert(!peer_cached(&pc, 812, 7, 100));
+  peer_remember(&pc, 812, 7, 100);
+  assert(peer_cached(&pc, 812, 7, 399) && !peer_cached(&pc, 812, 8, 399) && !peer_cached(&pc, 813, 7, 399));
+  assert(!peer_cached(&pc, 812, 7, 400));
+  for (unsigned v = 0; v < PEER_SLOTS; v++) peer_remember(&pc, 900 + v, 1, 401);
+  assert(!peer_cached(&pc, 812, 7, 402) && peer_cached(&pc, 900, 1, 402) && peer_cached(&pc, 907, 1, 402) && pc.next == 1);
+  peer_remember(&pc, 950, 1, 402);
+  assert(peer_cached(&pc, 950, 1, 403) && !peer_cached(&pc, 900, 1, 403) && peer_cached(&pc, 901, 1, 403));
+  // the answer to a challenge: that nonce and nothing else
+  assert(response_ok("response 0123456789abcdef", 25, "0123456789abcdef") && !response_ok("response 0123456789abcdee", 25, "0123456789abcdef"));
+  assert(!response_ok("response 0123456789abcdef ", 26, "0123456789abcdef") && !response_ok("response 0123456789abcde", 24, "0123456789abcdef"));
+  assert(!response_ok("0123456789abcdef", 16, "0123456789abcdef") && !response_ok("Response 0123456789abcdef", 25, "0123456789abcdef"));
+  assert(!response_ok("", 0, "0123456789abcdef") && !response_ok("auto", 4, "0123456789abcdef"));
+  assert(response_finished(0, 0) && response_finished(-1, EAGAIN));
+  assert(!response_finished(1, EAGAIN) && !response_finished(-1, ECONNRESET));
+  // the extra requirement: only from a file that root alone can write
+  assert(requirement_file_ok(1, 0, 0644, 60, 2048) && requirement_file_ok(1, 0, 0600, 60, 2048));
+  assert(!requirement_file_ok(1, 501, 0644, 60, 2048) && !requirement_file_ok(1, 0, 0664, 60, 2048) && !requirement_file_ok(1, 0, 0646, 60, 2048));
+  assert(!requirement_file_ok(0, 0, 0644, 60, 2048) && !requirement_file_ok(1, 0, 0644, 0, 2048) && !requirement_file_ok(1, 0, 0644, 2048, 2048));
+  // cycle requested by a command: at once, but never less than 1 s after the previous one; without commands, at expiry
   assert(cycle_due(105, 105, 100, 0) && !cycle_due(104.9, 105, 100, 0) && cycle_due(101, 105, 100, 1));
   assert(!cycle_due(100.02, 105, 100, 1) && !cycle_due(100.99, 105, 100, 1) && cycle_due(100.5, 100.4, 100, 0));
-  // la riga dal socket: completa solo con il fine riga in fondo, entro 256 byte
+  // the line from the socket: complete only with the newline at the end, within 256 bytes
   assert(request_scan("auto\n", 5, &n, &err) == 1 && n == 4);
   assert(request_scan("\n", 1, &n, &err) == 1 && n == 0);
   assert(request_scan("aut", 3, &n, &err) == 0 && request_scan("", 0, &n, &err) == 0);
@@ -1084,26 +1470,43 @@ static void test_rings(void) {
   assert(ring_header_parse(h, "FT5S", TEMP_REC, 720, &next, &count) == 0 && next == 7 && count == 720);
   assert(ring_header_parse(h, "FT1M", TEMP_REC, 720, &next, &count) && ring_header_parse(h, "FT5S", 40, 720, &next, &count));
   assert(ring_header_parse(h, "FT5S", TEMP_REC, 10080, &next, &count));
-  ring_header_pack(h, "FT5S", TEMP_REC, 720, 720, 3);   // next fuori dall'anello
+  ring_header_pack(h, "FT5S", TEMP_REC, 720, 720, 3);   // next outside the ring
   assert(ring_header_parse(h, "FT5S", TEMP_REC, 720, &next, &count));
-  ring_header_pack(h, "FT5S", TEMP_REC, 720, 3, 721);   // più record della capacità
+  ring_header_pack(h, "FT5S", TEMP_REC, 720, 3, 721);   // more records than the capacity
   assert(ring_header_parse(h, "FT5S", TEMP_REC, 720, &next, &count));
-  h[4] = 2;                                             // versione sconosciuta
+  ring_header_pack(h, "FT5S", TEMP_REC, 720, 7, 2);     // not full, and the next record not right after the last
+  assert(ring_header_parse(h, "FT5S", TEMP_REC, 720, &next, &count));
+  ring_header_pack(h, "FT5S", TEMP_REC, 720, 2, 2);
+  assert(ring_header_parse(h, "FT5S", TEMP_REC, 720, &next, &count) == 0 && next == 2 && count == 2);
+  h[4] = 2;                                             // unknown version
   assert(ring_header_parse(h, "FT5S", TEMP_REC, 720, &next, &count));
 
-  // record delle temperature: 48 byte, ogni campo al suo posto
+  // temperature record: 48 bytes, every field in its place
   uint8_t t[TEMP_REC + 1]; t[TEMP_REC] = 0xee;
-  TempRec r = {1796209975.5, 71.5f, 60, 80, {2500, 2600}, -1, 6, 4, 0x0b};
+  TempRec r = {1796209975.5, 71.5f, 60, 80, {2500, 2600}, -1, 6, 4, 0x0b, 0};
   temp_pack(t, &r);
   double d; float f[6];
-  memcpy(&d, t, 8); memcpy(f, t + 8, 24);  // la macchina è little endian come il file
+  memcpy(&d, t, 8); memcpy(f, t + 8, 24);  // the machine is little endian like the file
   assert(sizeof t == 49 && t[TEMP_REC] == 0xee && d == r.time);
   assert(f[0] == 71.5f && f[1] == 60 && f[2] == 80 && f[3] == 2500 && f[4] == 2600 && f[5] == -1);
   assert(t[32] == 6 && t[33] == 4 && t[34] == 0x0b);
   for (int i = 35; i < TEMP_REC; i++) assert(t[i] == 0);
-  assert(t[8] == 0 && t[9] == 0 && t[10] == 0x8f && t[11] == 0x42);  // 71.5f = 0x428f0000, byte basso per primo
+  // fans-*.ring: the time and the rpm of all ten fans, the first two as in the temps record
+  uint8_t fr[FANS_REC + 1]; fr[FANS_REC] = 0xee; float ff[FAN_MAX_COUNT];
+  for (int i = 2; i < FAN_MAX_COUNT; i++) r.rpm[i] = 1000.0f * (float)i;
+  fans_pack(fr, &r);
+  memcpy(&d, fr, 8); memcpy(ff, fr + 8, sizeof ff);
+  assert(FANS_REC == 8 + 4 * FAN_MAX_COUNT && FAN_MAX_COUNT == 10 && fr[FANS_REC] == 0xee && d == r.time);
+  assert(ff[0] == 2500 && ff[1] == 2600 && ff[2] == 2000 && ff[9] == 9000);
+  assert(t[8] == 0 && t[9] == 0 && t[10] == 0x8f && t[11] == 0x42);  // 71.5f = 0x428f0000, low byte first
+  // the highest level of the interval in the first of the bytes that were reserved, DarkWake in bit 4 of the flags
+  r.level = 2; r.level_max = 5; r.flags = TEMP_DARK | 4;
+  temp_pack(t, &r);
+  assert(t[32] == 2 && t[34] == 0x14 && t[35] == 5 && TEMP_DARK == 16);
+  for (int i = 36; i < TEMP_REC; i++) assert(t[i] == 0);
+  assert(WAKE_NO_SLEEP == 1);
 
-  // evento: 16 byte
+  // event: 16 bytes
   uint8_t e[EVENT_REC + 1]; e[EVENT_REC] = 0xee;
   event_pack(e, 1796209975.5, 0x01020304, EV_MANUAL_ON, 40);
   memcpy(&d, e, 8);
@@ -1113,17 +1516,17 @@ static void test_rings(void) {
   event_unpack(e, &d, &seq, &type);
   assert(d == 1796209975.5 && seq == 0x01020304 && type == EV_MANUAL_ON);
   assert(EV_PROFILE == 0 && EV_MANUAL_OFF_MAX == 3 && EV_MAX_OFF == 5 && EV_WAKE == 7);
-  // ripresa della numerazione: vale il numero più alto, ovunque sia nell'anello; record vuoti o assurdi non contano
+  // numbering resumes: the highest number counts, wherever it is in the ring; empty or absurd records do not count
   uint8_t evs[5 * EVENT_REC] = {0};
   assert(events_last(evs, 5, &type, &d) == 0 && events_last(evs, 0, &type, &d) == 0);
-  event_pack(evs, 300, 4099, EV_SLEEP, 0); event_pack(evs + EVENT_REC, 310, 4100, EV_WAKE, 0);  // l'anello ha fatto il giro
+  event_pack(evs, 300, 4099, EV_SLEEP, 0); event_pack(evs + EVENT_REC, 310, 4100, EV_WAKE, 0);  // the ring has wrapped
   event_pack(evs + 2 * EVENT_REC, 100, 4097, EV_MANUAL_ON, 30); event_pack(evs + 3 * EVENT_REC, 200, 4098, EV_MANUAL_OFF, 0);
-  event_pack(evs + 4 * EVENT_REC, 400, 9999, 77, 0);                                           // tipo sconosciuto
+  event_pack(evs + 4 * EVENT_REC, 400, 9999, 77, 0);                                           // unknown type
   assert(events_last(evs, 5, &type, &d) == 4100 && type == EV_WAKE && d == 310);
   assert(events_last(evs + 2 * EVENT_REC, 2, &type, &d) == 4098 && type == EV_MANUAL_OFF && d == 200);
   assert(!strcmp(EVENT_ID[EV_MANUAL_OFF_MAX], "manual_off_max_cooling"));
 
-  // processi del minuto: 400 byte, 8 voci da 48; il nome resta chiuso da NUL anche se riempie i 32 byte
+  // processes of the minute: 400 bytes, 8 entries of 48; the name stays NUL-terminated even if it fills the 32 bytes
   uint8_t p[PROCS_REC + 1]; p[PROCS_REC] = 0xee;
   ProcsRec pr = {.time = 1796209975.5, .other_watts = 1.5f, .total_watts = 12};
   memset(pr.top[0].name, 'x', PROCS_NAME);
@@ -1137,39 +1540,143 @@ static void test_rings(void) {
   assert(f[0] == 9.5f && f[1] == 612 && f[2] == 4000 && p[16 + 44] == 0x2c && p[16 + 45] == 1 && p[16 + 46] == 0);
   assert(p[16 + 48] == 0 && !strcmp((char *)p + 16 + 7 * 48, "last") && p[16 + 7 * 48 + 44] == 1);
 
-  // raccolta dei campioni: un record ogni 5 s anche con giri a 1 s; letture mancanti fuori da minimo e massimo
+  // sample collection: one record every 5 s even with cycles at 1 s; missing readings are left out of minimum and maximum
   TempAcc a; TempRec out;
   temp_acc_reset(&a, 100);
-  assert(!temp_acc_close(&a, 105, 5, 1, &out));  // nessun campione: nessun record, e l'intervallo riparte
-  TempRec x = {0, 70, 72, 72, {2000, -1}, 2500, 1, 3, 1};
+  assert(!temp_acc_close(&a, 105, 5, 1, &out));  // no samples: no record, and the interval restarts
+  TempRec x = {0, 70, 72, 72, {2000, -1}, 2500, 1, 3, 1, 0};
+  for (int i = 2; i < FAN_MAX_COUNT; i++) x.rpm[i] = -1;  // fans the Mac does not have
   temp_acc_add(&a, &x);
   assert(!temp_acc_close(&a, 107, 5, 1, &out));
   x.avg = 72; x.rmin = x.rmax = 90; x.rpm[0] = 3000; x.target = 3200; x.level = 2; x.flags = 4;
   temp_acc_add(&a, &x);
-  x.avg = -1; x.rmin = x.rmax = -1; x.rpm[0] = -1; x.flags = 8;
+  x.avg = -1; x.rmin = x.rmax = -1; x.rpm[0] = -1; x.rpm[9] = 4000; x.flags = 8;
   temp_acc_add(&a, &x);
   assert(temp_acc_close(&a, 109.6, 5, 1234.5, &out));
   assert(out.time == 1234.5 && out.avg == 71 && out.rmin == 72 && out.rmax == 90 && out.rpm[0] == 2500 && out.rpm[1] == 0);
+  assert(out.rpm[9] == 4000 && out.rpm[5] == 0);  // every fan has its own mean; one never read gives 0
+  x.rpm[9] = -1;
   assert(out.target == 3200 && out.level == 2 && out.profile == 3 && out.flags == 13);
-  assert(a.n == 0 && a.since == 109.6);
-  x.flags = 8; temp_acc_add(&a, &x);  // solo letture fallite: zeri, con il flag dei sensori
+  assert(a.n == 0 && a.since == 109.6 && out.level_max == 2);
+  x.flags = 8; temp_acc_add(&a, &x);  // only failed readings: zeros, with the sensors flag
   assert(temp_acc_close(&a, 115, 5, 1240, &out) && out.avg == 0 && out.rmin == 0 && out.rmax == 0 && out.flags == 8);
+  // the highest level of the interval is kept even when the last sample is lower (maximum, then off, in one minute)
+  x.avg = 90; x.rmin = x.rmax = 95; x.level = 5; x.flags = 0; temp_acc_add(&a, &x);
+  x.level = 6; x.flags = TEMP_DARK; temp_acc_add(&a, &x);
+  x.level = 0; x.flags = 0; temp_acc_add(&a, &x);
+  assert(temp_acc_close(&a, 175, 60, 1300, &out) && out.level == 0 && out.level_max == 6 && out.flags == TEMP_DARK);
+  assert(a.level_max == 0);
+}
+
+// The responsible process: picked when the curve climbs, followed at every sampling. Lists sorted by pid.
+static void test_resp(void) {
+  Resp r = {0};
+  // a build: the Gradle daemon at 600 %, the Kotlin daemon at 200 %, Chrome's helpers at 30 % each, the rest idle
+  Proc v[] = {{.pid = 10, .start = 1, .name = "WindowServer", .cpu = 45}, {.pid = 20, .start = 2, .name = "Helper", .cpu = 30},
+              {.pid = 21, .start = 3, .name = "Helper", .cpu = 30}, {.pid = 30, .start = 4, .name = "java", .hint = "Gradle daemon", .cpu = 600},
+              {.pid = 31, .start = 5, .name = "java", .hint = "Kotlin daemon", .cpu = 200}, {.pid = 40, .start = 6, .name = "mds", .cpu = 2}};
+  int n = sizeof v / sizeof *v;
+  assert(resp_mode(&r, 0) == DOWN_SLOW && resp_pick(&r, v, n) == 1);
+  assert(r.state == RESP_BUSY && r.pid == 30 && r.start == 4 && !strcmp(r.name, "java") && !strcmp(r.hint, "Gradle daemon") && r.cpu == 800);
+  assert(resp_mode(&r, 0) == DOWN_HOLD && resp_mode(&r, 1) == DOWN_SLOW);  // in DarkWake nobody is named
+  // still at work as a name: the Gradle daemon pauses, the Kotlin daemon keeps compiling
+  v[3].cpu = 3; resp_sample(&r, v, n);
+  assert(r.state == RESP_BUSY && r.pid == 30 && r.cpu == 203 && r.idle == 0 && r.seen == 2);
+  // a lighter phase, over 80 % but under the 150 it takes to be named: still at work
+  v[4].cpu = 90; resp_sample(&r, v, n);
+  assert(r.state == RESP_BUSY && r.idle == 0 && r.seen == 3 && STAY_CPU == 80 && BUSY_CPU == 150);
+  // the build is over, the daemons stay: one quiet sampling is a pause, the second in a row is the end
+  v[4].cpu = 76; resp_sample(&r, v, n);
+  assert(r.state == RESP_BUSY && r.idle == 1 && resp_mode(&r, 0) == DOWN_HOLD);
+  v[3].cpu = 300; resp_sample(&r, v, n);                    // it was a pause: the count starts over
+  assert(r.state == RESP_BUSY && r.idle == 0);
+  v[3].cpu = 3; resp_sample(&r, v, n); resp_sample(&r, v, n);
+  assert(r.state == RESP_IDLE && resp_mode(&r, 0) == DOWN_FAST && r.pid == 30);
+  resp_sample(&r, v, n); assert(r.state == RESP_IDLE);
+  // once done, 80 % is not enough to be at work again (a daemon collecting its garbage); a new build is
+  v[3].cpu = 140; v[4].cpu = 1; resp_sample(&r, v, n);
+  assert(r.state == RESP_IDLE);
+  v[3].cpu = 500; resp_sample(&r, v, n);
+  assert(r.state == RESP_BUSY && resp_mode(&r, 0) == DOWN_HOLD);
+  // a process that exits (ffmpeg) after working for a while: gone at the first sampling without it, no second one to wait for
+  Proc w[] = {{.pid = 10, .start = 1, .name = "WindowServer", .cpu = 45}, {.pid = 50, .start = 9, .name = "ffmpeg", .cpu = 1200}};
+  r = (Resp){0};
+  assert(resp_pick(&r, w, 2) && r.pid == 50 && r.cpu == 1200 && r.seen == 1);
+  resp_sample(&r, w, 2); resp_sample(&r, w, 2);
+  resp_sample(&r, w, 1);
+  assert(r.state == RESP_ENDED && resp_mode(&r, 0) == DOWN_FAST && r.pid == 50 && !strcmp(r.name, "ffmpeg"));
+  resp_sample(&r, w, 2);                                   // started again under the same name: at work again
+  assert(r.state == RESP_BUSY);
+  // the same pid reused by something else does not count as the same process
+  Proc reused[] = {{.pid = 10, .start = 1, .name = "WindowServer", .cpu = 45}, {.pid = 50, .start = 77, .name = "sh", .cpu = 300}};
+  resp_sample(&r, reused, 2);
+  assert(r.state == RESP_ENDED && r.cpu == 0);
+  // a burst: busy at one sampling, or two, and gone. It was not the cause: nobody to name, the slower way down
+  r = (Resp){0};
+  assert(resp_pick(&r, w, 2));
+  resp_sample(&r, w, 1);
+  assert(r.state == RESP_NONE && resp_mode(&r, 0) == DOWN_SLOW);
+  assert(resp_pick(&r, w, 2));
+  resp_sample(&r, w, 2); resp_sample(&r, w, 1);
+  assert(r.state == RESP_NONE && BUSY_MIN == 3);
+  // a single thread stuck at 100 % is never named, alone or when the curve climbs for something else
+  Proc stuck[] = {{.pid = 10, .start = 1, .name = "WindowServer", .cpu = 45}, {.pid = 90, .start = 2, .name = "FanMonitor", .cpu = 105}};
+  r = (Resp){0};
+  assert(!resp_pick(&r, stuck, 2) && r.state == RESP_NONE);
+  stuck[1].cpu = 149; assert(!resp_pick(&r, stuck, 2));
+  stuck[1].cpu = 150; assert(resp_pick(&r, stuck, 2));
+  // a swarm of short-lived compilers: none reaches the threshold alone, the name does; pids come and go and the name stays
+  Proc c1[] = {{.pid = 60, .start = 1, .name = "clang", .cpu = 70}, {.pid = 61, .start = 2, .name = "clang", .cpu = 75},
+               {.pid = 62, .start = 3, .name = "clang", .cpu = 40}, {.pid = 70, .start = 4, .name = "Safari", .cpu = 60}};
+  Proc c2[] = {{.pid = 70, .start = 4, .name = "Safari", .cpu = 60}, {.pid = 80, .start = 8, .name = "clang", .cpu = 50},
+               {.pid = 81, .start = 9, .name = "clang", .cpu = 70}};
+  r = (Resp){0};
+  assert(resp_pick(&r, c1, 4) && !strcmp(r.name, "clang") && r.pid == 61 && r.cpu == 185);
+  resp_sample(&r, c2, 3);
+  assert(r.state == RESP_BUSY && r.pid == 81 && r.start == 9 && r.cpu == 120);
+  resp_sample(&r, c2, 3);
+  // another one with its name is still there but quiet: a pause first, then the end
+  c2[1].cpu = c2[2].cpu = 4; resp_sample(&r, c2, 3);
+  assert(r.state == RESP_BUSY && r.idle == 1);
+  resp_sample(&r, c2, 1);                                  // all gone
+  assert(r.state == RESP_ENDED);
+  // nobody is busy when the curve climbs (diffuse load): nobody to name...
+  Proc quiet[] = {{.pid = 10, .start = 1, .name = "WindowServer", .cpu = 45}, {.pid = 20, .start = 2, .name = "Helper", .cpu = 30},
+                  {.pid = 22, .start = 3, .name = "tiny", .cpu = 4}};
+  r = (Resp){0};
+  assert(!resp_pick(&r, quiet, 3) && r.state == RESP_NONE && resp_mode(&r, 0) == DOWN_SLOW);
+  resp_sample(&r, quiet, 3); assert(r.state == RESP_NONE);
+  assert(!resp_pick(&r, quiet, 0) && r.state == RESP_NONE);
+  // ...unless the one from before is still at work: it stays; once it is done, a climb without a busy name forgets it
+  assert(resp_pick(&r, v, n) && r.state == RESP_BUSY && !resp_pick(&r, quiet, 3) && r.state == RESP_BUSY && !strcmp(r.name, "java"));
+  r.state = RESP_IDLE;
+  assert(!resp_pick(&r, quiet, 3) && r.state == RESP_NONE);
+  // a climb with the same name still at work keeps what was seen of it; a new name starts from one
+  r = (Resp){0};
+  assert(resp_pick(&r, v, n) && r.seen == 1);
+  resp_sample(&r, v, n); resp_sample(&r, v, n);
+  assert(r.seen == 3 && resp_pick(&r, v, n) && r.seen == 3 && resp_pick(&r, w, 2) && r.seen == 1 && !strcmp(r.name, "ffmpeg"));
+  // names too small to be tried (under 5 %) are not picked even together
+  Proc dust[100];
+  for (int i = 0; i < 100; i++) dust[i] = (Proc){.pid = 100 + i, .start = 1, .name = "mdworker", .cpu = 4};
+  r = (Resp){0};
+  assert(!resp_pick(&r, dust, 100) && PICK_CPU == 5);
 }
 
 static void test_procs(void) {
-  // consumo dai contatori: stesso processo, pid riusato, nato nell'intervallo, mai visto prima
+  // consumption from the counters: same process, reused pid, born inside the interval, never seen before
   Proc prev = {.pid = 10, .start = 500, .energy_nj = 1000000000, .cpu_ns = 2000000000};
   Proc cur = {.pid = 10, .start = 500, .energy_nj = 11000000000, .cpu_ns = 32000000000};
   proc_rate(&cur, &prev, 900, 5);
   assert(cur.watts == 2 && cur.cpu == 600);
-  cur.start = 950; proc_rate(&cur, &prev, 900, 5);   // pid riusato da un processo nato dopo: conta per intero
+  cur.start = 950; proc_rate(&cur, &prev, 900, 5);   // pid reused by a process born later: counts in full
   assert(fabsf(cur.watts - 2.2f) < 1e-5f);
   proc_rate(&cur, NULL, 900, 5); assert(fabsf(cur.watts - 2.2f) < 1e-5f);
-  cur.start = 100; proc_rate(&cur, NULL, 900, 5);    // più vecchio del campione prima e mai visto: zero
+  cur.start = 100; proc_rate(&cur, NULL, 900, 5);    // older than the previous sampling and never seen: zero
   assert(cur.watts == 0 && cur.cpu == 0);
-  cur.start = 500; cur.energy_nj = 5; proc_rate(&cur, &prev, 900, 5);  // contatore tornato indietro: zero
+  cur.start = 500; cur.energy_nj = 5; proc_rate(&cur, &prev, 900, 5);  // counter went backwards: zero
   assert(cur.watts == 0);
-  cur.energy_nj = 11000000000; proc_rate(&cur, &prev, 900, 0); assert(cur.watts == 0);  // primo campionamento
+  cur.energy_nj = 11000000000; proc_rate(&cur, &prev, 900, 0); assert(cur.watts == 0);  // first sampling
   Proc v[5] = {{.pid = 3, .watts = 1}, {.pid = 7, .watts = 9}, {.pid = 20, .watts = 0}, {.pid = 21, .watts = 4}, {.pid = 90, .watts = 9}};
   assert(proc_find(v, 5, 21) == &v[3] && proc_find(v, 5, 3) == &v[0] && proc_find(v, 5, 90) == &v[4]);
   assert(!proc_find(v, 5, 8) && !proc_find(v, 0, 3));
@@ -1177,7 +1684,7 @@ static void test_procs(void) {
   assert(top_procs(v, 5, idx, 3) == 3 && idx[0] == 1 && idx[1] == 4 && idx[2] == 3);
   assert(top_procs(v, 2, idx, 3) == 2 && idx[0] == 1 && idx[1] == 0 && top_procs(v, 0, idx, 3) == 0);
 
-  // java: la classe principale tra gli argomenti; l'ambiente non conta
+  // java: the main class among the arguments; the environment does not count
   char args[256]; int argc = 3; size_t n = 0;
   memcpy(args, &argc, sizeof argc); n = sizeof argc;
 #define PUT(s) do { memcpy(args + n, s, sizeof s); n += sizeof s; } while (0)
@@ -1196,13 +1703,13 @@ static void test_procs(void) {
   proc_label(label, "caff\xc3\xa8\n", ""); assert(!strcmp(label, "caff???"));
   proc_label(label, "a-very-long-process-name-that-goes-on", "Kotlin daemon"); assert(strlen(label) == 31);
 
-  // Claude Code: il processo si chiama come la versione, il percorso dice cos'è
+  // Claude Code: the process is named like the version, the path says what it is
   char cname[33] = "2.1.334";
   claude_name(cname, "/Users/u/.local/share/claude/versions/2.1.334"); assert(!strcmp(cname, "Claude Code 2.1.334"));
   strcpy(cname, "2.1.334"); claude_name(cname, "/opt/tool/2.1.334"); assert(!strcmp(cname, "2.1.334"));
   claude_name(cname, "/Users/u/.local/share/claude/versions/2.1.333"); assert(!strcmp(cname, "2.1.334"));
 
-  // il minuto: 12 campioni da 5 s, 10 nomi; restano i primi 8 e il resto va in "altro"
+  // the minute: 12 samples of 5 s, 10 names; the first 8 stay and the rest goes into "other"
   static MinuteAcc m; ProcsRec r; char name[16];
   for (int t = 0; t < 12; t++) {
     m.seconds += 5;
@@ -1210,8 +1717,8 @@ static void test_procs(void) {
       snprintf(name, sizeof name, "p%d", i);
       minute_add(&m, name, i + 1, 10 * i, 1048576.0 * 100, 5, t == 0);
     }
-    minute_add(&m, "cc", 6.5, 50, 1048576.0 * 20, 5, 1);  // compilatori brevi: ogni volta un pid nuovo, stesso nome
-    if (t < 6) minute_add(&m, "p9", 2, 0, 0, 5, t == 0);  // un secondo p9, per mezzo minuto
+    minute_add(&m, "cc", 6.5, 50, 1048576.0 * 20, 5, 1);  // short-lived compilers: a new pid every time, same name
+    if (t < 6) minute_add(&m, "p9", 2, 0, 0, 5, t == 0);  // a second p9, for half a minute
   }
   minute_close(&m, 777, &r);
   assert(r.time == 777 && fabsf(r.total_watts - 62.5f) < 1e-3f && fabsf(r.other_watts - (1 + 2 + 3)) < 1e-3f);
@@ -1221,18 +1728,18 @@ static void test_procs(void) {
   int cc = 0;
   for (int i = 0; i < PROCS_TOP; i++) if (!strcmp(r.top[i].name, "cc")) cc = i;
   assert(cc == 4 && r.top[cc].count == 12 && fabsf(r.top[cc].watts - 6.5f) < 1e-4f && fabsf(r.top[cc].memory_mb - 20) < 1e-3f);
-  assert(m.n == 0 && m.total_j == 0);  // pronto per il minuto dopo
-  // meno di 8 nomi: le voci libere hanno il nome vuoto; chi non ha consumato non entra
+  assert(m.n == 0 && m.total_j == 0);  // ready for the next minute
+  // fewer than 8 names: the free entries have an empty name; whoever used nothing does not get in
   m.seconds = 60; minute_add(&m, "solo", 3, 1, 0, 60, 1); minute_add(&m, "idle", 0, 0, 5e8, 60, 1);
   minute_close(&m, 778, &r);
   assert(!strcmp(r.top[0].name, "solo") && r.top[0].watts == 3 && r.top[1].name[0] == 0 && r.other_watts == 0);
-  // più nomi di quanti ne tiene: il consumo in più resta nel totale e finisce in "altro"
+  // more names than it keeps: the extra consumption stays in the total and ends up in "other"
   m.seconds = 60;
   for (int i = 0; i < NAMES_MAX + 4; i++) { snprintf(name, sizeof name, "n%d", i); minute_add(&m, name, 1, 0, 0, 60, 1); }
   minute_close(&m, 779, &r);
   assert(fabsf(r.total_watts - (NAMES_MAX + 4)) < 1e-3f && fabsf(r.other_watts - (NAMES_MAX - 4)) < 1e-3f);
 
-  // risposta a "procs": una riga, nomi e percorsi con caratteri scomodi resi innocui
+  // reply to "procs": one line, names and paths with awkward characters made harmless
   char js[1024];
   assert(json_string(js, sizeof js, "a\"b\\c\nd\x7f") > 0 && !strcmp(js, "\"a\\\"b\\\\c\\u000ad\\u007f\""));
   assert(json_string(js, sizeof js, "caff\xc3\xa8 \xe2\x82\xac \xf0\x9f\x98\x80") > 0 && !strcmp(js, "\"caff\xc3\xa8 \xe2\x82\xac \xf0\x9f\x98\x80\""));
@@ -1248,168 +1755,264 @@ static void test_procs(void) {
                      "{\"pid\":1,\"uid\":0,\"name\":\"we\\\"ird\\u000a\",\"path\":\"\",\"hint\":\"\",\"watts\":0.25,\"cpu\":0.0,\"memory\":0}]}\n"));
   assert(procs_json(js, sizeof js, 0, 0, 0, rows, paths, 0) > 0 && strstr(js, "\"processes\":[]}\n"));
   assert(procs_json(js, 80, 1, 5, 1, rows, paths, 2) == -1);
+  test_resp();
 }
 
 int main(void) {
   const Curve *m = &MODERATE;
-  // sensori
+  // sensors
   assert(is_chip_sensor("Tp00") && is_chip_sensor("TPD0") && is_chip_sensor("TCMb") && is_chip_sensor("TVD0"));
   assert(!is_chip_sensor("TVMX") && !is_chip_sensor("TVmS") && !is_chip_sensor("TVS1") && !is_chip_sensor("TaLP"));
-  // gli altri chip: core E (M1-M4), le quadruple di M1 base, TCMz; i minimi e massimi dall'avvio di Tf no
+  // the other chips: E cores (M1-M4), the quads of the base M1, TCMz; the minimums and maximums since Tf started do not
   assert(is_chip_sensor("Te05") && is_chip_sensor("Tp2z") && is_chip_sensor("Te3z") && is_chip_sensor("TCMz"));
   assert(is_chip_sensor("Tf04") && is_chip_sensor("Tf0E") && is_chip_sensor("TfC5") && is_chip_sensor("TfCD"));
   assert(!is_chip_sensor("Tf06") && !is_chip_sensor("Tf16") && !is_chip_sensor("Tf45") && !is_chip_sensor("Th1z"));
 
-  // curva e isteresi; il livello più alto è il massimo
+  // curve and hysteresis; the highest level is the maximum
   assert(m->rpm[0] == 0 && m->rpm[NLEVELS - 1] < 0);
   assert(next_level(m, 0, 50) == 0 && next_level(m, 0, 69) == 1 && next_level(m, 0, 99) == NLEVELS - 1);
-  assert(next_level(m, 2, 73) == 2);   // 73 < 75 ma non di 4 gradi: resta
-  assert(next_level(m, 2, 70) == 1);   // 70 + 4 < 75: scende
-  assert(next_level(m, 3, 40) == 0);   // raffreddato del tutto: automatico in un colpo
-  double ls = 0;
-  assert(held_level(m, 2, 70, 100, &ls) == 2 && held_level(m, 2, 70, 250, &ls) == 2);  // un livello: attende 3 minuti
-  assert(held_level(m, 2, 77, 260, &ls) == 2 && ls == 0);                              // risale: l'attesa riparte
-  assert(held_level(m, 2, 70, 270, &ls) == 2 && held_level(m, 2, 70, 449, &ls) == 2 && held_level(m, 2, 70, 450, &ls) == 1);
-  // due livelli o più sotto: basta 1 minuto, e scende al livello che la media chiede
-  assert(hold_for(m, 3, 76) == HOLD && hold_for(m, 3, 70) == HOLD_FAR && hold_for(m, 3, 85) == HOLD);
-  assert(held_level(m, 3, 60, 100, &ls) == 3 && held_level(m, 3, 60, 159, &ls) == 3 && held_level(m, 3, 60, 160, &ls) == 0);
-  // crollo che a metà torna un salto di un livello solo: 3 minuti interi, contati dall'inizio di prima
-  assert(ls == 0 && held_level(m, 3, 60, 100, &ls) == 3 && held_level(m, 3, 76, 130, &ls) == 3 && ls == 100);
-  assert(held_level(m, 3, 76, 165, &ls) == 3 && held_level(m, 3, 76, 279, &ls) == 3 && held_level(m, 3, 76, 280, &ls) == 2);
-  // crollo interrotto dalla media che torna sopra soglia meno isteresi: l'attesa riparte da capo, come sempre
-  assert(held_level(m, 3, 60, 100, &ls) == 3 && held_level(m, 3, 79, 130, &ls) == 3 && ls == 0);
-  assert(held_level(m, 3, 60, 140, &ls) == 3 && held_level(m, 3, 60, 199, &ls) == 3 && held_level(m, 3, 60, 200, &ls) == 0);
-  assert(smooth(m, 60, 90, 5) < 66);   // un picco di 5 s sposta poco la media
-  assert(smooth(m, 70, 100, 20) > 84); // dopo 20 s senza letture quella nuova pesa di più (sarebbe 75 con 1/6)
+  assert(next_level(m, 2, 73) == 2);   // 73 < 75 but not by 4 degrees: it stays
+  assert(next_level(m, 2, 70) == 1);   // 70 + 4 < 75: steps down
+  assert(next_level(m, 3, 40) == 0);   // fully cooled: automatic in one go
+  // The checks below were written for held_level, which after the wait dropped straight to the level the average asked
+  // for (from maximum to off in one go). The descent is now one level at a time (come_down): same waits where the
+  // rule is the same, new values where it changed. d: a curve state driven by hand.
+  State d = {.c = m, .level = 2, .warm = WARM};
+#define DOWN(avg_, t_, now_) (d.avg = (avg_), d.level = come_down(&d, (t_), (now_)))
+  assert(DOWN(70, 70, 100) == 2 && DOWN(70, 70, 250) == 2);            // one level: waits 3 minutes
+  assert(DOWN(77, 77, 260) == 2 && d.low_since == 0);                  // climbs back: the wait restarts
+  assert(DOWN(70, 70, 270) == 2 && DOWN(70, 70, 449) == 2 && DOWN(70, 70, 450) == 1 && d.last_down == 450);
+  // two levels or more lower: 1 minute as before, then one level every 30 s (it was straight to the level asked
+  // for), and the lowest speed is kept 90 s before the fans go back to Apple (it was 3 minutes)
+  assert(down_wait(&(State){.c = m, .level = 3, .avg = 76}) == HOLD && down_wait(&(State){.c = m, .level = 3, .avg = 70}) == HOLD_FAR);
+  assert(down_wait(&(State){.c = m, .level = 1, .avg = 50}) == HOLD_LAST && down_wait(&(State){.c = m, .level = 1, .avg = 50, .mode = DOWN_FAST}) == HOLD_LAST);
+  // ...and for the rest of that descent: the hop to the level the average asks for is one level, but it is no new request
+  assert(down_wait(&(State){.c = m, .level = 2, .avg = 66, .low_since = 100, .last_down = 130}) == STEP_SLOW && STEP_SLOW == 30 && HOLD_FAR == 60);
+  assert(down_wait(&(State){.c = m, .level = 2, .avg = 66, .low_since = 140, .last_down = 130}) == HOLD);
+  d = (State){.c = m, .level = 3, .warm = WARM};
+  assert(DOWN(60, 60, 100) == 3 && DOWN(60, 60, 159) == 3 && DOWN(60, 60, 160) == 2);
+  assert(DOWN(60, 60, 189) == 2 && DOWN(60, 60, 190) == 1);
+  assert(DOWN(60, 60, 279) == 1 && DOWN(60, 60, 280) == 0 && DOWN(60, 60, 285) == 0 && d.low_since == 0);
+  // a drop that halfway becomes a one-level jump: the full 3 minutes, counted from the earlier start
+  d = (State){.c = m, .level = 3, .warm = WARM};
+  assert(DOWN(60, 60, 100) == 3 && DOWN(76, 76, 110) == 3 && d.low_since == 100);
+  assert(DOWN(76, 76, 165) == 3 && DOWN(76, 76, 279) == 3 && DOWN(76, 76, 280) == 2);
+  // a drop interrupted by the average going back over the threshold minus hysteresis: the wait restarts from scratch, as always
+  d = (State){.c = m, .level = 3, .warm = WARM};
+  assert(DOWN(60, 60, 100) == 3 && DOWN(79, 79, 110) == 3 && d.low_since == 0);
+  assert(DOWN(60, 60, 140) == 3 && DOWN(60, 60, 199) == 3 && DOWN(60, 60, 200) == 2);
+  // never below what the chip asks for right now: with the wait over, a reading still in the band keeps the level
+  d = (State){.c = m, .level = 3, .warm = WARM};
+  assert(DOWN(60, 60, 100) == 3 && DOWN(60, 83, 160) == 3 && DOWN(60, 82, 165) == 3 && DOWN(60, 81.9f, 170) == 2);
+  assert(DOWN(60, 76, 200) == 2 && DOWN(60, 74, 205) == 1);
+  // going up is at once and to wherever the average asks, and it tells the caller to look for who is responsible
+  assert(d.climbed == 0 && DOWN(90, 90, 210) == 4 && d.climbed == 1 && d.last_down == 0 && d.low_since == 0);
+  // the responsible process is done (DOWN_FAST): the first level at once, then one every 20 s, the landing 90 s
+  d = (State){.c = m, .level = 5, .warm = WARM, .mode = DOWN_FAST};
+  assert(down_wait(&d) == 0 && down_wait(&(State){.c = m, .level = 5, .avg = 60, .mode = DOWN_FAST, .last_down = 9}) == STEP && STEP == 20);
+  assert(DOWN(60, 60, 100) == 4 && DOWN(60, 60, 105) == 4 && DOWN(60, 60, 119) == 4 && DOWN(60, 60, 120) == 3);
+  assert(DOWN(60, 60, 140) == 2 && DOWN(60, 60, 160) == 1 && DOWN(60, 60, 249) == 1 && DOWN(60, 60, 250) == 0);
+  // ...but only as far as the average allows: at 80 °C it stops at 4000 rpm, the level of that band with its hysteresis
+  d = (State){.c = m, .level = 5, .warm = WARM, .mode = DOWN_FAST};
+  assert(DOWN(80, 80, 100) == 4 && DOWN(80, 80, 120) == 3 && DOWN(80, 80, 140) == 3 && DOWN(80, 80, 500) == 3);
+  // Still busy: three minutes between the upper levels, then 90 seconds before returning to Apple.
+  d = (State){.c = m, .level = 5, .warm = WARM, .mode = DOWN_HOLD};
+  assert(down_wait(&(State){.c = m, .level = 5, .avg = 40, .mode = DOWN_HOLD}) == HOLD);
+  assert(down_wait(&(State){.c = m, .level = 1, .avg = 40, .mode = DOWN_HOLD, .last_down = 9}) == HOLD_LAST);
+  assert(DOWN(60, 60, 100) == 5 && DOWN(60, 60, 279) == 5 && DOWN(60, 60, 280) == 4 && DOWN(60, 60, 459) == 4);
+  // and when it finishes while the fans were held, they start coming down in that cycle
+  d.mode = DOWN_FAST;
+  assert(DOWN(60, 60, 300) == 3 && DOWN(60, 60, 319) == 3 && DOWN(60, 60, 320) == 2);
+  // if it gets busy again they hold again, from the last step
+  d.mode = DOWN_HOLD;
+  assert(DOWN(60, 60, 340) == 2 && DOWN(60, 60, 499) == 2 && DOWN(60, 60, 500) == 1);
+  assert(DOWN(60, 60, 589) == 1 && DOWN(60, 80, 590) == 1 && DOWN(60, 60, 591) == 0);
+#undef DOWN
+  assert(smooth(m, 60, 90, 5) < 66);   // a 5 s spike moves the average little
+  assert(smooth(m, 70, 100, 20) > 84); // after 20 s without readings the new one weighs more (it would be 75 with 1/6)
 
   State s; double now = 1000;
-  // partenza con un picco (91 °C) e poi chip tiepido: resta in automatico, la media delle 5 letture è 58
+  // start with a spike (91 °C) and then a lukewarm chip: it stays on automatic, the average of the 5 readings is 58
   start(&s, m, now);
   float spike[] = {91, 50, 50, 50, 50};
   for (int i = 0; i < WARM; i++) { assert(warming(&s)); assert(step(&s, spike[i], now += 1) == 0); }
   assert(!warming(&s) && s.avg > 58 && s.avg < 59);
-  // a 99 °C prolungati la curva arriva da sola al massimo
+  // at a sustained 99 °C the curve reaches the maximum by itself
   assert(run(&s, 99, 30, &now) == NLEVELS - 1);
-  // l'emergenza vale anche durante la partenza: 106 due volte di fila -> massimo subito
+  // the emergency holds during the restart too: 106 twice in a row -> maximum at once
   start(&s, m, now);
   assert(step(&s, 50, now += 1) == 0 && step(&s, 50, now += 1) == 0 && step(&s, 50, now += 1) == 0);
   assert(step(&s, 106, now += 1) == 0 && step(&s, 106, now += 1) == LEVEL_MAX);
-  // partenza con il chip caldo: alla quinta lettura il livello giusto, senza isteresi né attese
+  // start with a hot chip: at the fifth reading the right level, with no hysteresis or waits
   start(&s, m, now);
   assert(warm_up(&s, 85, &now) == 3);
-  // emergenza su picchi veri: da tiepido (60), un solo picco a 106 non basta, due di fila sì;
-  // tra 100 e 105 resta il massimo; sotto 100 si torna alla curva (qui 3200) senza attese
+  // emergency on real spikes: from lukewarm (60), a single spike at 106 is not enough, two in a row are;
+  // between 100 and 105 the maximum stays; under 100 it goes back to the curve (here 3200) without waits
   now += 3600; start(&s, m, now);
   assert(warm_up(&s, 60, &now) == 0);
   assert(step(&s, 106, now += 5) == 0);
   assert(step(&s, 106, now += 5) == LEVEL_MAX);
   assert(step(&s, 102, now += 5) == LEVEL_MAX);
   assert(step(&s, 98, now += 5) == 2);
-  // sensori muti: 2 letture si tiene il livello, alla terza massimo; quando tornano niente attesa di 3 minuti
+  // silent sensors: 2 readings keep the level, at the third maximum; when they come back there is no 3-minute wait
   assert(step(&s, -1, now += 5) == 2 && step(&s, -1, now += 5) == 2);
   assert(step(&s, -1, now += 5) == LEVEL_MAX);
   assert(step(&s, 80, now += 5) == 2);
-  // risveglio con il chip freddo: giù subito alla prima lettura, poi la media delle 5
+  // wake with a cold chip: straight down at the first reading, then the average of the 5
   now += 3600;
   assert(step(&s, 45, now) == 0 && warming(&s));
   for (int i = 0; i < WARM - 1; i++) assert(step(&s, 45, now += 1) == 0);
   assert(!warming(&s));
-  // risveglio con un picco (80 °C) e il chip freddo: le ventole non partono
+  // wake with a spike (80 °C) and a cold chip: the fans do not start
   now += 3600;
   float wake[] = {80, 45, 45, 45, 45};
   for (int i = 0; i < WARM; i++) assert(step(&s, wake[i], now += 1) == 0);
-  // risveglio con il chip ancora caldo: tiene il livello di prima (4000) e alla quinta lettura sale a 4800
+  // wake with the chip still hot: keeps the previous level (4000) and at the fifth reading goes up to 4800
   start(&s, m, now); warm_up(&s, 85, &now);
   now += 3600;
   for (int i = 0; i < WARM - 1; i++) assert(step(&s, 90, now += 1) == 3);
   assert(step(&s, 90, now += 1) == 4);
-  // partenza senza sensori: alla terza lettura fallita, massimo
+  // start without sensors: at the third failed reading, maximum
   start(&s, m, now);
   assert(step(&s, -1, now += 1) == 0 && step(&s, -1, now += 1) == 0 && step(&s, -1, now += 1) == LEVEL_MAX);
-  // risveglio caldo con una prima lettura bassa: un secondo ad Apple, poi di nuovo il livello di prima (4000), e
-  // alla quinta lettura quello della media (88.4 -> 4800)
+  // hot wake with a low first reading: one second on Apple, then the previous level again (4000), and at the fifth
+  // reading the one from the average (88.4 -> 4800)
   start(&s, m, now); warm_up(&s, 85, &now); now += 3600;
   float low_first[] = {62, 95, 95, 95, 95}; int want_low_first[] = {0, 3, 3, 3, 4};
   for (int i = 0; i < WARM; i++) assert(step(&s, low_first[i], now += 1) == want_low_first[i]);
-  // a fine ripartenza conta la media delle 5 letture, non l'ultima (60) né il livello di prima (4000): 88 -> 4800
+  // at the end of the restart the average of the 5 readings counts, not the last one (60) nor the previous level (4000): 88 -> 4800
   start(&s, m, now); warm_up(&s, 85, &now); now += 3600;
   float last_low[] = {95, 95, 95, 95, 60};
   for (int i = 0; i < WARM; i++) step(&s, last_low[i], now += 1);
   assert(s.level == 4);
-  // letture intermittenti durante la ripartenza: dopo 10 s chiude con quelle che ha
+  // intermittent readings during the restart: after 10 s it closes with the ones it has
   start(&s, m, now); warm_up(&s, 85, &now); now += 3600;
   assert(step(&s, 90, now += 1) == 3 && step(&s, -1, now += 1) == 3 && step(&s, -1, now += 5) == 3);
   assert(step(&s, 90, now += 5) == 4 && !warming(&s));
-  // una lettura fallita in mezzo non interrompe la serie dei 105 °C
+  // a failed reading in the middle does not break the 105 °C streak
   start(&s, m, now); warm_up(&s, 60, &now);
   assert(step(&s, 106, now += 5) == 0 && step(&s, -1, now += 5) == 0 && step(&s, 106, now += 5) == LEVEL_MAX);
 
-  // il caso del 2 dic: al massimo con la media a 95, il carico finisce e le letture crollano a 60. Le ventole
-  // restano al massimo 1 minuto dall'inizio dell'attesa (non 3), poi vanno dritte ad Apple; vale per le due curve
+  // the case of 2 Dec: at maximum with the average at 95, the load ends and the readings collapse to 60. It used to
+  // be 1 minute at maximum and then straight to Apple; now, with nobody to name, the same minute at maximum and then
+  // one level every 30 s, 90 s at the lowest speed and only then Apple: never two levels in one cycle. Both curves
   const Curve *both[] = {&MODERATE, &AGGRESSIVE};
   for (int k = 0; k < 2; k++) {
     start(&s, both[k], now); warm_up(&s, 97, &now);
     assert(s.level == NLEVELS - 1);
-    double since = 0; int n = 0;
-    while (n++ < 100 && s.level == NLEVELS - 1) { step(&s, 60, now += 5); if (!since) since = s.low_since; }
-    assert(since > 0 && now - since == HOLD_FAR && s.avg > 60 && s.avg < 65);
-    assert(s.level == (k ? 1 : 0));  // 64 °C: Apple per moderate, il primo gradino (da 62) per aggressive
+    double since = 0, at[NLEVELS] = {0}; int n = 0, prev = s.level;
+    while (n++ < 100 && s.level > 0) {
+      step(&s, 60, now += 5);
+      if (!since) since = s.low_since;
+      assert(s.level == prev || s.level == prev - 1);
+      if (s.level != prev) at[s.level] = now;
+      prev = s.level;
+    }
+    assert(since > 0 && at[4] - since == HOLD_FAR && at[3] - at[4] == STEP_SLOW && at[2] - at[3] == STEP_SLOW && at[1] - at[2] == STEP_SLOW);
+    // 60 °C: Apple for moderate 90 s later; aggressive stays on its first step, which starts at 62 with 4 °C of hysteresis
+    assert(k ? s.level == 1 && n > 100 : s.level == 0 && at[0] - at[1] == HOLD_LAST);
   }
-  // e lo stato dice quale attesa vale: a 20 s dall'inizio di un crollo manca 40 s, non 160
+  // the same when the process that made the heat is done: the first level in the cycle the average allows it, then
+  // one every 20 s; and while it is still at work, the maximum stays for 3 minutes
+  start(&s, &AGGRESSIVE, now); warm_up(&s, 97, &now);
+  s.mode = DOWN_FAST;
+  { double since = 0, at[NLEVELS] = {0}; int prev = s.level;
+    for (int n = 0; n < 100 && s.level > 1; n++) {
+      step(&s, 60, now += 5);
+      if (!since) since = s.low_since;
+      if (s.level != prev) { assert(s.level == prev - 1); at[s.level] = now; }
+      prev = s.level;
+    }
+    assert(at[4] == since && at[3] - at[4] == STEP && at[2] - at[3] == STEP && at[1] - at[2] == STEP); }
+  start(&s, &AGGRESSIVE, now); warm_up(&s, 97, &now);
+  s.mode = DOWN_HOLD;
+  run(&s, 60, 2, &now);
+  { double since = s.low_since; assert(since > 0);
+    while (now - since < HOLD - 5) { step(&s, 60, now += 5); assert(s.level == NLEVELS - 1); }
+    assert(step(&s, 60, now += 5) == NLEVELS - 2); }
+  // and the state says which wait applies: 10 s into a drop, 50 s are left, not 170, and the next level is one down
   char fjs[2048]; int fa[2] = {0, 0};
-  Settings fset = SETTINGS_DEFAULT; Manual fman = {0};
+  Settings fset = SETTINGS_DEFAULT; Manual fman = {0}; Quiet fquiet = {0};
   start(&s, m, now); warm_up(&s, 97, &now);
   while (!s.low_since) step(&s, 60, now += 5);
-  run(&s, 60, 4, &now);
+  run(&s, 60, 2, &now);
   Status far = {.s = &s, .state = "running", .act = ACT_CURVE, .t = 60, .sensor = "TVD0", .now = now, .wall = 1.5e9,
-                .nfans = 2, .by_apple = fa, .error = fa, .profile = P_MODERATE, .set = &fset, .energy_error = "", .man = &fman};
-  assert(hold_for(m, s.level, s.avg) == HOLD_FAR && status_json(fjs, sizeof fjs, &far) > 0);
-  assert(strstr(fjs, "\"target_rpm\":-1,\"reason\":\"curve\",\"down_in\":40,\"down_to_rpm\":") && strstr(fjs, ",\"down_hold\":60,"));
+                .nfans = 2, .by_apple = fa, .error = fa, .profile = P_MODERATE, .set = &fset, .energy_error = "", .man = &fman, .quiet = &fquiet};
+  assert(down_wait(&s) == HOLD_FAR && status_json(fjs, sizeof fjs, &far) > 0);
+  assert(strstr(fjs, "\"target_rpm\":-1,\"reason\":\"curve\",\"down_in\":50,\"down_to_rpm\":4800,\"down_hold\":60,"));
+  assert(strstr(fjs, "\"descent\":{\"reason\":\"no_process\",\"process\":null},"));
+  // who the fans wait for: the responsible process while it works, and once it is done; never in DarkWake
+  Resp fr = {.state = RESP_BUSY, .pid = 812, .start = 7, .name = "ja\"va", .hint = "Gradle daemon", .cpu = 612.4f};
+  far.resp = &fr; s.mode = DOWN_HOLD;
+  assert(status_json(fjs, sizeof fjs, &far) > 0);
+  assert(strstr(fjs, "\"descent\":{\"reason\":\"process_busy\",\"process\":{\"pid\":812,\"name\":\"ja\\\"va\",\"hint\":\"Gradle daemon\",\"cpu\":612}},"));
+  assert(strstr(fjs, ",\"down_hold\":180,"));
+  fr.state = RESP_ENDED; s.mode = DOWN_FAST;
+  assert(status_json(fjs, sizeof fjs, &far) > 0 && strstr(fjs, "\"descent\":{\"reason\":\"process_done\",\"process\":{\"pid\":812,"));
+  assert(strstr(fjs, "\"down_in\":0,\"down_to_rpm\":4800,\"down_hold\":0,"));
+  far.dark = 1; s.mode = DOWN_SLOW;
+  assert(status_json(fjs, sizeof fjs, &far) > 0 && strstr(fjs, "\"descent\":{\"reason\":\"no_process\",\"process\":null},"));
+  far.dark = 0; far.act = ACT_MAX;  // at the safety maximum nobody is waited for
+  assert(status_json(fjs, sizeof fjs, &far) > 0 && strstr(fjs, "\"descent\":null,"));
 
-  // ventola: resta ad Apple solo se in automatico gira già almeno quanto la curva
+  // fan: it stays with Apple only if on automatic it already spins at least as fast as the curve
   assert(fan_decision(0, 4800, 2500, 0) == 2 && fan_decision(0, 2460, 2500, 0) == 2);
   assert(fan_decision(0, 0, 2500, 0) == 1 && fan_decision(-1, 4800, 2500, 0) == 0 && fan_decision(-1, 1200, 2500, 0) == 1);
   assert(fan_decision(0, NAN, 2500, 0) == 1 && fan_decision(0, INFINITY, 2500, 0) == 1);
   assert(fan_decision(1, 2550, 2500, 0) == 0 && fan_decision(1, 3200, 2500, 0) == 1);
-  // con Ftst a 1 nessuna ventola resta in automatico; quelle già nostre non si riscrivono
+  // with Ftst at 1 no fan stays on automatic; the ones that are already ours are not rewritten
   assert(fan_decision(0, 4800, 2500, 1) == 1 && fan_decision(1, 2550, 2500, 1) == 0);
-  // macOS che non cede le ventole: sblocco con Ftst, attesa, poi 10 minuti ad Apple
+  // with Ftst not proven 0 a mode that cannot be read is not "already fine", whatever the target (F03)
+  assert(fan_decision(-1, 4800, 2500, 1) == 1 && fan_decision(-1, 2500, 2500, 1) == 1);
+  // macOS not giving up the fans: unlock with Ftst, wait, then 10 minutes with Apple
   Take tk = {0};
   assert(take_step(&tk, 0, 0, 0, 100) == TAKE_NONE && !tk.waiting);
   assert(take_step(&tk, 1, 0, 0, 105) == TAKE_UNLOCK && tk.waiting && tk.fast);
   assert(take_step(&tk, 1, 1, 0, 106) == TAKE_WAIT && take_step(&tk, 1, 1, 0, 134) == TAKE_WAIT);
-  assert(take_step(&tk, 0, 1, 0, 135) == TAKE_NONE && !tk.waiting && tk.until == 0);  // ha ceduto in tempo
+  assert(take_step(&tk, 0, 1, 0, 135) == TAKE_NONE && !tk.waiting && tk.until == 0);  // it gave up in time
   assert(take_step(&tk, 1, 0, 0, 200) == TAKE_UNLOCK && take_step(&tk, 1, 1, 0, 229) == TAKE_WAIT);
   assert(take_step(&tk, 1, 1, 0, 230) == TAKE_YIELD && !tk.waiting && tk.until == 230 + YIELD_FOR);
-  // al massimo (top) la pausa non si prende: dopo l'attesa si ridà tutto e il giro dopo si ricomincia
+  // at maximum (top) the pause is not taken: after the wait everything is given back and the next cycle starts again
   tk = (Take){0};
   assert(take_step(&tk, 1, -1, 1, 0) == TAKE_WAIT && !tk.fast && take_step(&tk, 1, -1, 1, 29) == TAKE_WAIT);
   assert(take_step(&tk, 1, -1, 1, 30) == TAKE_YIELD && tk.until == 0 && take_step(&tk, 1, -1, 1, 35) == TAKE_WAIT);
-  tk = (Take){0};  // senza la chiave Ftst (-1), o con Ftst già a 1: si aspetta soltanto
+  tk = (Take){0};  // without the Ftst key (-1), or with Ftst already at 1: it only waits
   assert(take_step(&tk, 1, -1, 0, 0) == TAKE_WAIT && take_step(&tk, 1, -1, 0, 30) == TAKE_YIELD && tk.until == 30 + YIELD_FOR);
   tk = (Take){0};
   assert(take_step(&tk, 1, 1, 0, 0) == TAKE_WAIT);
-  // ventole riprese da macOS: tre volte in 5 minuti si riprendono, alla quarta si cede; quelle vecchie non contano
+  // the first read of Ftst failed: the unlock is asked for as soon as it reads 0, and again if the write failed (F10)
+  tk = (Take){0};
+  assert(take_step(&tk, 1, FTST_UNREADABLE, 0, 0) == TAKE_WAIT && tk.fast && take_step(&tk, 1, 0, 0, 1) == TAKE_UNLOCK);
+  assert(take_step(&tk, 1, 0, 0, 2) == TAKE_UNLOCK);
+  tk.asked = 1;  // written: not twice in the same wait, even if the fans were given back and Ftst reads 0 again
+  assert(take_step(&tk, 1, 0, 0, 3) == TAKE_WAIT && take_step(&tk, 1, 0, 0, 30) == TAKE_YIELD);
+  assert(take_step(&tk, 1, 0, 0, 700) == TAKE_UNLOCK && !tk.asked);  // a new wait asks again
+  // fans taken back by macOS: three times in 5 minutes they are retaken, at the fourth we give way; old ones do not count
   tk = (Take){0};
   assert(!take_lost(&tk, 1000) && !take_lost(&tk, 1100) && !take_lost(&tk, 1200) && take_lost(&tk, 1290));
   assert(tk.until == 1290 + YIELD_FOR && tk.lost == 0);
-  assert(!take_lost(&tk, 2000) && !take_lost(&tk, 2100) && !take_lost(&tk, 2200) && !take_lost(&tk, 2301) && tk.lost == 1);
-  // lettura dei sensori: sensori muti e valori troppo alti contano come guasti; oltre un quarto, lettura fallita
+  // (it used to expect tk.lost == 1 after 2301: the count restarted from the first loss of each window. Now the
+  // window slides, so the three latest stay counted and a fourth within 5 minutes of them gives way, F11)
+  assert(!take_lost(&tk, 2000) && !take_lost(&tk, 2100) && !take_lost(&tk, 2200) && !take_lost(&tk, 2301) && tk.lost == 3);
+  assert(take_lost(&tk, 2390) && tk.until == 2390 + YIELD_FOR);
+  tk = (Take){0};  // the review's sequence: four losses in 46 s across the end of the first window
+  assert(!take_lost(&tk, 0) && !take_lost(&tk, 270) && !take_lost(&tk, 285) && !take_lost(&tk, 301) && take_lost(&tk, 316));
+  // sensor reading: silent sensors and values too high count as faulty; over a quarter, the reading fails
   Reading r = READING_START;
   for (int i = 0; i < 137; i++) reading_add(&r, 1, 50 + i % 7, i);
-  reading_add(&r, 1, 0, 137);  // TfCB su questo Mac sta fisso a 0: spento, non guasto
+  reading_add(&r, 1, 0, 137);  // TfCB on this Mac sits at 0: off, not faulty
   assert(reading_result(&r) == 56 && r.bad == 0 && r.off == 1 && reading_live(&r) == 137);
   r = READING_START;
   reading_add(&r, 1, 80, 0); reading_add(&r, 1, 90, 1); reading_add(&r, 0, 0, 2); reading_add(&r, 1, NAN, 3);
   assert(reading_result(&r) == -1 && r.bad == 2);
   r = READING_START;
   assert(reading_result(&r) == -1);
-  // M4 Pro a riposo: 51 sensori su 160 spenti (0, -4, 3,4 °C) e gli altri vivi, la lettura vale
+  // M4 Pro at idle: 51 sensors out of 160 off (0, -4, 3.4 °C) and the others alive, the reading is valid
   r = READING_START;
   for (int i = 0; i < 109; i++) reading_add(&r, 1, 40 + i % 9, i);
   for (int i = 0; i < 51; i++) reading_add(&r, 1, (float[]){0, -4, 3.4f}[i % 3], 109 + i);
   assert(reading_result(&r) == 48 && r.off == 51 && r.bad == 0);
-  // ...ma con meno di un terzo di sensori vivi no, e nemmeno con 130 °C o più su oltre un quarto
+  // ...but not with fewer than a third of the sensors alive, nor with 130 °C or more on over a quarter
   r = READING_START;
   for (int i = 0; i < 9; i++) reading_add(&r, 1, i < 3 ? 60 : 0, i);
   assert(reading_result(&r) == 60);
@@ -1418,51 +2021,55 @@ int main(void) {
   r = READING_START;
   for (int i = 0; i < 4; i++) reading_add(&r, 1, i < 2 ? 131 : 70, i);
   assert(reading_result(&r) == -1 && r.bad == 2);
-  // un non-numero è un guasto, mai un sensore spento
+  // a non-number is a fault, never an off sensor
   r = READING_START;
   reading_add(&r, 1, -INFINITY, 0); reading_add(&r, 1, INFINITY, 1); reading_add(&r, 1, NAN, 2); reading_add(&r, 1, 70, 3);
   assert(r.bad == 3 && r.off == 0 && reading_result(&r) == -1);
-  // guardia: 160 sensori di cui 109 vivi alla prima lettura (M4 Max); se ne spengono altri, sotto la metà di 109 non vale
+  // guard: 160 sensors of which 109 alive at the first reading (M4 Max); if more turn off, under half of 109 it is not valid
   r = READING_START;
   for (int i = 0; i < 160; i++) reading_add(&r, 1, i < 55 ? 60 : 0, i);
   assert(reading_result(&r) == 60 && !reading_lost(&r, 109) && !reading_lost(&r, 0));
   r = READING_START;
   for (int i = 0; i < 160; i++) reading_add(&r, 1, i < 54 ? 60 : 0, i);
   assert(reading_result(&r) == 60 && reading_lost(&r, 109));
-  // scansione dei sensori: con errori tiene anche quelli che mancano, senza errori vale la lista nuova
+  // sensor scan: with errors it keeps the missing ones too, without errors the new list applies
   uint32_t old_keys[] = {1, 2, 3}, found[] = {2, 4}, merged[5];
   assert(merge_keys(old_keys, 3, found, 2, 1, merged) == 4 && merged[2] == 1 && merged[3] == 3);
   assert(merge_keys(old_keys, 3, found, 2, 0, merged) == 2);
 
-  // stato per l'app: media nulla mentre misura, lettura fallita senza sensore
+  // state for the app: null average while measuring, failed reading without a sensor
   char js[2048]; int apple[2] = {0, 1}, err[2] = {0, 0};
-  Settings set = SETTINGS_DEFAULT; Manual man = {0};
+  Settings set = SETTINGS_DEFAULT; Manual man = {0}; Quiet qt = {0};
   Status st = {.s = &s, .state = "running", .act = ACT_APPLE, .t = -1, .sensor = "TVD0", .now = now, .wall = 1.5e9,
                .pid = 42, .nfans = 2, .by_apple = apple, .error = err, .profile = P_MODERATE, .set = &set,
-               .energy = {0, 0}, .energy_error = "", .man = &man, .ev_type = EV_NONE};
+               .energy = {0, 0}, .energy_error = "", .man = &man, .quiet = &qt, .ev_type = EV_NONE};
   start(&s, m, now);
   assert(status_json(js, sizeof js, &st) > 0);
   assert(strstr(js, "{\"version\":2,\"pid\":42,") && js[strlen(js) - 1] == '\n' && strchr(js, '\n') == js + strlen(js) - 1);
   assert(strstr(js, "\"average\":null") && strstr(js, "\"reading\":null") && strstr(js, "\"sensor\":\"\""));
   assert(strstr(js, "\"fans\":[{\"by_apple\":false,\"error\":false},{\"by_apple\":true,\"error\":false}]"));
+  // step, step_slow, hold_last and busy_cpu are new
   assert(strstr(js, "\"curve\":{\"thresholds\":[68,75,82,88,94],\"rpm\":[0,2500,3200,4000,4800,-1],\"hysteresis\":4,"
-                    "\"hold\":180,\"hold_far\":60,\"emergency_on\":105,\"emergency_off\":100}"));
+                    "\"hold\":180,\"hold_far\":60,\"emergency_on\":105,\"emergency_off\":100,\"step\":20,\"step_slow\":30,\"hold_last\":90,\"busy_cpu\":150}"));
   assert(strstr(js, "\"power_source\":\"ac\",\"profile\":\"moderate\",\"profile_ac\":\"moderate\",\"profile_battery\":\"moderate\","
                     "\"energy_mode\":{\"ac\":0,\"battery\":0,\"error\":null},"
                     "\"manual\":{\"active\":false,\"percent\":0,\"until\":null},"
                     "\"keep_awake\":{\"enabled\":true,\"active\":false},\"dark\":false,"
-                    "\"event\":{\"seq\":0,\"type\":\"\",\"time\":0.0}}\n"));
-  // Mac senza ventole: nessuna curva comanda, anche con il profilo moderate
+                    "\"quiet\":{\"active\":false,\"until\":null},"
+                    "\"descent\":null,\"energy_override\":{\"ac\":null,\"battery\":null},\"keep_awake_blocked\":null,"
+                    "\"service\":{\"version\":\"" FANCURVE_VERSION "\",\"build\":0},"
+                    "\"event\":{\"seq\":0,\"type\":\"\",\"time\":0.0}}\n") && !strcmp(FANCURVE_VERSION, "dev") && FANCURVE_BUILD == 0);
+  // Mac without fans: no curve is in charge, even with the moderate profile
   st.nfans = 0;
   assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"reason\":\"apple\"") && strstr(js, "\"curve\":null,\"fans\":[],"));
   st.nfans = 2;
-  // in attesa di scendere: quanto manca e dove scenderà (media 77 a 4000 giri -> 3200 tra 130 s)
+  // waiting to step down: how long is left and where it will go (average 77 at 4000 rpm -> 3200 in 130 s)
   warm_up(&s, 85, &now); run(&s, 60, 2, &now);
   st.act = ACT_CURVE; st.t = 60; st.now = now + 50;
   assert(status_json(js, sizeof js, &st) > 0);
   assert(strstr(js, "\"level\":3,\"curve_level\":3,\"target_rpm\":4000,\"reason\":\"curve\""));
   assert(strstr(js, "\"down_in\":130,\"down_to_rpm\":3200,\"down_hold\":180,") && strstr(js, "\"sensor\":\"TVD0\""));
-  // manuale a tempo, Mac tenuto sveglio, ultimo evento; in manuale niente conto alla rovescia della curva
+  // timed manual, Mac kept awake, last event; in manual no countdown from the curve
   manual_on(&man, 40, 600, now, 1.5e9);
   st.act = ACT_MANUAL; st.manual_rpm = 3000; st.awake = 1; st.ev_seq = 3; st.ev_type = EV_MANUAL_ON; st.ev_time = 1.5e9;
   assert(status_json(js, sizeof js, &st) > 0);
@@ -1473,40 +2080,62 @@ int main(void) {
   manual_on(&man, 40, 0, now, 1.5e9);
   assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"percent\":40,\"until\":null"));
   manual_off(&man);
-  // profilo Apple sulla batteria: nessuna curva, livello 0; errore della modalità energetica
-  set.profile[1] = P_LOW; set.keep_awake = 0;
-  st.act = ACT_APPLE; st.on_battery = 1; st.profile = P_LOW; st.awake = 0; st.energy[1] = 0;
+  // Apple profile on battery: no curve, level 0; power mode error
+  set.profile[1] = P_APPLE; set.keep_awake = 0;
+  st.act = ACT_APPLE; st.on_battery = 1; st.profile = P_APPLE; st.awake = 0; st.energy[1] = 0;
   st.energy_error = "powermode 1 refused on battery";
   assert(status_json(js, sizeof js, &st) > 0);
   assert(strstr(js, "\"level\":0,\"curve_level\":0,\"target_rpm\":0,\"reason\":\"apple\",\"down_in\":null,\"down_to_rpm\":null,\"down_hold\":null,\"curve\":null,"));
-  // un'istantanea fra il passaggio a un profilo senza curva e il giro che lo applica: act è ancora la curva (B03)
+  // a snapshot between the switch to a profile without a curve and the cycle that applies it: act is still the curve (B03)
   st.act = ACT_CURVE;
   assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"target_rpm\":0,\"reason\":\"apple\""));
   st.act = ACT_APPLE;
-  st.act = ACT_MANUAL; st.manual_rpm = 1200;  // manuale con un profilo Apple
+  st.act = ACT_MANUAL; st.manual_rpm = 1200;  // manual with an Apple profile
   assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"level\":0,\"curve_level\":0,\"target_rpm\":1200,\"reason\":\"manual\"") && strstr(js, "\"curve\":null"));
-  assert(strstr(js, "\"power_source\":\"battery\",\"profile\":\"low-power\",\"profile_ac\":\"moderate\",\"profile_battery\":\"low-power\""));
+  assert(strstr(js, "\"power_source\":\"battery\",\"profile\":\"apple\",\"profile_ac\":\"moderate\",\"profile_battery\":\"apple\""));
   assert(strstr(js, "\"error\":\"powermode 1 refused on battery\"}") && strstr(js, "\"keep_awake\":{\"enabled\":false,\"active\":false}"));
-  // profilo Apple in DarkWake: gira la curva di moderate e lo stato lo dice, con il profilo che resta quello
+  // Apple profile in DarkWake: the moderate curve runs and the state says so, with the profile staying the same
   st.act = ACT_CURVE; st.dark = 1;
   assert(status_json(js, sizeof js, &st) > 0);
   assert(strstr(js, "\"level\":3,\"curve_level\":3,\"target_rpm\":4000,\"reason\":\"curve\"") && strstr(js, "\"dark\":true,"));
-  assert(strstr(js, "\"curve\":{\"thresholds\":[68,75,82,88,94]") && strstr(js, "\"profile\":\"low-power\""));
+  assert(strstr(js, "\"curve\":{\"thresholds\":[68,75,82,88,94]") && strstr(js, "\"profile\":\"apple\""));
   st.act = ACT_MANUAL; st.dark = 0;
-  // massimo per emergenza con un profilo Apple (manuale appena chiuso) e per sensori muti con una curva
+  // maximum for emergency with an Apple profile (manual just closed) and for silent sensors with a curve
   st.act = ACT_MAX;
   assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"level\":6,\"curve_level\":0,\"target_rpm\":-1,\"reason\":\"emergency\""));
   for (int i = 0; i < MAX_FAILS; i++) step(&s, -1, now += 5);
   st.profile = P_AGGRESSIVE; st.on_battery = 0; st.t = -1; st.sensor = "";
   assert(status_json(js, sizeof js, &st) > 0);
   assert(strstr(js, "\"target_rpm\":-1,\"reason\":\"sensors\"") && strstr(js, "\"thresholds\":[62,68,74,80,86],\"rpm\":[0,2800,3500,4300,5000,-1]"));
-  man.active = 1;  // sensori muti in manuale: massimo, e lo dice
+  man.active = 1;  // silent sensors in manual: maximum, and it says so
   assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"target_rpm\":-1,\"reason\":\"sensors\"") && strstr(js, "\"manual\":{\"active\":true"));
   man.active = 0;
   assert(status_json(js, 100, &st) == -1);
+  // quiet with a 4000 rpm curve: fans to Apple, level 0, and curve_level says where the curve would be
+  start(&s, m, now); warm_up(&s, 85, &now);
+  st.profile = P_MODERATE; st.act = ACT_APPLE; st.t = 85; st.sensor = "TVD0"; st.ev_seq = 4; st.ev_type = EV_QUIET_ON;
+  quiet_on(&qt, 150, now, 1.5e9);
+  assert(status_json(js, sizeof js, &st) > 0);
+  assert(strstr(js, "\"level\":0,\"curve_level\":3,\"target_rpm\":0,\"reason\":\"quiet\",\"down_in\":null,"));
+  set.saved_powermode[0] = 2;
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"by\":\"quiet\",\"after\":2,\"released\":false},\"battery\":null"));
+  set.user_powermode[0] = 1;
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"by\":\"quiet\",\"after\":1,\"released\":false,\"choice\":1"));
+  st.energy_yield[0] = 1;
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"released\":true"));
+  st.energy_yield[0] = 0;
+  st.energy[0] = 0; st.energy[1] = 0; st.battery_low = 0; set = (Settings)SETTINGS_DEFAULT; set.profile[1] = P_APPLE; set.keep_awake = 0;
+  st.act = ACT_MAX;  // emergency in quiet: the state says maximum, and quiet stays on
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"level\":6,\"curve_level\":3,\"target_rpm\":-1,\"reason\":\"emergency\""));
+  assert(strstr(js, "\"quiet\":{\"active\":true,"));
+  st.act = ACT_APPLE; st.profile = P_APPLE;  // Apple profile: the fans were already Apple's, the reason stays "apple"
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"reason\":\"apple\"") && strstr(js, "\"quiet\":{\"active\":true,"));
+  st.profile = P_MODERATE; st.act = ACT_CURVE; st.dark = 1;  // in DarkWake the curve drives
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"level\":3,\"curve_level\":3,\"target_rpm\":4000,\"reason\":\"curve\""));
 
   test_profiles();
   test_manual();
+  test_quiet();
   test_awake();
   test_settings();
   test_commands();
@@ -1521,9 +2150,10 @@ int main(void) {
 #include <IOKit/IOMessage.h>
 #include <IOKit/ps/IOPSKeys.h>
 #include <IOKit/ps/IOPowerSources.h>
+#include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
+#include <bsm/libbsm.h>
 #include <dispatch/dispatch.h>
-#include <errno.h>
 #include <fcntl.h>
 #include <libproc.h>
 #include <mach/mach_time.h>
@@ -1544,11 +2174,12 @@ int main(void) {
 #include <time.h>
 #include <unistd.h>
 
-// CFSTR e CFEqual stanno in CoreFoundation: lo si chiede al linker da qui, così per compilare basta "-framework IOKit".
+// CFSTR and CFEqual live in CoreFoundation: it is requested from the linker here, so "-framework IOKit" is enough to build.
 __asm__(".linker_option \"-framework\", \"CoreFoundation\"");
+__asm__(".linker_option \"-lbsm\"");  // audit_token_to_pid and the like
 
-// Dove stanno i file. Si cambiano solo compilando (lo fa il simulatore delle prove), mai dall'ambiente: un servizio
-// di root non si fa dire da chi lo lancia dove scrivere.
+// Where the files live. Changed only at compile time (the test simulator does it), never from the environment: a root
+// service does not let whoever launches it say where to write.
 #ifndef RUN_DIR
 #define RUN_DIR "/var/run"
 #endif
@@ -1561,26 +2192,48 @@ __asm__(".linker_option \"-framework\", \"CoreFoundation\"");
 #ifndef PMSET
 #define PMSET "/usr/bin/pmset"
 #endif
+#ifndef LOG_PATH
+#define LOG_PATH "/var/log/fancurve.log"
+#endif
+#ifndef ERR_PATH
+#define ERR_PATH "/var/log/fancurve.err"  // where both plists send stderr
+#endif
 
-// Due orologi: il monotono conta anche il tempo passato in stop, l'uptime no. La differenza dice se il Mac ha dormito.
+// Two clocks: the monotonic one counts the time spent asleep, uptime does not. The difference says whether the Mac slept.
 static double clock_s(clockid_t c) { struct timespec ts; clock_gettime(c, &ts); return ts.tv_sec + ts.tv_nsec / 1e9; }
 static double mono(void) { return clock_s(CLOCK_MONOTONIC); }
 static double uptime(void) { return clock_s(CLOCK_UPTIME_RAW); }
 static double wall(void) { return clock_s(CLOCK_REALTIME); }
 
-// Log su stdout, oppure su file (--log). Il file viene aperto e chiuso a ogni riga, così newsyslog può ruotarlo
-// senza avvisare il processo.
+// The app's service has no newsyslog rule, so stderr gets its cap here: when it is the regular file ERR_PATH itself
+// (never through a link, never another path) and is over 1 MB, the file becomes .old, replacing the one before, and
+// stderr goes on in a new one. If that fails the file is emptied where it is: the cap holds all the same.
+static void cap_stderr(void) {
+  struct stat err, file;
+  if (fstat(STDERR_FILENO, &err) || !S_ISREG(err.st_mode) || err.st_size <= (1 << 20)) return;
+  if (lstat(ERR_PATH, &file) || !S_ISREG(file.st_mode) || file.st_dev != err.st_dev || file.st_ino != err.st_ino) return;
+  int fd = rename(ERR_PATH, ERR_PATH ".old") ? -1 : open(ERR_PATH, O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+  if (fd < 0 || fchmod(fd, 0644) || dup2(fd, STDERR_FILENO) < 0) ftruncate(STDERR_FILENO, 0);
+  if (fd >= 0) close(fd);
+}
+
+// Log to stdout, or to a file (--log). The file is opened and closed on every line, so newsyslog can rotate it
+// without telling the process.
 static const char *log_path;
 static void logf_(const char *fmt, ...) {
   FILE *out = stdout;
   if (log_path) {
     struct stat st;
-    // La rotazione vera la fa newsyslog (install.sh: un file al giorno, 3 settimane). Questa è solo una rete di
-    // sicurezza, se newsyslog non girasse: oltre 50 MB il file diventa .old e si riparte.
+    int kept = 0;
+    // The real rotation is done by newsyslog (install.sh: one file a day, 3 weeks). This is the net under it, and the
+    // only rotation of the app's service: over 50 MB the file becomes .old and it starts over. A file that cannot
+    // become .old is emptied, so the cap holds all the same.
     if (stat(log_path, &st) == 0 && st.st_size > (50 << 20)) {
-      char old[1024]; snprintf(old, sizeof old, "%s.old", log_path); rename(log_path, old);
+      char old[1024]; snprintf(old, sizeof old, "%s.old", log_path); kept = rename(log_path, old) != 0;
     }
-    if (!(out = fopen(log_path, "a"))) out = stderr;
+    int fd = open(log_path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (fd >= 0 && kept) ftruncate(fd, 0);
+    if (fd < 0 || !(out = fdopen(fd, "a"))) { if (fd >= 0) close(fd); out = stderr; cap_stderr(); }
   }
   char ts[20]; time_t now = time(NULL); strftime(ts, sizeof ts, "%d/%m %H:%M:%S", localtime(&now));
   fprintf(out, "%s ", ts);
@@ -1592,13 +2245,18 @@ static void logf_(const char *fmt, ...) {
 static volatile sig_atomic_t stop;
 static void on_signal(int sig) { (void)sig; stop = 1; }
 
-// Sostituisce path per intero: scritto accanto (tmp) e poi rinominato, così chi legge non trova mai un file a metà.
-// Con sync aspetta che file e cartella (dir) siano sul disco: per ciò che deve sopravvivere a un crash subito dopo.
+// Replaces path entirely: written next to it (tmp) and then renamed, so a reader never finds a half file.
+// With sync it waits for the file and the folder (dir) to be on disk: for whatever must survive a crash right after.
 static int replace_file(const char *dir, const char *path, const char *tmp, const char *data, size_t n, int sync) {
-  FILE *f = fopen(tmp, "w");
-  int ok = f && fchmod(fileno(f), 0644) == 0 && fwrite(data, 1, n, f) == n && fflush(f) == 0;
-  if (ok && sync) ok = fsync(fileno(f)) == 0;
-  if (f && fclose(f)) ok = 0;
+  unlink(tmp);  // a leftover, or something put there: created anew, never written through
+  int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+  int ok = fd >= 0 && fchmod(fd, 0644) == 0;
+  for (size_t at = 0; ok && at < n;) {
+    ssize_t w = write(fd, data + at, n - at);
+    if (w > 0) at += (size_t)w; else if (!(w < 0 && errno == EINTR)) ok = 0;
+  }
+  if (ok && sync) ok = fsync(fd) == 0;
+  if (fd >= 0 && close(fd)) ok = 0;
   ok = ok && rename(tmp, path) == 0;
   if (ok && sync) {
     int d = open(dir, O_RDONLY | O_CLOEXEC);
@@ -1608,52 +2266,93 @@ static int replace_file(const char *dir, const char *path, const char *tmp, cons
   return ok ? 0 : -1;
 }
 
-// --- Storia ----------------------------------------------------------------------------------------------------
-// Quattro file ad anello in DB_DIR, di dimensione fissa (in tutto ~4,6 MB): un record alla volta, scritto sul posto,
-// poi l'intestazione con la posizione nuova. Se un file non si apre o non si scrive (disco pieno), quella storia si
-// ferma per un minuto (una riga nel log), poi il file si riapre e si riprova: un buco, non una storia ferma fino al
-// riavvio. Il resto va avanti: le ventole non dipendono da qui.
+// --- History ---------------------------------------------------------------------------------------------------
+// Four fixed-size ring files in DB_DIR (~5.4 MB in all): one record at a time, written in place, then the header
+// with the new position. If a file cannot be opened or written (disk full), that history stops for a minute (one
+// line in the log), then the file is reopened and it tries again: a gap, not a history stopped until the
+// restart. The rest goes on: the fans do not depend on this.
 typedef struct { const char *file, *magic; uint32_t rec, cap, next, count; int fd; double retry; } Ring;
-static Ring ring_5s = {"temps-5s.ring", "FT5S", TEMP_REC, 720, 0, 0, -1};
+static Ring ring_5s = {"temps-5s.ring", "FT5S", TEMP_REC, 17280, 0, 0, -1};  // 24 hours
 static Ring ring_1m = {"temps-1m.ring", "FT1M", TEMP_REC, 10080, 0, 0, -1};
+static Ring ring_f5 = {"fans-5s.ring", "FF5S", FANS_REC, 17280, 0, 0, -1};  // only with more than two fans
+static Ring ring_f1 = {"fans-1m.ring", "FF1M", FANS_REC, 10080, 0, 0, -1};
 static Ring ring_ev = {"events.ring", "FTEV", EVENT_REC, 4096, 0, 0, -1};
 static Ring ring_pr = {"procs-1m.ring", "FTP1", PROCS_REC, 10080, 0, 0, -1};
 
 static void ring_fail(Ring *r, const char *what) {
-  if (!r->retry) logf_("storia %s: %s non riuscita (%s), riprovo ogni minuto", r->file, what, strerror(errno));
+  if (!r->retry) logf_("history %s: %s failed (%s), retrying every minute", r->file, what, strerror(errno));
   if (r->fd >= 0) close(r->fd);
   r->fd = -1; r->retry = mono() + 60;
+}
+// The file holds a smaller ring of the same kind (temps-5s.ring held one hour before it held 24): its records are
+// carried over, oldest first, into the larger one. The new ring is written next to the file and renamed over it only
+// when it is whole and on disk (replace_file), so a daemon stopped or killed in the middle leaves the old file as it
+// was. 0 if done; -1 if the file is no such ring: the caller starts from an empty one; 1 if something else went
+// wrong (no memory, a read or a write that failed): the old file is untouched and the caller tries again later.
+static int ring_grow(Ring *r, const char *path, const uint8_t h[RING_HEADER], off_t have) {
+  uint32_t cap = get_u32(h + 12), next, count;
+  if (cap == 0 || cap >= r->cap || have != RING_HEADER + (off_t)r->rec * cap ||
+      ring_header_parse(h, r->magic, r->rec, cap, &next, &count)) return -1;
+  size_t all = (size_t)r->rec * cap, first = count < cap ? 0 : (size_t)next * r->rec, len = (size_t)count * r->rec;
+  size_t size = RING_HEADER + (size_t)r->rec * r->cap, tail = len < all - first ? len : all - first;
+  char tmp[300];
+  snprintf(tmp, sizeof tmp, "%s.tmp", path);
+  uint8_t *old = malloc(all), *grown = calloc(1, size);
+  ssize_t got = old && grown ? pread(r->fd, old, all, RING_HEADER) : -1;
+  int ok = got == (ssize_t)all;
+  if (got >= 0 && !ok) errno = EIO;  // shorter than its own header says
+  if (ok) {
+    memcpy(grown + RING_HEADER, old + first, tail);       // from the oldest to the end of the file
+    memcpy(grown + RING_HEADER + tail, old, len - tail);  // then the ones before it
+    ring_header_pack(grown, r->magic, r->rec, r->cap, count, count);
+    ok = replace_file(DB_DIR, path, tmp, (const char *)grown, size, 1) == 0;
+  }
+  int fd = ok ? open(path, O_RDWR | O_NOFOLLOW | O_CLOEXEC) : -1, why = errno;
+  free(old); free(grown);
+  errno = why;
+  if (fd < 0) return 1;
+  close(r->fd);
+  r->fd = fd; r->next = r->count = count;
+  logf_("history %s: now holds %u records, the %u it had are kept", r->file, r->cap, count);
+  return 0;
 }
 static void ring_open(Ring *r) {
   char path[256]; uint8_t h[RING_HEADER]; struct stat st;
   off_t size = RING_HEADER + (off_t)r->rec * r->cap;
   snprintf(path, sizeof path, "%s/%s", DB_DIR, r->file);
-  if ((r->fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644)) < 0) { ring_fail(r, "apertura"); return; }
+  if ((r->fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644)) < 0) { ring_fail(r, "open"); return; }
   fchmod(r->fd, 0644);
-  if (fstat(r->fd, &st) == 0 && st.st_size == size && pread(r->fd, h, sizeof h, 0) == (ssize_t)sizeof h &&
-      ring_header_parse(h, r->magic, r->rec, r->cap, &r->next, &r->count) == 0) return;
-  // Nuovo, di un'altra versione o rovinato: si riparte da un file vuoto della dimensione giusta.
+  // A file that cannot be read now is not a damaged one: it stays as it is, and this is tried again in a minute.
+  ssize_t got = fstat(r->fd, &st) ? -1 : pread(r->fd, h, sizeof h, 0);
+  if (got < 0) { ring_fail(r, "read"); return; }
+  if (got == (ssize_t)sizeof h) {
+    if (st.st_size == size && ring_header_parse(h, r->magic, r->rec, r->cap, &r->next, &r->count) == 0) return;
+    int grown = ring_grow(r, path, h, st.st_size);
+    if (grown == 0) return;
+    if (grown > 0) { ring_fail(r, "migration"); return; }
+  }
+  // New, from another version or damaged: start over from an empty file of the right size.
   r->next = r->count = 0;
   ring_header_pack(h, r->magic, r->rec, r->cap, 0, 0);
   if (ftruncate(r->fd, 0) || ftruncate(r->fd, size) || pwrite(r->fd, h, sizeof h, 0) != (ssize_t)sizeof h)
-    ring_fail(r, "creazione");
+    ring_fail(r, "create");
 }
 static void ring_append(Ring *r, const uint8_t *rec) {
   uint8_t h[RING_HEADER];
   if (r->fd < 0) {
     if (!r->retry || mono() < r->retry) return;
-    ring_open(r);  // riletta dal disco: se l'intestazione non era stata scritta, si riparte da quella buona
+    ring_open(r);  // re-read from disk: if the header had not been written, it starts from the good one
     if (r->fd < 0) return;
   }
-  if (pwrite(r->fd, rec, r->rec, RING_HEADER + (off_t)r->next * r->rec) != (ssize_t)r->rec) { ring_fail(r, "scrittura"); return; }
+  if (pwrite(r->fd, rec, r->rec, RING_HEADER + (off_t)r->next * r->rec) != (ssize_t)r->rec) { ring_fail(r, "write"); return; }
   r->next = (r->next + 1) % r->cap;
   if (r->count < r->cap) r->count++;
   ring_header_pack(h, r->magic, r->rec, r->cap, r->next, r->count);
-  if (pwrite(r->fd, h, sizeof h, 0) != (ssize_t)sizeof h) { ring_fail(r, "scrittura"); return; }
-  if (r->retry) { logf_("storia %s: di nuovo a posto", r->file); r->retry = 0; }
+  if (pwrite(r->fd, h, sizeof h, 0) != (ssize_t)sizeof h) { ring_fail(r, "write"); return; }
+  if (r->retry) { logf_("history %s: back to normal", r->file); r->retry = 0; }
 }
 
-// Eventi: l'ultimo va nel file di stato (l'app notifica una volta per numero nuovo), tutti in events.ring.
+// Events: the last one goes into the state file (the app notifies once per new number), all of them into events.ring.
 static unsigned ev_seq;
 static int ev_type = EV_NONE;
 static double ev_time;
@@ -1663,7 +2362,7 @@ static void event(int type, int arg) {
   event_pack(rec, ev_time, ev_seq, type, arg);
   ring_append(&ring_ev, rec);
 }
-// Dopo un riavvio la numerazione continua dal numero più alto nell'anello: l'app non rivede un numero già notificato.
+// After a restart the numbering continues from the highest number in the ring: the app does not see an already notified number again.
 static void events_resume(void) {
   size_t size = (size_t)ring_ev.cap * EVENT_REC;
   uint8_t *recs = ring_ev.fd >= 0 ? malloc(size) : NULL;
@@ -1672,8 +2371,10 @@ static void events_resume(void) {
   free(recs);
 }
 
-// --- Impostazioni ------------------------------------------------------------------------------------------------
-static Settings settings = {{P_MODERATE, P_MODERATE}, 1, {-1, -1}};  // = SETTINGS_DEFAULT (settings_load lo rimette)
+// --- Settings ----------------------------------------------------------------------------------------------------
+static Settings settings = {{P_MODERATE, P_MODERATE}, 1, {-1, -1}, {-1, -1}, {0, 0}};  // = SETTINGS_DEFAULT (settings_load puts it back)
+static int settings_save(void);
+static int energy_settings_dirty;
 static void settings_load(void) {
   char buf[1024] = "";
   int fd = open(SETTINGS_DIR "/settings", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
@@ -1682,28 +2383,28 @@ static void settings_load(void) {
     buf[n > 0 ? n : 0] = 0;
     close(fd);
   }
-  settings_parse(buf, &settings);
+  if (settings_parse(buf, &settings)) energy_settings_dirty = settings_save() != 0;
 }
-// 0 se le impostazioni sono sul disco (fsync compreso): chi cambia la modalità energetica conta su questo.
+// 0 if the settings are on disk (fsync included): whoever changes the power mode relies on this.
 static int settings_save(void) {
   static int failed;
-  char buf[256];
+  char buf[512];
   int n = settings_format(buf, sizeof buf, &settings);
   int bad = n < 0 || replace_file(SETTINGS_DIR, SETTINGS_DIR "/settings", SETTINGS_DIR "/settings.tmp", buf, (size_t)n, 1);
-  if (bad && !failed) logf_("non riesco a scrivere %s/settings: al riavvio tornano le impostazioni di prima", SETTINGS_DIR);
+  if (bad && !failed) logf_("cannot write %s/settings: after a restart the previous settings come back", SETTINGS_DIR);
   failed = bad;
   return bad ? -1 : 0;
 }
 
-// --- Sensori e ventole ---------------------------------------------------------------------------------------------
-// Chiavi dei sensori del chip, raccolte scorrendo tutte le chiavi dell'SMC (~0,6 s su 3500 chiavi). Se qualche
-// chiave non risponde la scansione è incompleta (scan_complete = 0) e il ciclo la ripete ogni minuto; intanto la
-// lista tiene anche i sensori della scansione prima che questa volta mancano (merge_keys).
+// --- Sensors and fans ----------------------------------------------------------------------------------------------
+// Keys of the chip sensors, collected by scanning all the SMC keys (~0.6 s over 3500 keys). If some key does not
+// answer the scan is incomplete (scan_complete = 0) and the cycle repeats it every minute; meanwhile the list also
+// keeps the sensors of the previous scan that are missing this time (merge_keys).
 static uint32_t *tkeys; static int ntkeys, scan_complete;
-static int live_base, live_lost;  // reading_lost: i vivi alla prima lettura buona, e se ora sono sotto la metà
+static int live_base, live_lost;  // reading_lost: the live ones at the first good reading, and whether they are now under half
 static void collect_tkeys(void) {
   int n = smc_key_count();
-  if (n <= 0 || n > 100000) return;  // #KEY assurdo: meglio riprovare che scorrere milioni di chiavi
+  if (n <= 0 || n > 100000) return;  // absurd #KEY: better to retry than to scan millions of keys
   uint32_t *keys = malloc(sizeof *keys * (size_t)n), *merged = malloc(sizeof *merged * ((size_t)n + (size_t)ntkeys));
   if (!keys || !merged) { free(keys); free(merged); return; }
   int found = 0, errors = 0;
@@ -1716,12 +2417,12 @@ static void collect_tkeys(void) {
     if (ki.dataType == smc_key("flt ")) keys[found++] = key;
   }
   int total = merge_keys(tkeys, ntkeys, keys, found, errors, merged);
-  if (total != ntkeys && !live_lost) live_base = 0;  // lista cambiata: il riferimento si riprende alla lettura dopo
+  if (total != ntkeys && !live_lost) live_base = 0;  // list changed: the reference is taken again at the next reading
   free(keys); free(tkeys); tkeys = merged; ntkeys = total;
   scan_complete = !errors;
 }
-// Temperatura più alta dei sensori del chip (reading_add): -1 se la lettura fallisce (reading_result, reading_lost).
-// Il riferimento dei vivi non si rifà al risveglio: resta quello dell'avvio, così vale anche in DarkWake.
+// Highest temperature of the chip sensors (reading_add): -1 if the reading fails (reading_result, reading_lost).
+// The live-sensor reference is not redone at wake: it stays the one from startup, so it holds in DarkWake too.
 static Reading last_reading;
 static float max_temp(char which[5]) {
   Reading r = READING_START;
@@ -1732,76 +2433,136 @@ static float max_temp(char which[5]) {
   if (t < 0) return -1;
   if (!live_base) live_base = reading_live(&r);
   int lost = reading_lost(&r, live_base);
-  if (lost && !live_lost) logf_("sensori vivi scesi a %d (erano %d): l'SMC dà 0 su sensori che rispondevano, lettura non valida",
+  if (lost && !live_lost) logf_("live sensors dropped to %d (were %d): the SMC gives 0 on sensors that used to answer, reading not valid",
                                reading_live(&r), live_base);
-  if (!lost && live_lost) logf_("sensori vivi di nuovo %d (riferimento %d)", reading_live(&r), live_base);
+  if (!lost && live_lost) logf_("live sensors back to %d (reference %d)", reading_live(&r), live_base);
   live_lost = lost;
   return lost ? -1 : t;
 }
 
 static int nfans;
 static Take take;
-static int held[FAN_MAX_COUNT], fan_lost;  // held: in manuale per noi alla fine del giro scorso; fan_lost: una non lo è più
+static int held[FAN_MAX_COUNT], fan_lost;  // held: in manual by us at the end of the previous cycle; fan_lost: one no longer is
 
-// Cosa si è trovato sull'SMC, per il log dell'avvio e per la prova senza sudo: è la prima cosa da guardare su un Mac
-// mai provato.
+// What was found on the SMC, for the startup log and for the run without sudo: it is the first thing to look at on a Mac
+// never tried.
 static void smc_summary(char *buf, size_t n) {
   char k[5] = "";
   int ftst = fan_ftst(), live = reading_live(&last_reading);
-  if (nfans == 0) snprintf(buf, n, "nessuna ventola (FNum manca o vale 0): solo sensori, storia e processi");
-  else if (fan_md_key(0, k)) snprintf(buf, n, "modalità delle ventole non trovata (né F0md né F0Md): restano ad Apple");
-  else snprintf(buf, n, "modalità in %s (ora %d), %s", k, fan_mode_raw(0),
-                ftst < 0 ? "senza Ftst: manuale diretto" : "con Ftst: macOS tiene le ventole, si sbloccano con Ftst");
+  if (nfans == 0) snprintf(buf, n, "no fans (FNum missing or 0): sensors, history and processes only");
+  else if (fan_md_key(0, k)) snprintf(buf, n, "fan mode key not found (neither F0md nor F0Md): fans stay with Apple");
+  else snprintf(buf, n, "mode in %s (now %d), %s", k, fan_mode_raw(0),
+                ftst == FTST_ABSENT ? "without Ftst: direct manual"
+                : ftst == FTST_UNREADABLE ? "Ftst NOT readable: handled as if it were 1"
+                : "with Ftst: macOS holds the fans, unlocked with Ftst");
   size_t len = strlen(buf);
-  snprintf(buf + len, n - len, "; sensori vivi %d su %d (spenti %d, guasti %d)", live, last_reading.n, last_reading.off,
+  snprintf(buf + len, n - len, "; live sensors %d of %d (off %d, faulty %d)", live, last_reading.n, last_reading.off,
            last_reading.bad);
 }
 
-// Con Ftst a 1 e le ventole da ridare: tutte in manuale al massimo, senza riscrivere quelle che ci sono già.
-static void hold_max(void) {
-  for (int f = 0; f < nfans; f++) {
-    float mx, tg;
-    held[f] = 0;
-    if (fan_clamp(f, 1e9f, &mx)) continue;
-    if (fan_mode(f) == 1 && !fan_value(f, "Tg", &tg) && fabsf(tg - mx) <= 50) continue;
-    fan_manual_unlocked(f, mx);
-  }
+static const char *mode_name(int f) {
+  int m = fan_mode(f);
+  return m == 0 ? "on automatic" : m == 1 ? "in MANUAL" : "in an unreadable state";
 }
 
-// Ridà tutte le ventole ad Apple: ognuna in automatico e subito dopo Ftst a 0. 0 se sono tutte in automatico.
-// Se Ftst non torna a 0 macOS non se le riprende, e in automatico non le comanderebbe nessuno: tornano in manuale al
-// massimo (ftst_stuck). Da lì ogni chiamata riprova prima Ftst, con le ventole ancora al massimo, e le ridà solo se
-// passa; il ciclo richiama a ogni giro finché le ventole sono da ridare.
-static int ftst_stuck;
-static int give_back(void) {
-  int bad = 0;
-  if (ftst_stuck && fan_ftst_clear()) { hold_max(); return -1; }
-  for (int f = 0; f < nfans; f++) { held[f] = 0; if (fan_release(f)) bad = 1; }
-  if (fan_ftst_clear()) {
-    if (!ftst_stuck) logf_("Ftst NON torna a 0: macOS non riprende le ventole. Le tengo in manuale al massimo e riprovo Ftst a ogni giro");
-    ftst_stuck = 1;
-    hold_max();
-    return -1;
-  }
-  if (ftst_stuck) logf_("Ftst di nuovo a 0: ventole ad Apple");
-  ftst_stuck = 0;
-  return bad ? -1 : 0;
-}
-// Come give_back, e l'attesa che macOS ceda le ventole (take_step) riparte da capo.
-static int release_all(void) { take.waiting = 0; return give_back(); }
-
-// La ventola è in manuale con un target almeno pari a want (meno il margine della rilettura).
+// The fan is in manual with a target of ours: a number, at least want (minus the re-read margin) and inside its limits.
 static int fan_holds(int f, float want) {
   float tg;
-  return fan_mode(f) == 1 && !fan_value(f, "Tg", &tg) && tg >= want - 50;
+  return want > 0 && fan_mode(f) == 1 && !fan_value(f, "Tg", &tg) && isfinite(tg) && tg >= want - 50 &&
+         tg <= fan_limits[f][1] + 50;
 }
 
-// Porta la ventola a quanto deciso (act: ACT_*; value: i giri della curva, -1 per il massimo, o la percentuale in
-// manuale); 1 se ha scritto, 0 se era già a posto, -1 se non ci è riuscita, -2 se l'SMC non accetta il manuale e la
-// ventola è rimasta ad Apple (take_step). *target = i giri chiesti.
-// *by_apple = 1 se la ventola resta ad Apple perché in automatico gira già almeno quanto la curva. In manuale no:
-// lì l'utente ha chiesto quel valore, non "almeno".
-static int apply(int f, int act, float value, int *by_apple, float *target) {
+// With Ftst at 1 and the fans to give back: all in manual at maximum, without rewriting the ones already there.
+// Returns the fans not proven to be there, one bit each: nobody drives those. A fan macOS still holds (raw mode 3)
+// is its own: it is not written and not counted.
+static int hold_max(void) {
+  int missed = 0;
+  for (int f = 0; f < nfans; f++) {
+    float mx;
+    held[f] = 0;
+    if (fan_mode_raw(f) == 3) continue;
+    if (fan_clamp(f, 1e9f, &mx)) { missed |= 1 << f; continue; }
+    if (fan_holds(f, mx)) continue;
+    fan_manual_unlocked(f, mx);
+    if (!fan_holds(f, mx)) missed |= 1 << f;
+  }
+  return missed;
+}
+
+// ftst_stuck: Ftst could not be cleared, the fans are held in manual at maximum. unheld: the ones that could not be
+// put there, one bit each. Nobody drives those: it is said in the log when it starts and then once a minute, it is
+// retried on every call, and idle sleep is refused meanwhile (on_power).
+static int ftst_stuck, unheld;
+static void stuck_hold(void) {
+  static double said;
+  int missed = hold_max(), remind = mono() - said >= 60, logged = 0;
+  for (int f = 0; f < nfans; f++) {
+    int bad = missed >> f & 1, was = unheld >> f & 1;
+    if (bad && (!was || remind)) {
+      logf_("fan %d is NOT held at maximum and Ftst cannot be cleared: NOBODY drives it (now %s). Retrying every cycle; "
+            "if it lasts, restart the Mac", f, mode_name(f));
+      logged = 1;
+    }
+    if (!bad && was) logf_("fan %d: held at maximum again", f);
+  }
+  if (logged) said = mono();
+  unheld = missed;
+}
+
+// Gives all the fans back to Apple: each on automatic, then Ftst to 0. 0 if all are on automatic and Ftst is 0.
+// One attempt per fan comes first, then Ftst, then the retries for the fans that did not confirm: the retries of
+// one fan (1.9 s) must not keep the others on automatic with Ftst at 1.
+// If Ftst cannot be cleared (it reads 1, or cannot be read) macOS does not take the fans back, and on automatic nobody
+// would drive them: they go to manual at maximum (ftst_stuck). From then on every call retries Ftst first, with the
+// fans still at maximum, and releases them only once it is 0. It is the one case where Ftst is cleared before the
+// fans are released: releasing first would leave them on automatic with Ftst at 1 at every retry that fails, while
+// in manual at maximum with Ftst at 0 they are only loud, for the moment it takes to release them.
+static int give_back(void) {
+  int bad = 0, pending = 0;
+  if (ftst_stuck && fan_ftst_clear()) { stuck_hold(); return -1; }
+  for (int f = 0; f < nfans; f++) { held[f] = 0; if (fan_auto(f)) pending |= 1 << f; }
+  if (fan_ftst_clear()) {
+    if (!ftst_stuck) logf_("Ftst does NOT return to 0: macOS does not take the fans back. Holding them in manual at maximum and retrying Ftst every cycle");
+    ftst_stuck = 1;
+    stuck_hold();
+    return -1;
+  }
+  for (int f = 0; f < nfans; f++) if ((pending >> f & 1) && fan_release(f)) bad = 1;
+  if (ftst_stuck) logf_("Ftst back to 0: fans to Apple");
+  ftst_stuck = 0; unheld = 0;
+  return bad ? -1 : 0;
+}
+// Like give_back, and the wait for macOS to give up the fans (take_step) starts over.
+static int release_all(void) { take.waiting = 0; return give_back(); }
+// Before the daemon stops driving (sleep, exit) with Ftst stuck and a fan nobody drives: 10 more seconds of retries.
+// ok: the outcome so far; returns the last one.
+static int last_tries(int ok) {
+  for (double until = mono() + 10; ftst_stuck && unheld && mono() < until;) { usleep(500000); ok = !give_back(); }
+  return ok;
+}
+// At startup: Ftst is not proven 0 and every fan is in manual at its maximum. It is what a daemon stopped with Ftst
+// stuck leaves behind (it exits with an error and launchd starts the next one): the hold goes on from there.
+static int stuck_at_start(void) {
+  int v = fan_ftst();
+  if (!nfans || v == 0 || v == FTST_ABSENT) return 0;
+  for (int f = 0; f < nfans; f++) {
+    float mx;
+    if (fan_clamp(f, 1e9f, &mx) || !fan_holds(f, mx)) return 0;
+  }
+  return 1;
+}
+
+// Brings the fan to what was decided (act: ACT_*; value: the curve's rpm, -1 for the maximum, or the percentage in
+// manual); 1 if it wrote, 0 if it was already fine, -1 if it failed, -2 if the SMC does not accept manual and the
+// fan stayed with Apple (take_step). *target = the rpm requested.
+// unl: Ftst is not proven 0 (the cycle reads it once). Then no fan is released alone, because on automatic nobody
+// would drive it: the cycle gives all of them back together.
+// *by_apple = 1 if the fan stays with Apple because on automatic it already spins at least as fast as the curve. Not in
+// manual: there the user asked for that value, not "at least".
+// left_tg: the target of ours still on the fan after a take that failed. On automatic it does not show that Apple
+// spins the fan that fast, until Apple changes it.
+static float left_tg[FAN_MAX_COUNT];
+static int apply(int f, int act, float value, int unl, int *by_apple, float *target) {
   int was_held = held[f];
   held[f] = 0;
   if (act == ACT_APPLE) {
@@ -1810,16 +2571,16 @@ static int apply(int f, int act, float value, int *by_apple, float *target) {
   }
   float want, tg = NAN;
   if (act == ACT_MANUAL) {
-    // fan_clamp rilegge i limiti della ventola (o tiene gli ultimi buoni): la percentuale si applica a quelli.
-    if (fan_clamp(f, 0, &want)) { fan_release(f); return -1; }
+    // fan_clamp re-reads the fan's limits (or keeps the last good ones): the percentage applies to those.
+    if (fan_clamp(f, 0, &want)) { if (!unl) fan_release(f); return -1; }
     value = manual_rpm(fan_limits[f][0], fan_limits[f][1], (int)value);
   }
   if (fan_clamp(f, value < 0 ? 1e9f : value, &want)) {
-    fan_release(f);  // limiti della ventola mai letti: senza, il manuale non si può impostare. Resta ad Apple
+    if (!unl) fan_release(f);  // fan limits never read: without them manual cannot be set. It stays with Apple
     return -1;
   }
   *target = want;
-  // Modalità e target: un errore di lettura di passaggio non deve togliere ad Apple una ventola che gira più forte.
+  // Mode and target: a passing read error must not take away from Apple a fan that spins faster.
   int mode = -1;
   for (int i = 0; i < 2; i++) {
     if (i) usleep(50000);
@@ -1828,59 +2589,86 @@ static int apply(int f, int act, float value, int *by_apple, float *target) {
     if (mode >= 0 && isfinite(tg)) break;
   }
   if (was_held && mode == 0) fan_lost = 1;
-  int unlocked = fan_ftst() == 1;
-  int d = fan_decision(mode, tg, want, unlocked);
+  int d = fan_decision(mode, tg, want, unl);
+  if (left_tg[f] > 0 && !(mode == 0 && isfinite(tg) && fabsf(tg - left_tg[f]) <= 50)) left_tg[f] = 0;
+  if (d == 2 && left_tg[f] > 0) d = 1;
   if (d == 2 && act != ACT_MANUAL) { *by_apple = 1; return 0; }
   if (d == 0) { held[f] = mode == 1; return 0; }
-  int r = unlocked ? fan_manual_unlocked(f, want) : fan_manual(f, want);
+  int r = unl ? fan_manual_unlocked(f, want) : fan_manual(f, want);
   held[f] = r == 0;
+  left_tg[f] = r < 0 && !fan_value(f, "Tg", &tg) && fabsf(tg - want) <= 50 ? want : 0;
   return r == 0 ? 1 : r;
 }
 
-// Con smc_lock, dopo aver provato a comandare le ventole (take_step). refused: almeno una non ha accettato il manuale.
-// Al massimo (ACT_MAX) la pausa di 10 minuti non si prende: si ridà tutto e si riprova dal giro dopo, con una riga
-// sola nel log finché dura (top_said).
-static void take_after(int act, int refused, double now) {
+// With smc_lock, after trying to drive the fans (take_step). refused: at least one did not accept manual; ftst: the
+// value the cycle read.
+// At maximum (ACT_MAX) the 10-minute pause is not taken: it tries again from the next cycle, with a single line in
+// the log while it lasts (top_said). And a fan we do drive is not given back for one that refuses: without Ftst,
+// or with a fan of ours in manual, everything stays as it is (the refused ones are with Apple, or still held by
+// macOS); only when no fan is ours is the unlock removed, to start it again from scratch.
+static void take_after(int act, int refused, int ftst, double now) {
   static int top_said;
-  int ftst = fan_ftst(), top = act == ACT_MAX;
+  static double asked_since = -1;
+  int top = act == ACT_MAX;
   if (!refused) top_said = 0;
   int todo = fan_lost && !top && take_lost(&take, now) ? TAKE_YIELD : take_step(&take, refused, ftst, top, now);
   if (todo == TAKE_UNLOCK) {
-    if (!top_said) logf_("macOS tiene le ventole: chiedo lo sblocco (Ftst a 1) e riprovo per %d s", UNLOCK_MAX);
-    if (fan_ftst_set(1) && !top_said) logf_("Ftst non si scrive");
+    int first = take.since != asked_since;  // one line per wait, also when the write is tried again
+    asked_since = take.since;
+    if (!top_said && first) logf_("macOS holds the fans: requesting unlock (Ftst to 1) and retrying for %d s", UNLOCK_MAX);
+    if (!fan_ftst_set(1)) take.asked = 1;
+    else if (!top_said && first) logf_("cannot write Ftst");
   } else if (todo == TAKE_YIELD) {
-    int bad = release_all();
-    if (!top) logf_("macOS non cede le ventole: restano ad Apple, riprovo tra %d minuti%s", YIELD_FOR / 60,
-                    bad ? " (NON sono riuscito a ridarle tutte)" : "");
-    else if (!top_said) logf_("macOS non cede le ventole e servono al massimo: niente pausa, riprovo a ogni giro");
+    int ours = ftst == FTST_ABSENT;
+    for (int f = 0; f < nfans; f++) ours |= held[f];
+    int bad = top && ours ? 0 : release_all();
+    if (!top) logf_("macOS does not give up the fans: they stay with Apple, retrying in %d minutes%s", YIELD_FOR / 60,
+                    bad ? " (could NOT give them all back)" : "");
+    else if (!top_said) logf_("macOS does not give up the fans and they are needed at maximum: no pause, retrying every cycle");
     if (top) top_said = 1;
   }
 }
 
 static void describe(char *buf, size_t n, int act, const State *s, int profile, int dark, int percent) {
   const Curve *c = running_curve(profile, dark);
-  if (act == ACT_MAX) snprintf(buf, n, "massimo (%s)", s->fails >= MAX_FAILS ? "sensori non leggibili" : "emergenza");
-  else if (act == ACT_MANUAL) snprintf(buf, n, "manuale al %d %%", percent);
-  else if (act == ACT_APPLE && c) snprintf(buf, n, "automatico");
-  else if (act == ACT_APPLE) snprintf(buf, n, "automatico (profilo %s)", PROFILE_ID[profile]);
-  else if (c->rpm[s->level] < 0) snprintf(buf, n, "massimo (carico pesante)");
-  else snprintf(buf, n, "%.0f giri", c->rpm[s->level]);
+  if (act == ACT_MAX) snprintf(buf, n, "maximum (%s)", s->fails >= MAX_FAILS ? "sensors unreadable" : "emergency");
+  else if (act == ACT_MANUAL) snprintf(buf, n, "manual at %d %%", percent);
+  else if (act == ACT_APPLE && c) snprintf(buf, n, "automatic");
+  else if (act == ACT_APPLE) snprintf(buf, n, "automatic (profile %s)", PROFILE_ID[profile]);
+  else if (c->rpm[s->level] < 0) snprintf(buf, n, "maximum (heavy load)");
+  else snprintf(buf, n, "%.0f rpm", c->rpm[s->level]);
 }
 
-static const char *mode_name(int f) {
-  int m = fan_mode(f);
-  return m == 0 ? "in automatico" : m == 1 ? "in MANUALE" : "in uno stato non leggibile";
-}
-
-// 1 se il Mac va a batteria (o con un gruppo di continuità); nel dubbio alimentatore, che ha il profilo più prudente.
-static int on_battery(void) {
+// The power source: 1 battery (or a UPS), 0 charger, -1 not known. Not known counts as the charger for the profile,
+// which has the more cautious one, and as the battery for keeping the Mac awake (awake_allowed).
+static int power_source(void) {
   CFStringRef t = IOPSGetProvidingPowerSourceType(NULL);
-  return t && (CFEqual(t, CFSTR(kIOPMBatteryPowerKey)) || CFEqual(t, CFSTR(kIOPMUPSPowerKey)));
+  return !t ? -1 : CFEqual(t, CFSTR(kIOPMBatteryPowerKey)) || CFEqual(t, CFSTR(kIOPMUPSPowerKey));
 }
 
-// --- Tenere sveglio il Mac ---------------------------------------------------------------------------------------
-// Un'asserzione PreventUserIdleSystemSleep: ferma solo lo stop per inattività; lo schermo si spegne lo stesso e il
-// coperchio chiuso manda comunque in stop.
+// The charge of the internal battery in percent; -1 if there is none or it cannot be read.
+static int battery_percent(void) {
+  int pct = -1;
+  CFTypeRef info = IOPSCopyPowerSourcesInfo();
+  CFArrayRef list = info ? IOPSCopyPowerSourcesList(info) : NULL;
+  for (CFIndex i = 0; list && i < CFArrayGetCount(list) && pct < 0; i++) {
+    CFDictionaryRef d = IOPSGetPowerSourceDescription(info, CFArrayGetValueAtIndex(list, i));
+    CFStringRef type = d ? CFDictionaryGetValue(d, CFSTR(kIOPSTypeKey)) : NULL;
+    CFNumberRef c = d ? CFDictionaryGetValue(d, CFSTR(kIOPSCurrentCapacityKey)) : NULL;
+    CFNumberRef m = d ? CFDictionaryGetValue(d, CFSTR(kIOPSMaxCapacityKey)) : NULL;
+    int cur = 0, max = 0;
+    if (!type || !CFEqual(type, CFSTR(kIOPSInternalBatteryType)) || !c || !m) continue;
+    if (CFNumberGetValue(c, kCFNumberIntType, &cur) && CFNumberGetValue(m, kCFNumberIntType, &max) && max > 0 && cur >= 0)
+      pct = (int)((long)cur * 100 / max);
+  }
+  if (list) CFRelease(list);
+  if (info) CFRelease(info);
+  return pct;
+}
+
+// --- Keeping the Mac awake ---------------------------------------------------------------------------------------
+// A PreventUserIdleSystemSleep assertion: it stops only idle sleep; the display turns off anyway and a closed
+// lid still puts the Mac to sleep.
 static IOPMAssertionID awake_id;
 static int awake_held;
 static void awake_set(int want) {
@@ -1888,34 +2676,39 @@ static void awake_set(int want) {
   if (want && !awake_held) {
     int bad = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep, kIOPMAssertionLevelOn,
                                           CFSTR("fancurve: chip is hot"), &awake_id) != kIOReturnSuccess;
-    if (bad && !failed) logf_("non riesco a tenere sveglio il Mac (asserzione rifiutata)");
-    if (!bad) logf_("chip caldo: tengo sveglio il Mac");
+    if (bad && !failed) logf_("cannot keep the Mac awake (assertion refused)");
+    if (!bad) logf_("chip hot: keeping the Mac awake");
     failed = bad; awake_held = !bad;
   } else if (!want && awake_held) {
     IOPMAssertionRelease(awake_id);
     awake_held = 0;
-    logf_("non tengo più sveglio il Mac");
+    logf_("no longer keeping the Mac awake");
   }
 }
 
-// --- Stato condiviso ---------------------------------------------------------------------------------------------
-// Le notifiche di stop arrivano su un'altra coda: smc_lock impedisce che il ciclo e la notifica scrivano insieme, e
-// protegge tutto quello che il ciclo, i comandi del socket e le notifiche cambiano o leggono qui sotto.
+// --- Shared state ------------------------------------------------------------------------------------------------
+// Sleep notifications arrive on another queue: smc_lock keeps the cycle and the notification from writing together, and
+// protects everything that the cycle, the socket commands and the notifications change or read below.
 static pthread_mutex_t smc_lock = PTHREAD_MUTEX_INITIALIZER;
 static State s;
 static Manual manual;
+static Quiet quiet;
 static Awake awake;
+static Resp resp;         // who made the heat (see "The responsible process")
+static int battery_low;   // the Mac would be kept awake, but the battery is too low (awake_allowed)
 static char which[5] = "----";
 static int cur_profile = -1, cur_battery, cur_act = ACT_APPLE, was_maxc;
 static float cur_t = -1, cur_target;
-static int last_err[FAN_MAX_COUNT], fan_apple[FAN_MAX_COUNT];  // ventole lasciate ad Apple perché più alte
-static int energy_cur[2] = {-1, -1}, energy_due = 1, energy_retry;
+static int last_err[FAN_MAX_COUNT], fan_apple[FAN_MAX_COUNT];  // fans left to Apple because they are higher
+static int energy_cur[2] = {-1, -1}, energy_due = 1;
+static int energy_absent[2];  // only a completed read can establish that a source has no powermode
+static int energy_yield[2], last_call_mode[2] = {-1, -1}, energy_pending[2] = {-1, -1};
 static char energy_error[64];
 static TempAcc acc_5s, acc_1m;
-static int asleep, dark;  // vedi "Stop del Mac"
+static int asleep, dark;  // see "Mac sleep"
 
-// Stato per l'app Fan Monitor: un solo file di ~1 KB, sostituito per intero a ogni giro. Non cresce: la storia sta
-// nei file ad anello e nel log.
+// State for the Fan Monitor app: a single file of ~1 KB, replaced whole on every cycle. It does not grow: the history is
+// in the ring files and the log.
 static int status_failed;
 static void write_status(const char *state) {
   char js[4096];
@@ -1923,138 +2716,197 @@ static void write_status(const char *state) {
                .pid = (int)getpid(), .nfans = nfans, .by_apple = fan_apple, .error = last_err, .manual_rpm = cur_target,
                .on_battery = cur_battery, .profile = cur_profile < 0 ? settings.profile[cur_battery] : cur_profile,
                .set = &settings, .energy = {energy_cur[0], energy_cur[1]}, .energy_error = energy_error,
-               .man = &manual, .awake = awake_held, .dark = dark, .ev_seq = ev_seq, .ev_type = ev_type, .ev_time = ev_time};
+               .man = &manual, .quiet = &quiet, .awake = awake_held, .dark = dark, .ev_seq = ev_seq, .ev_type = ev_type, .ev_time = ev_time,
+               .pending = energy_pending, .resp = &resp, .battery_low = battery_low, .energy_yield = {energy_yield[0], energy_yield[1]}};
   int n = status_json(js, sizeof js, &st);
   int ok = n > 0 && replace_file(RUN_DIR, RUN_DIR "/fancurve.json", RUN_DIR "/fancurve.json.tmp", js, (size_t)n, 0) == 0;
-  if (!ok && !status_failed) logf_("non riesco a scrivere %s/fancurve.json: l'app Fan Monitor non vedrà lo stato", RUN_DIR);
+  if (!ok && !status_failed) logf_("cannot write %s/fancurve.json: the Fan Monitor app will not see the state", RUN_DIR);
   status_failed = !ok;
 }
 
-// --- Modalità energetica -------------------------------------------------------------------------------------------
-// Lancia pmset con quegli argomenti (a3 può essere NULL) e ne raccoglie l'uscita in out, se c'è. 0 se è uscito con
-// 0, -1 se è andata male, -2 se non ha finito entro end (orologio monotono): allora viene ucciso, perché finché si
-// aspetta lui il ciclo non legge le temperature. Ambiente vuoto e nessun file aperto ereditato.
-static int run_pmset(const char *a1, const char *a2, const char *a3, char *out, size_t n, double end) {
-  int fd[2], status = 0;
-  while (waitpid(-1, &status, WNOHANG) > 0) {}  // un pmset ucciso prima e non ancora raccolto
-  if (out && n) out[0] = 0;
-  if (mono() >= end) return -2;
+// --- Power mode ----------------------------------------------------------------------------------------------------
+// The event loop owns one child. Reads and writes share the same slot. A write is followed by a read
+// before planning another write, so a newer command can replace either source's target at any point.
+static struct {
+  pid_t pid;
+  int fd, source, target, killed;  // source -1: pmset -g custom
+  double deadline;
+  char output[4096];
+  size_t used;
+  int overflow;
+} pm;
+static const char *const source_name[] = {"ac", "battery"};
+static int verifying[2] = {-1, -1}, refused[2], timed_out[2];  // timed_out: the write being verified was killed
+static double last_energy_read;
+static char pass_error[64];
+
+static int pm_start(int source, int target) {
+  int fd[2];
   if (pipe(fd)) return -1;
-  posix_spawn_file_actions_t fa; posix_spawnattr_t at;
+  if (fcntl(fd[0], F_SETFL, O_NONBLOCK) < 0) { close(fd[0]); close(fd[1]); return -1; }
+  posix_spawn_file_actions_t fa;
+  posix_spawnattr_t at;
   posix_spawn_file_actions_init(&fa);
   posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
   posix_spawn_file_actions_adddup2(&fa, fd[1], 1);
   posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
   posix_spawnattr_init(&at);
   posix_spawnattr_setflags(&at, POSIX_SPAWN_CLOEXEC_DEFAULT);
-  char *argv[] = {(char *)PMSET, (char *)a1, (char *)a2, (char *)a3, NULL}, *envp[] = {NULL};
+  char num[2] = {(char)('0' + target), 0};
+  char *argv[] = {(char *)PMSET, source < 0 ? "-g" : source ? "-b" : "-c", source < 0 ? "custom" : "powermode",
+                  source < 0 ? NULL : num, NULL}, *envp[] = {NULL};
   pid_t pid;
   int rc = posix_spawn(&pid, PMSET, &fa, &at, argv, envp);
   posix_spawn_file_actions_destroy(&fa); posix_spawnattr_destroy(&at);
   close(fd[1]);
   if (rc) { close(fd[0]); return -1; }
-  size_t len = 0;
-  fcntl(fd[0], F_SETFL, O_NONBLOCK);
-  for (;;) {
-    char tmp[512];
-    ssize_t r = read(fd[0], tmp, sizeof tmp);
-    if (r > 0) {
-      if (out && len + (size_t)r < n) { memcpy(out + len, tmp, (size_t)r); len += (size_t)r; out[len] = 0; }
+  pm.pid = pid; pm.fd = fd[0]; pm.source = source; pm.target = target;
+  pm.deadline = mono() + 5; pm.killed = pm.overflow = 0; pm.used = 0;
+  return 0;
+}
+
+// Bound work per visit even if the child produces more output than we can use.
+static void pm_drain(void) {
+  char chunk[1024];
+  for (int i = 0; i < 8; i++) {
+    ssize_t n = read(pm.fd, chunk, sizeof chunk);
+    if (n <= 0) break;
+    if (pm.used + (size_t)n >= sizeof pm.output) pm.overflow = 1;
+    else { memcpy(pm.output + pm.used, chunk, (size_t)n); pm.used += (size_t)n; }
+  }
+  pm.output[pm.used] = 0;
+}
+
+// 0 while running (including a killed child yet to be reaped), 1 on success, negative on failure.
+static int pm_poll(void) {
+  int status;
+  pm_drain();
+  pid_t w = waitpid(pm.pid, &status, WNOHANG);
+  if (!w || (w < 0 && errno == EINTR)) {
+    if (!pm.killed && mono() >= pm.deadline) { kill(pm.pid, SIGKILL); pm.killed = 1; }
+    return 0;
+  }
+  pm_drain();
+  close(pm.fd); pm.pid = 0;
+  if (pm.killed) return -2;
+  return w > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 && !pm.overflow ? 1 : -1;
+}
+
+static void energy_publish(void) {
+  if (strcmp(pass_error, energy_error))
+    logf_(*pass_error ? "power mode: %s" : "power mode: back to normal%s", pass_error);
+  snprintf(energy_error, sizeof energy_error, "%s", pass_error);
+  if (cur_profile >= 0) write_status(asleep ? "asleep" : "running");
+}
+
+static void read_failed(int rc) {
+  snprintf(pass_error, sizeof pass_error, rc == -2 ? "pmset timed out" : "pmset -g custom failed");
+  energy_cur[0] = energy_cur[1] = -1;
+  last_energy_read = mono();
+  energy_publish();
+}
+
+// Reconcile a complete read against the latest settings. A write of ours (even one that timed out)
+// retains its source until we get a usable read-back. The other source can still change externally.
+static void energy_observed(void) {
+  int cur[2], next_write = -1;
+  parse_powermode(pm.output, cur);
+  Settings before = settings;
+  for (int i = 0; i < 2; i++) {
+    int call = quiet.active && i == cur_battery && !energy_yield[i];
+    int target = desired_mode(&settings, i, call);
+    int own = verifying[i] >= 0, later = 0;
+    energy_absent[i] = cur[i] < 0;
+    if (energy_absent[i]) {
+      if (target >= 0 && !*pass_error) snprintf(pass_error, sizeof pass_error, "no powermode for %s", source_name[i]);
+      energy_cur[i] = -1;
+      energy_pending[i] = target;
       continue;
     }
-    if (r == 0 || (errno != EAGAIN && errno != EINTR) || mono() >= end) break;
-    struct pollfd p = {fd[0], POLLIN, 0};
-    poll(&p, 1, 100);
-  }
-  close(fd[0]);
-  for (;;) {
-    pid_t w = waitpid(pid, &status, WNOHANG);
-    if (w == pid) return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
-    if ((w < 0 && errno != EINTR) || mono() >= end) break;
-    usleep(10000);
-  }
-  kill(pid, SIGKILL);
-  for (int i = 0; i < 50 && waitpid(pid, &status, WNOHANG) == 0; i++) usleep(10000);  // al più mezzo secondo per raccoglierlo
-  return -2;
-}
-
-static int energy_read(int cur[2], double end) {
-  char out[4096];
-  cur[0] = cur[1] = -1;
-  int r = run_pmset("-g", "custom", NULL, out, sizeof out, end);
-  if (r == 0) parse_powermode(out, cur);
-  return r;
-}
-
-// Rilegge la modalità energetica delle due sorgenti e, con apply, la porta a quella che vuole il profilo di ciascuna
-// (energy_plan); poi rilegge per controllare, come dice PROTOCOL.md: se pmset non l'ha accettata resta un errore
-// nello stato, non si fa finta di niente. Una modalità che non si riesce a leggere non si tocca.
-// La modalità trovata va sul disco prima di cambiarla: se il processo muore subito dopo, al riavvio (o disinstallando)
-// si sa ancora cosa rimettere. Se non si riesce a salvarla, non si cambia.
-// Gira nel ciclo principale senza smc_lock (lo stop del Mac non deve aspettare pmset); il lock serve per il log e
-// per consegnare il risultato. Tutte le chiamate a pmset di un giro hanno 5 s in tutto: intanto il ciclo è fermo.
-static int energy_sync(int apply) {
-  static const char *const flag[2] = {"-c", "-b"}, *const name[2] = {"ac", "battery"};
-  int cur[2], todo[2] = {-1, -1}, saved[2] = {settings.saved_powermode[0], settings.saved_powermode[1]}, did = 0;
-  int before[2] = {saved[0], saved[1]}, retry = 0;
-  char err[sizeof energy_error] = "";
-  double end = mono() + 5;
-  int bad = energy_read(cur, end);
-  for (int i = 0; apply && !bad && i < 2; i++) todo[i] = energy_plan(settings.profile[i], cur[i], &saved[i]);
-  if (saved[0] != settings.saved_powermode[0] || saved[1] != settings.saved_powermode[1]) {
-    pthread_mutex_lock(&smc_lock);
-    settings.saved_powermode[0] = saved[0]; settings.saved_powermode[1] = saved[1];
-    if (settings_save()) {
-      // Non è sul disco: in memoria si torna a prima, così il tentativo dopo prova di nuovo a salvarla prima di pmset.
-      settings.saved_powermode[0] = saved[0] = before[0]; settings.saved_powermode[1] = saved[1] = before[1];
-      todo[0] = todo[1] = -1; retry = 1;
-      snprintf(err, sizeof err, "cannot save settings");
+    if (!own && last_call_mode[i] >= 0 && cur[i] != last_call_mode[i]) {
+      energy_yield[i] = quiet.active;
+      settings.saved_powermode[i] = settings.user_powermode[i] = -1;
+      settings.pending[i] = 0; call = 0;
+      logf_("power mode (%s): changed outside fancurve to powermode %d: left as it is", source_name[i], cur[i]);
+    } else if (own && timed_out[i] && cur[i] != verifying[i] && target == verifying[i]) {
+      // A pmset killed at its deadline gave no answer, so macOS refused nothing: the target waits for the next read.
+      if (!*pass_error) snprintf(pass_error, sizeof pass_error, "pmset timed out");
+      later = 1;
+    } else if (own && cur[i] != verifying[i] && target == verifying[i]) {
+      if (!*pass_error) snprintf(pass_error, sizeof pass_error, "powermode %d not in effect on %s", target, source_name[i]);
+      if (!call && settings.pending[i]) {
+        // The rejected choice must not displace the mode saved before a call.
+        settings.pending[i] = 0;
+        settings.user_powermode[i] = settings.saved_powermode[i] >= 0 ? settings.saved_powermode[i] : cur[i];
+      } else refused[i] = 1;
+    } else if (!own && !call && last_call_mode[i] < 0 && settings.saved_powermode[i] >= 0 && cur[i] != 0 &&
+               cur[i] != settings.saved_powermode[i]) {
+      // A mode is still saved from a call, and macOS has neither it nor the call's Automatic: the daemon died during
+      // the call and somebody chose this mode since. It stays, as the choice (it used to be written over).
+      settings.saved_powermode[i] = -1; settings.pending[i] = 0;
+      settings.user_powermode[i] = cur[i];
+      logf_("power mode (%s): changed outside fancurve to powermode %d: left as it is", source_name[i], cur[i]);
+    } else if (!own && !settings.pending[i] && settings.saved_powermode[i] < 0 && last_call_mode[i] < 0 &&
+               settings.user_powermode[i] >= 0 && settings.user_powermode[i] != cur[i]) {
+      settings.user_powermode[i] = cur[i];  // System Settings, including changes while the daemon was stopped
     }
-    pthread_mutex_unlock(&smc_lock);
+    verifying[i] = -1; timed_out[i] = 0;
+    energy_cur[i] = cur[i]; last_call_mode[i] = call ? cur[i] : -1;
+    target = desired_mode(&settings, i, call);
+    if (call && target != cur[i] && settings.saved_powermode[i] < 0) settings.saved_powermode[i] = cur[i];
+    if (!call && target == cur[i]) { settings.pending[i] = 0; settings.saved_powermode[i] = -1; }
+    energy_pending[i] = target == cur[i] || refused[i] ? -1 : target;
+    if (energy_pending[i] >= 0 && !later && next_write < 0) next_write = i;
   }
-  for (int i = 0; !bad && i < 2; i++) {
-    if (todo[i] < 0) continue;
-    char num[2] = {(char)('0' + todo[i]), 0};
-    pthread_mutex_lock(&smc_lock);
-    logf_("modalità energetica (%s): powermode %d, era %d", name[i], todo[i], cur[i]);
-    pthread_mutex_unlock(&smc_lock);
-    if (run_pmset(flag[i], "powermode", num, NULL, 0, end) == -2) bad = -2;
-    did = 1;
-  }
-  if (did && !bad) bad = energy_read(cur, end);
-  if (bad) {
-    cur[0] = cur[1] = -1; retry = 1;
-    snprintf(err, sizeof err, bad == -2 ? "pmset timed out" : "pmset -g custom failed");
-  }
-  for (int i = 0; i < 2 && !bad; i++) {
-    // qui saved si può solo dimenticare (modalità rimessa), non prendere: quella va presa prima di cambiarla
-    int keep = saved[i], m = energy_plan(settings.profile[i], cur[i], &saved[i]);
-    if (keep < 0) saved[i] = -1;
-    if (m >= 0 && !*err) snprintf(err, sizeof err, "powermode %d not in effect on %s", m, name[i]);
-    if (cur[i] < 0 && (energy_want(settings.profile[i]) >= 0 || saved[i] >= 0) && !*err)
-      snprintf(err, sizeof err, "no powermode for %s", name[i]);
-  }
-  pthread_mutex_lock(&smc_lock);
-  if (strcmp(err, energy_error)) logf_(*err ? "modalità energetica: %s" : "modalità energetica: di nuovo a posto%s", err);
-  energy_cur[0] = cur[0]; energy_cur[1] = cur[1];
-  snprintf(energy_error, sizeof energy_error, "%s", err);
-  if (saved[0] != settings.saved_powermode[0] || saved[1] != settings.saved_powermode[1]) {
-    int old[2] = {settings.saved_powermode[0], settings.saved_powermode[1]};
-    settings.saved_powermode[0] = saved[0]; settings.saved_powermode[1] = saved[1];
-    if (settings_save()) {  // il disco dice ancora quella vecchia: in memoria resta lei, e si riprova
-      settings.saved_powermode[0] = old[0]; settings.saved_powermode[1] = old[1];
-      retry = 1;
+  if ((energy_settings_dirty || memcmp(&before, &settings, sizeof settings)) && settings_save()) {
+    // Retain the observation and retry the durable save before any write, even if an external
+    // change just ended quiet's ownership and there will be no second change to observe.
+    energy_settings_dirty = 1;
+    snprintf(pass_error, sizeof pass_error, "cannot save settings");
+  } else {
+    energy_settings_dirty = 0;
+    if (next_write >= 0) {
+      int mode = energy_pending[next_write];
+      logf_("power mode (%s): powermode %d, was %d", source_name[next_write], mode, cur[next_write]);
+      if (pm_start(next_write, mode)) snprintf(pass_error, sizeof pass_error, "pmset failed");
     }
   }
-  if (apply && cur_profile >= 0) write_status(asleep ? "asleep" : "running");  // l'app vede subito l'esito, non al giro dopo
-  pthread_mutex_unlock(&smc_lock);
-  return retry;
+  energy_publish();
 }
 
-// --- Processi ----------------------------------------------------------------------------------------------------
-// Ogni 5 s i contatori di energia, CPU e memoria di ogni processo (proc_pid_rusage): dalla differenza con il
-// campionamento prima vengono watt e CPU. Li usano il comando "procs" e, in media sul minuto, procs-1m.ring.
-// Gli intervalli si misurano con l'uptime, che come quei contatori non avanza durante lo stop.
+// Called with smc_lock, between fan cycles and socket polls. No sleep, blocking pipe read or blocking waitpid.
+static void energy_tick(int allow_start) {
+  if (pm.pid) {
+    int was_killed = pm.killed;
+    int rc = pm_poll();
+    if (!rc) {
+      if (!was_killed && pm.killed) {
+        snprintf(pass_error, sizeof pass_error, "pmset timed out");
+        energy_publish();
+      }
+      return;
+    }
+    if (pm.source >= 0) {
+      verifying[pm.source] = pm.target; timed_out[pm.source] = rc == -2;
+      if (rc == -2) snprintf(pass_error, sizeof pass_error, "pmset timed out");
+      if (pm_start(-1, 0)) read_failed(-1);
+    } else if (rc < 0) read_failed(rc);
+    // A command or source switch during this read requires a fresh snapshot. Keep the write
+    // verification marker until that snapshot arrives, even if the old read saw our write.
+    else if (!energy_due) energy_observed();
+    return;
+  }
+  if (!allow_start || (!energy_due && mono() - last_energy_read < 60)) return;
+  energy_due = 0; last_energy_read = mono();
+  memset(refused, 0, sizeof refused);
+  pass_error[0] = 0;
+  if (pm_start(-1, 0)) read_failed(-1);
+}
+
+// --- Processes ---------------------------------------------------------------------------------------------------
+// Every 5 s the energy, CPU and memory counters of every process (proc_pid_rusage): watts and CPU come from the
+// difference with the previous sampling. They are used by the "procs" command and, averaged over the minute, by procs-1m.ring.
+// Intervals are measured with uptime, which like those counters does not advance during sleep.
 enum { PROCS_MAX = 8192, PROCS_REPLY = 30 };
 static Proc *procs, *procs_old;
 static int nprocs;
@@ -2062,10 +2914,14 @@ static double procs_up, procs_wall, procs_dt, procs_total, minute_up;
 static uint64_t procs_abs;
 static MinuteAcc minute;
 
+// A java process is asked about once (hint_for), and at most HINTS_PER_SAMPLE new ones per sampling: anyone can
+// start processes called java, each with a megabyte of arguments to read. The others wait for the next sampling.
+enum { HINTS_PER_SAMPLE = 16 };
+static const char HINT_LATER[] = "";
 static int by_pid(const void *a, const void *b) { int x = *(const int *)a, y = *(const int *)b; return (x > y) - (x < y); }
 
-// Cosa fa un processo java, dai suoi argomenti (java_hint). Il buffer è grande quanto il massimo degli argomenti:
-// con uno più piccolo il kernel non dà l'inizio.
+// What a java process is doing, from its arguments (java_hint). The buffer is as large as the maximum of the arguments:
+// with a smaller one the kernel does not give the start.
 static const char *hint_for(int pid) {
   static char *buf; static size_t cap;
   if (!buf) {
@@ -2079,19 +2935,20 @@ static const char *hint_for(int pid) {
   return java_hint(buf, len);
 }
 
-static void procs_sample(void) {
+// 1 if it took a sample.
+static int procs_sample(void) {
   static int pids[PROCS_MAX];
   static mach_timebase_info_data_t tb;
   double up = uptime();
-  if (!procs || (procs_up > 0 && up - procs_up < 4.5)) return;  // un campione ogni 5 s anche se il ciclo va a 1 s
+  if (!procs || (procs_up > 0 && up - procs_up < 4.5)) return 0;  // one sample every 5 s even if the cycle runs at 1 s
   if (!tb.denom) mach_timebase_info(&tb);
   uint64_t abs_now = mach_absolute_time();
   int n = proc_listallpids(pids, sizeof pids);
-  if (n <= 0) return;
+  if (n <= 0) return 0;
   if (n > PROCS_MAX) n = PROCS_MAX;
   qsort(pids, (size_t)n, sizeof *pids, by_pid);
   Proc *tmp = procs_old; procs_old = procs; procs = tmp;
-  int nold = nprocs, m = 0;
+  int nold = nprocs, m = 0, asked = 0;
   double dt = procs_up > 0 ? up - procs_up : 0, total = 0;
   if (minute_up == 0) minute_up = up;
   minute.seconds += dt;
@@ -2102,17 +2959,18 @@ static void procs_sample(void) {
     if (proc_pidinfo(pids[i], PROC_PIDTBSDINFO, 0, &bi, sizeof bi) != (int)sizeof bi) continue;
     memset(p, 0, sizeof *p);
     p->pid = pids[i]; p->uid = bi.pbi_uid; p->start = ri.ri_proc_start_abstime; p->energy_nj = ri.ri_energy_nj;
-    p->cpu_ns = (ri.ri_user_time + ri.ri_system_time) * tb.numer / tb.denom;  // i tempi sono in unità di mach_absolute_time
+    p->cpu_ns = (ri.ri_user_time + ri.ri_system_time) * tb.numer / tb.denom;  // the times are in mach_absolute_time units
     p->memory = ri.ri_phys_footprint;
     snprintf(p->name, sizeof p->name, "%s", bi.pbi_name[0] ? bi.pbi_name : bi.pbi_comm);
-    if (p->name[0] >= '0' && p->name[0] <= '9') {  // forse Claude Code, che si chiama come la sua versione
+    if (p->name[0] >= '0' && p->name[0] <= '9') {  // maybe Claude Code, which is named like its version
       char path[PROC_PIDPATHINFO_MAXSIZE];
       if (proc_pidpath(p->pid, path, sizeof path) > 0) claude_name(p->name, path);
     }
     const Proc *old = proc_find(procs_old, nold, p->pid);
     if (old && old->start != p->start) old = NULL;
     proc_rate(p, old, procs_abs, dt);
-    p->hint = strcmp(p->name, "java") ? "" : old && !strcmp(old->name, "java") ? old->hint : hint_for(p->pid);
+    p->hint = strcmp(p->name, "java") ? "" : old && !strcmp(old->name, "java") && old->hint != HINT_LATER ? old->hint
+              : asked++ < HINTS_PER_SAMPLE ? hint_for(p->pid) : HINT_LATER;
     p->counted = old ? old->counted : 0;
     total += p->watts;
     if (p->watts > 0) {
@@ -2132,16 +2990,17 @@ static void procs_sample(void) {
     for (int i = 0; i < nprocs; i++) procs[i].counted = 0;
     minute_up = up;
   }
+  return 1;
 }
 
-// Risposta a "procs" (da liberare): i PROCS_REPLY processi che consumano di più all'ultimo campionamento.
+// Reply to "procs" (to be freed): the PROCS_REPLY processes that use the most at the last sampling.
 static char *procs_reply(void) {
   static char paths[PROCS_REPLY][1025];
   const Proc *rows[PROCS_REPLY]; const char *pp[PROCS_REPLY];
-  // Prima del secondo campionamento non c'è un intervallo su cui misurare: lista vuota, come dice PROTOCOL.md.
+  // Before the second sampling there is no interval to measure over: empty list, as PROTOCOL.md says.
   int ready = procs && procs_dt > 0;
   int idx[PROCS_REPLY], n = ready ? top_procs(procs, nprocs, idx, PROCS_REPLY) : 0;
-  size_t cap = 256 << 10;  // 30 percorsi da 1 KB, anche tutti di caratteri da scrivere come \u00XX
+  size_t cap = 256 << 10;  // 30 paths of 1 KB, even all of characters to be written as \u00XX
   char *buf = malloc(cap);
   if (!buf) return NULL;
   for (int i = 0; i < n; i++) {
@@ -2153,65 +3012,89 @@ static char *procs_reply(void) {
   return buf;
 }
 
-// --- Stop del Mac --------------------------------------------------------------------------------------------
-// Da "sto per dormire" al risveglio (asleep = 1) il ciclo non tocca le ventole, così un ultimo giro prima dello
-// stop non le rimette in manuale. macOS manda la notifica del risveglio solo al risveglio completo, non in DarkWake
-// (Power Nap: verificato nel sorgente di XNU, IOPMrootDomain.cpp), quindi il ciclo si accorge da solo del risveglio
-// confrontando i due orologi, e riprende il controllo anche in DarkWake, dove Apple tiene le ventole al minimo.
-// Nemmeno il ritorno allo stop da un DarkWake manda notifiche: se in DarkWake il chip scaldava, le ventole restano
-// come le ha lasciate la curva fino al risveglio dopo. Se lo stop annunciato non arriva, riprende dopo 60 s, come in
-// DarkWake: se fosse sveglio del tutto la notifica del risveglio completo sarebbe arrivata.
-// Il manuale dell'utente sopravvive allo stop: al risveglio il ciclo lo riapplica, se il suo tempo non è scaduto.
-// Tenere sveglio il Mac invece no: l'asserzione si lascia prima dello stop e in DarkWake (dark = 1) non si riprende,
-// altrimenti un Mac chiuso con il chip caldo non tornerebbe più a dormire. Si riprende al risveglio completo.
+// --- Mac sleep -----------------------------------------------------------------------------------------------
+// From "about to sleep" to wake (asleep = 1) the cycle does not touch the fans, so a last cycle just before
+// sleep does not put them back in manual. macOS sends the wake notification only at full wake, not in DarkWake
+// (Power Nap: checked in the XNU source, IOPMrootDomain.cpp), so the cycle notices the wake by itself
+// by comparing the two clocks, and takes control again in DarkWake too, where Apple keeps the fans at the minimum.
+// Going back to sleep from a DarkWake does not send notifications either: if the chip was heating in DarkWake, the fans stay
+// as the curve left them until the next wake. If the announced sleep does not arrive, it resumes after 60 s, as in
+// DarkWake: if it were fully awake the full-wake notification would have arrived.
+// The user's manual survives sleep: at wake the cycle reapplies it, if its time has not run out.
+// Keeping the Mac awake does not: the assertion is released before sleep and in DarkWake (dark = 1) it is not taken again,
+// otherwise a closed Mac with a hot chip would never go back to sleep. It resumes at full wake.
 static io_connect_t pm_root;
 static double asleep_mono, asleep_up;
 
-// Con smc_lock. La storia riparte da qui: lo stop si vede come un buco, non come un record lungo ore.
-static void resumed(void) {
-  event(EV_WAKE, 0);
+// With smc_lock. The history restarts here: sleep shows as a gap, not as a record hours long. no_sleep: the sleep
+// that was announced never came, and the event says so.
+static void resumed(int no_sleep) {
+  event(EV_WAKE, no_sleep ? WAKE_NO_SLEEP : 0);
   temp_acc_reset(&acc_5s, mono()); temp_acc_reset(&acc_1m, mono());
 }
 
 static void on_power(void *ref, io_service_t svc, uint32_t msg, void *arg) {
   (void)ref; (void)svc;
   if (msg == kIOMessageCanSystemSleep) {
-    IOAllowPowerChange(pm_root, (intptr_t)arg);
+    // Idle sleep is the one macOS lets us refuse: not with Ftst stuck and a fan nobody drives. The cycle keeps retrying.
+    pthread_mutex_lock(&smc_lock);
+    int veto = ftst_stuck && unheld;
+    if (veto) logf_("idle sleep refused: Ftst cannot be cleared and a fan is NOT held at maximum");
+    pthread_mutex_unlock(&smc_lock);
+    if (veto) IOCancelPowerChange(pm_root, (intptr_t)arg);
+    else IOAllowPowerChange(pm_root, (intptr_t)arg);
   } else if (msg == kIOMessageSystemWillSleep) {
     pthread_mutex_lock(&smc_lock);
     asleep = 1; asleep_mono = mono(); asleep_up = uptime();
-    int ok = !release_all();
-    logf_(ok ? "il Mac va in stop: ventole ad Apple" : "il Mac va in stop: NON sono riuscito a ridare tutte le ventole ad Apple");
+    // A forced sleep (lid, menu) cannot be refused, only delayed, 30 s at most: a fan nobody drives is retried for 10.
+    int ok = last_tries(!release_all());
+    logf_(ok ? "the Mac is going to sleep: fans to Apple"
+          : ftst_stuck && unheld ? "the Mac is going to sleep with Ftst at 1 and a fan NOT held at maximum: NOBODY drives it until wake"
+          : ftst_stuck ? "the Mac is going to sleep: Ftst cannot be cleared, fans left in manual at maximum"
+          : "the Mac is going to sleep: could NOT give all the fans back to Apple");
     awake_set(0); awake = (Awake){0, 0};
     event(EV_SLEEP, 0);
     write_status("asleep");
     pthread_mutex_unlock(&smc_lock);
-    IOAllowPowerChange(pm_root, (intptr_t)arg);  // dopo: lo stop aspetta che le ventole siano state ridate
+    IOAllowPowerChange(pm_root, (intptr_t)arg);  // after: sleep waits for the fans to have been given back
   } else if (msg == kIOMessageSystemHasPoweredOn) {
     pthread_mutex_lock(&smc_lock);
-    logf_(asleep ? "risveglio completo" : "risveglio completo (il controllo era già ripreso)");
-    if (asleep) resumed();
+    logf_(asleep ? "full wake" : "full wake (control had already resumed)");
+    if (asleep) resumed(0);
     asleep = 0; dark = 0;
     pthread_mutex_unlock(&smc_lock);
   }
 }
 
-// Con asleep = 1: 1 se il Mac ha dormito ed è di nuovo sveglio (anche in DarkWake), 2 se lo stop non è arrivato.
+// A daemon that starts inside a DarkWake saw no sleep: launchd restarts it after a crash, or after it left because
+// the SMC could not be reopened. The root domain publishes what is powered ("System Capabilities", IOPMrootDomain.cpp)
+// and graphics is on only when the Mac is fully awake. 1 in a DarkWake, and when that cannot be read: in doubt, DarkWake.
+static int dark_at_start(void) {
+  int caps = 0, known = 0;
+  io_service_t root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"));
+  CFTypeRef value = root ? IORegistryEntryCreateCFProperty(root, CFSTR("System Capabilities"), kCFAllocatorDefault, 0) : NULL;
+  if (value && CFGetTypeID(value) == CFNumberGetTypeID()) known = CFNumberGetValue(value, kCFNumberIntType, &caps);
+  if (value) CFRelease(value);
+  if (root) IOObjectRelease(root);
+  return !known || !(caps & kIOPMSystemCapabilityGraphics);
+}
+
+// With asleep = 1: 1 if the Mac slept and is awake again (DarkWake too), 2 if the sleep did not arrive.
 static int woke_up(void) {
   double slept = (mono() - asleep_mono) - (uptime() - asleep_up);
-  if (slept > 0.5) { logf_("risveglio dopo %.0f s di stop: riprendo", slept); return 1; }
-  if (mono() - asleep_mono > 60) { logf_("lo stop annunciato non è arrivato: riprendo"); return 2; }
+  if (slept > 0.5) { logf_("woke after %.0f s of sleep: resuming", slept); return 1; }
+  if (mono() - asleep_mono > 60) { logf_("the announced sleep did not arrive: resuming"); return 2; }
   return 0;
 }
 
-// --- Ciclo ----------------------------------------------------------------------------------------------------
-// Con smc_lock. Il profilo attivo è quello della sorgente di adesso: cambia con un comando o attaccando e staccando
-// l'alimentatore. Lo chiama anche il comando "profile", così l'evento esce nell'ordine dei comandi e non dopo quelli
-// arrivati prima del giro seguente.
+// --- Cycle ----------------------------------------------------------------------------------------------------
+// With smc_lock. The active profile is the one of the current source: it changes with a command or by plugging and
+// unplugging the charger. The "profile" command calls it too, so the event comes out in command order and not after the
+// ones that arrived before the next cycle.
 static void follow_profile(void) {
   int prof = settings.profile[cur_battery];
   if (prof == cur_profile) return;
-  logf_("profilo %s (%s)", PROFILE_ID[prof], cur_battery ? "batteria" : "alimentatore");
+  logf_("profile %s (%s)", PROFILE_ID[prof], cur_battery ? "battery" : "charger");
   if (cur_profile >= 0) event(EV_PROFILE, prof);
   use_curve(&s, tracking_curve(prof));
   cur_profile = prof;
@@ -2220,142 +3103,357 @@ static void follow_profile(void) {
 static int last_key = -1, dead, was_warming = 1;
 static double last_log, last_scan, last_cycle, last_fans;
 
-// Un giro: legge, decide, comanda le ventole, scrive storia, stato e log. -1 se la connessione all'SMC non si riapre.
+// One cycle: reads, decides, drives the fans, writes history, state and log. -1 if the SMC connection cannot be reopened.
 static int cycle(void) {
   double now = mono();
   if ((ntkeys == 0 || !scan_complete) && now - last_scan >= (ntkeys ? 60 : 10)) {
     int before = ntkeys;
     collect_tkeys(); last_scan = now;
-    if (ntkeys != before) logf_("sensori del chip: %d%s", ntkeys, scan_complete ? "" : " (scansione ancora incompleta)");
+    if (ntkeys != before) logf_("chip sensors: %d%s", ntkeys, scan_complete ? "" : " (scan still incomplete)");
   }
-  // Senza ventole si riguarda ogni minuto: se all'avvio l'SMC non era pronto, le trova qui.
-  if (nfans == 0 && now - last_fans >= 60) {
+  // Every minute it counts the fans again: if the SMC was not ready at startup it finds them here, also when it had
+  // found only some. The count only grows: a fan we may be holding is not dropped because FNum once read lower.
+  if (now - last_fans >= 60) {
     last_fans = now;
-    if ((nfans = fan_count()) > 0) logf_("ventole trovate: %d", nfans);
-    if (nfans < 0) nfans = 0;
+    int n = fan_count();
+    if (n > nfans) {
+      logf_("fans found: %d", n);
+      if (nfans <= 2 && n > 2) { ring_open(&ring_f5); ring_open(&ring_f1); }
+      nfans = n;
+    }
   }
-  cur_battery = on_battery();
+  static int was_battery = -1;
+  int source = power_source();
+  cur_battery = source > 0;
+  if (quiet_expired(&quiet, now)) {
+    logf_("quiet ended: nobody renewed it, everything goes back as it was");
+    event(EV_QUIET_OFF, 1); energy_due = 1;
+  }
+  // Source changed during quiet: automatic moves to the new one, and the one left behind resumes its mode.
+  if (quiet.active && was_battery >= 0 && cur_battery != was_battery) energy_due = 1;
+  was_battery = cur_battery;
   follow_profile();
   int prof = cur_profile;
-  const Curve *c = nfans ? running_curve(prof, dark) : NULL;  // senza ventole nessuna curva comanda
+  const Curve *c = nfans ? running_curve(prof, dark) : NULL;  // without fans no curve is in charge
   float t = max_temp(which);
-  // Un DarkWake che torna in stop non manda notifiche: qui si vede solo come un buco. I record da 5 s e da 1 minuto
-  // ripartono, così non mescolano le letture di prima con quelle di dopo.
+  // A DarkWake that goes back to sleep sends no notifications: here it shows only as a gap. The 5 s and 1 minute records
+  // restart, so they do not mix the readings from before with those from after.
   if (now - last_cycle > GAP) { temp_acc_reset(&acc_5s, now); temp_acc_reset(&acc_1m, now); }
   last_cycle = now;
+  // The processes before the step: when the one behind the heat is done, the fans start coming down in this cycle.
+  int sampled = procs_sample();
+  if (sampled) resp_sample(&resp, procs, nprocs);
+  s.mode = resp_mode(&resp, dark);
   step(&s, t, now);
-  int ended = EV_NONE, act = decide(&manual, &s, c != NULL, dark, now, &ended);
+  // The curve went up: whoever uses the most CPU now is responsible. And while the fans are up with nobody named,
+  // every sampling looks again: a build can start with the fans already there.
+  int look = s.climbed || (sampled && resp.state == RESP_NONE);
+  s.climbed = 0;
+  if (dark || s.level == 0 || warming(&s) || !procs || procs_dt <= 0) resp.state = RESP_NONE;
+  else if (look) resp_pick(&resp, procs, nprocs);
+  int ended = EV_NONE, act = decide(&manual, &s, c != NULL, dark, quiet.active, now, &ended);
+  if (!nfans) act = ACT_APPLE;  // nothing to put at maximum
+  int hush = quiet_rules(quiet.active, dark, act, c != NULL, manual.active);
   int maxc = act == ACT_MAX && s.emergency;
-  if (ended == EV_MANUAL_OFF) { logf_("manuale finito: tempo scaduto"); event(EV_MANUAL_OFF, 0); }
+  if (ended == EV_MANUAL_OFF) { logf_("manual ended: time ran out"); event(EV_MANUAL_OFF, 0); }
   if (maxc && !was_maxc) event(EV_MAX_ON, 0);
   if (!maxc && was_maxc) event(EV_MAX_OFF, 0);
-  // Per ultimo: è l'evento che l'app notifica, e nel file di stato resta solo l'ultimo.
-  if (ended == EV_MANUAL_OFF_MAX) { logf_("manuale spento: chip a %.0f °C, ventole al massimo", t); event(EV_MANUAL_OFF_MAX, 0); }
+  // Last: it is the event the app notifies, and the state file keeps only the last one.
+  if (ended == EV_MANUAL_OFF_MAX) { logf_("manual off: chip at %.0f °C, fans at maximum", t); event(EV_MANUAL_OFF_MAX, 0); }
   was_maxc = maxc;
 
   float value = act == ACT_MANUAL ? (float)manual.percent : act == ACT_CURVE ? c->rpm[s.level] : act == ACT_MAX ? -1 : 0;
   float target0 = 0;
   int changed = 0, all_bad = t < 0, by_apple = 0, refused = 0;
-  // macOS non cede le ventole (take_step): fino a take.until restano sue e risultano in errore. Al massimo no: la
-  // pausa non vale, nemmeno una già presa.
+  // macOS does not give up the fans (take_step): until take.until they stay its own and show as errors. At maximum not: the
+  // pause does not apply, not even one already taken.
   if (act == ACT_MAX) take.until = 0;
   int yielded = act != ACT_APPLE && now < take.until;
-  // Con Ftst a 1 le ventole si ridanno tutte insieme e Ftst torna a 0 nello stesso momento (release_all): se non ci
-  // torna restano in manuale al massimo, in errore, e si riprova a ogni giro.
-  int giving = nfans && (yielded || act == ACT_APPLE) && (ftst_stuck || fan_ftst() == 1), was_stuck = ftst_stuck;
-  int gave = giving ? release_all() : 0;
-  if (giving && !gave && !was_stuck) logf_("ventole ad Apple: tolto lo sblocco (Ftst a 0)");
+  // Ftst is read once: the whole cycle decides on the same value. unl: it is not proven 0 (1, or the read failed), so
+  // macOS may have let go of the fans. Then they are given back all together, with Ftst to 0 right after
+  // (release_all); if Ftst cannot be cleared they stay in manual at maximum, in error, and it retries every cycle.
+  // While that lasts (ftst_stuck) nothing else moves the fans: not the curve, not manual, not a restart. And with
+  // the maximum needed, Ftst is not even retried: cleared, the fans would go to Apple only to be taken again.
+  int ftst = nfans ? fan_ftst() : FTST_ABSENT, unl = ftst != 0 && ftst != FTST_ABSENT;
+  int giving = nfans && (ftst_stuck || ((yielded || act == ACT_APPLE) && unl)), was_stuck = ftst_stuck;
+  int gave = 0;
+  if (giving && ftst_stuck && act == ACT_MAX) { stuck_hold(); gave = -1; }
+  else if (giving) gave = release_all();
+  if (giving && !gave && !was_stuck) logf_("fans to Apple: unlock removed (Ftst to 0)");
   fan_lost = 0;
   int low = 0;
   static int low_said;
   for (int f = 0; f < nfans; f++) {
     float target = 0;
     fan_apple[f] = 0;
-    int r = giving ? (gave ? -1 : 1) : apply(f, yielded ? ACT_APPLE : act, value, &fan_apple[f], &target);
-    int ftst = fan_ftst();
-    // Rifiutata (-2): si aspetta che macOS la lasci. Con Ftst a 1 anche una ventola in errore fa partire l'attesa:
-    // lì resta in manuale con il massimo scritto o, se nemmeno quello passa, si ridanno tutte subito (low, sotto).
-    if (!giving && (r == -2 || (r < 0 && ftst == 1))) refused = 1;
-    // Con Ftst a 1 una ventola che non ha preso il target, nemmeno il massimo, resta in manuale con quello di prima (da
-    // M1 a M4 di solito lo 0 lasciato da fan_auto) o in automatico: non la comanda nessuno. Finito il giro si ridà
-    // tutto subito (give_back), senza aspettare la fine dello sblocco.
-    if (!giving && r == -1 && ftst == 1 && !fan_holds(f, target)) low = 1;
+    int r = giving ? (gave ? -1 : 1) : apply(f, yielded ? ACT_APPLE : act, value, unl, &fan_apple[f], &target);
+    // Refused (-2): wait for macOS to let go. With Ftst not proven 0 a fan in error also starts the wait.
+    if (!giving && (r == -2 || (r < 0 && unl))) refused = 1;
+    // With Ftst not proven 0 every fan has to be driven by somebody: by us, in manual with the target (or at least
+    // the maximum, which fan_manual_unlocked writes when the target does not go through), or still by macOS, which
+    // refuses manual while it holds the fan (raw mode 3). Any other fan nobody drives: refused with a mode that is
+    // not 3, a mode or a target that cannot be read or is not a number, a target that is not ours. At the end of the
+    // cycle everything is given back at once (give_back), without waiting for the end of the unlock.
+    if (!giving && unl && r < 0 && !(r == -2 ? fan_mode_raw(f) == 3 : fan_holds(f, target))) low = 1;
     by_apple |= fan_apple[f];
-    // Una rifiutata è in errore subito se non c'è Ftst da provare, altrimenti passato il tempo di uno sblocco normale;
-    // e lo resta finché non la si comanda davvero.
+    // A refused one is in error at once if there is no Ftst to try, otherwise after the time of a normal unlock;
+    // and it stays so until it is really driven.
     int late = take.waiting && now - take.since >= UNLOCK_GRACE;
-    int err = r == -1 || yielded || (r == -2 && (ftst < 0 || last_err[f] || late));
-    if (err && !last_err[f]) logf_("ventola %d: scrittura non riuscita, ora è %s", f, mode_name(f));
-    if (!err && last_err[f]) logf_("ventola %d: di nuovo comandata", f);
+    int err = r == -1 || yielded || (r == -2 && (ftst == FTST_ABSENT || last_err[f] || late));
+    if (err && !last_err[f]) logf_("fan %d: write failed, now %s", f, mode_name(f));
+    if (!err && last_err[f]) logf_("fan %d: driven again", f);
     last_err[f] = err;
     changed |= r > 0;
     if (!err) all_bad = 0;
     if (!err && f == 0) target0 = target;
   }
-  // Un minuto (12 giri a 5 s: con letture fallite il ciclo non va a 1 s) senza riuscire né a leggere né a scrivere:
-  // se l'SMC non dà nemmeno il numero di ventole la connessione potrebbe essere morta. La riapre; se non si riapre
-  // esce con errore e launchd lo rilancia.
+  // One minute (12 cycles at 5 s: with failed readings the loop does not run at 1 s) without managing to read or write:
+  // if the SMC does not even give the number of fans the connection may be dead. It reopens it; if it cannot be
+  // reopened it exits with an error and launchd restarts it.
   if (low) {
-    if (!low_said) logf_("con Ftst a 1 una ventola non prende il target: le ridò tutte ad Apple (Ftst a 0) e riprovo");
+    if (!low_said) logf_("with Ftst at 1 a fan does not take the target, or its mode cannot be read or set: giving all of them back to Apple (Ftst to 0) and retrying");
     give_back();
   }
   low_said = low;
-  if (nfans && !yielded) take_after(act, refused, now);
+  if (nfans && !yielded) take_after(act, refused, ftst, now);
   if (!all_bad) dead = 0;
-  else if (++dead >= 12 && fan_count() >= 0) dead = 0;  // l'SMC risponde: non è la connessione
+  else if (++dead >= 12 && fan_count() >= 0) dead = 0;  // the SMC answers: it is not the connection
   else if (dead >= 12) {
-    logf_("l'SMC non risponde da un minuto: riapro la connessione");
+    logf_("the SMC has not answered for a minute: reopening the connection");
     IOServiceClose(smc_conn);
-    if (smc_open()) { logf_("AppleSMC non riapribile: esco, launchd mi rilancia"); return -1; }
+    if (smc_open()) { logf_("AppleSMC cannot be reopened: exiting, launchd restarts me"); return -1; }
     dead = 0;
   }
   cur_act = act; cur_t = t;
-  cur_target = act == ACT_MANUAL ? target0 : value;  // in manuale: i giri della ventola 0
+  cur_target = act == ACT_MANUAL ? target0 : value;  // in manual: the rpm of fan 0
 
-  // In DarkWake no (vedi sopra); a batteria o con l'impostazione spenta nemmeno.
-  awake_set(awake_step(&awake, settings.keep_awake && !cur_battery && !dark, !warming(&s), s.avg, now));
+  // Not in DarkWake (see above), nor with the setting off; on battery only above AWAKE_BATTERY percent. The charge is
+  // read only when it decides something, once a minute, and at once when the charger is unplugged.
+  static int charge = -1; static double charge_at;
+  // A source that cannot be read may be the battery: the charge decides there too.
+  int ask_charge = source != 0 && settings.keep_awake && !dark;
+  if (!ask_charge) charge_at = 0;
+  else if (charge_at == 0 || now - charge_at >= 60) { charge = battery_percent(); charge_at = now; }
+  int allowed = awake_allowed(settings.keep_awake, dark, source != 0, charge);
+  if (ask_charge && !allowed && !battery_low) logf_("battery at %d %%: not keeping the Mac awake on battery", charge);
+  battery_low = ask_charge && !allowed;
+  awake_set(awake_step(&awake, allowed, !warming(&s), s.avg, now));
 
-  // Storia: un campione per giro; finché la media non è pronta vale quella delle letture della ripartenza.
-  float ac[2] = {-1, -1};
-  for (int f = 0; f < 2 && f < nfans; f++) if (fan_value(f, "Ac", &ac[f])) ac[f] = -1;
+  // History: one sample per cycle; until the average is ready, the one of the restart readings applies.
+  float ac[FAN_MAX_COUNT];
+  for (int f = 0; f < FAN_MAX_COUNT; f++) if (f >= nfans || fan_value(f, "Ac", &ac[f]) || !rpm_plausible(ac[f])) ac[f] = -1;
   TempRec x = {.avg = !warming(&s) ? s.avg : s.warm ? s.wsum / (float)s.warm : -1, .rmin = t, .rmax = t,
-               .rpm = {ac[0], ac[1]}, .target = cur_target, .level = (uint8_t)(act == ACT_MAX ? LEVEL_MAX : c ? s.level : 0),
+               .target = cur_target, .level = (uint8_t)(act == ACT_MAX ? LEVEL_MAX : c && !hush ? s.level : 0),
                .profile = (uint8_t)prof,
-               .flags = (uint8_t)((manual.active && !dark ? 1 : 0) | (maxc ? 2 : 0) | (awake_held ? 4 : 0) | (t < 0 ? 8 : 0))};
-  TempRec out; uint8_t raw[TEMP_REC];
+               .flags = (uint8_t)((manual.active && !dark && !quiet.active ? 1 : 0) | (maxc ? 2 : 0) | (awake_held ? 4 : 0) | (t < 0 ? 8 : 0) |
+                                  (dark ? TEMP_DARK : 0))};
+  x.level_max = x.level;
+  memcpy(x.rpm, ac, sizeof ac);
+  TempRec out; uint8_t raw[TEMP_REC > FANS_REC ? TEMP_REC : FANS_REC];
   temp_acc_add(&acc_5s, &x); temp_acc_add(&acc_1m, &x);
-  if (temp_acc_close(&acc_5s, now, 5, wall(), &out)) { temp_pack(raw, &out); ring_append(&ring_5s, raw); }
-  if (temp_acc_close(&acc_1m, now, 60, wall(), &out)) { temp_pack(raw, &out); ring_append(&ring_1m, raw); }
-  procs_sample();
+  if (temp_acc_close(&acc_5s, now, 5, wall(), &out)) {
+    temp_pack(raw, &out); ring_append(&ring_5s, raw);
+    if (nfans > 2) { fans_pack(raw, &out); ring_append(&ring_f5, raw); }
+  }
+  if (temp_acc_close(&acc_1m, now, 60, wall(), &out)) {
+    temp_pack(raw, &out); ring_append(&ring_1m, raw);
+    if (nfans > 2) { fans_pack(raw, &out); ring_append(&ring_f1, raw); }
+  }
 
   int warmed = was_warming && !warming(&s);
-  int key = dark * 100000 + act * 1000 + (act == ACT_CURVE ? s.level : act == ACT_MANUAL ? manual.percent : 0);
+  int down = act == ACT_CURVE ? s.mode : DOWN_SLOW;  // who the fans wait for on the way down: a line when it changes
+  int key = down * 1000000 + dark * 100000 + hush * 50000 + act * 1000 + (act == ACT_CURVE ? s.level : act == ACT_MANUAL ? manual.percent : 0);
   was_warming = warming(&s);
-  if (key != last_key || changed || warmed || now - last_log >= 300) {  // a ogni cambio e comunque ogni 5 minuti
+  if (key != last_key || changed || warmed || now - last_log >= 300) {  // on every change and in any case every 5 minutes
     char avg[32], reading[40], desc[64];
-    if (warming(&s)) snprintf(avg, sizeof avg, "media in calcolo");
-    else snprintf(avg, sizeof avg, "media %.1f °C", s.avg);
-    if (t < 0) snprintf(reading, sizeof reading, "sensori non leggibili");
-    else snprintf(reading, sizeof reading, "lettura %.1f °C (%s)", t, which);
+    if (warming(&s)) snprintf(avg, sizeof avg, "average pending");
+    else snprintf(avg, sizeof avg, "average %.1f °C", s.avg);
+    if (t < 0) snprintf(reading, sizeof reading, "sensors unreadable");
+    else snprintf(reading, sizeof reading, "reading %.1f °C (%s)", t, which);
     describe(desc, sizeof desc, act, &s, prof, dark, manual.percent);
-    logf_("%s, %s -> %s, giri %.0f/%.0f%s%s%s%s", avg, reading, desc, ac[0], ac[1],
-          by_apple ? " (Apple le tiene più alte: restano a lui)" : "", changed ? " (scritto)" : "",
-          yielded ? " (macOS non le cede: restano ad Apple)" : take.waiting ? " (aspetto che macOS le ceda)" : "",
-          !dark ? "" : manual.active ? " (Power Nap: manuale sospeso)" : c && !profile_curve(prof) ? " (Power Nap: curva di moderate)" : "");
+    char rpm[8 * FAN_MAX_COUNT];
+    rpm_text(rpm, sizeof rpm, ac, nfans);
+    logf_("%s, %s -> %s, rpm %s%s%s%s%s%s%s", avg, reading, desc, rpm,
+          by_apple ? " (Apple keeps them higher: they stay with Apple)" : "", changed ? " (written)" : "",
+          yielded ? " (macOS does not give them up: they stay with Apple)" : take.waiting ? " (waiting for macOS to give them up)" : "",
+          !dark ? "" : manual.active ? " (Power Nap: manual suspended)" : c && !profile_curve(prof) ? " (Power Nap: moderate curve)" : "",
+          !hush ? "" : manual.active ? " (quiet: manual suspended)" : " (quiet: curve suspended)",
+          down == DOWN_HOLD ? " (the process behind the heat is still at work: holding)" : down == DOWN_FAST ? " (the process behind the heat is done: coming down)" : "");
     last_key = key; last_log = now;
   }
   write_status("running");
   return 0;
 }
 
-// --- Socket dei comandi ------------------------------------------------------------------------------------------
-// Chiunque sul Mac può connettersi (serve all'app, che non gira come root): per questo ogni connessione ha 2 s per
-// mandare la sua riga, i posti sono pochi e fissi, niente qui dentro aspetta un client. Tutto passa da poll() nel
-// ciclo principale, che così resta l'unico a comandare le ventole.
+// --- Command socket ----------------------------------------------------------------------------------------------
+// Anyone on the Mac can connect (the app needs it, and it does not run as root): so every connection has 2 s to
+// send what it must, the slots are few and fixed, nothing in here waits for a client. Everything goes through poll() in
+// the main loop, which thus stays the only one driving the fans.
+//
+// Who may change something: root, or Fan Monitor. Anyone may read ("procs").
+// - Root is who was root when it connected: the kernel keeps those credentials with the socket (getpeereid).
+// - Fan Monitor is a process whose code signature satisfies a requirement (peer_signed). The kernel does not keep
+//   which process connected: LOCAL_PEERTOKEN names whoever holds, when asked, the pid that last used the other end.
+//   A stranger could write its command and then exec Fan Monitor in the same pid. So the client is sent a nonce and
+//   must send it back, and the token must be the same before the nonce leaves and after it returns: whoever answered
+//   was already that program when the command was read. And nothing may follow the answer: a write by another
+//   holder of the same socket also changes who "used it last".
+// - The signature is checked on another thread (peer_work): it reads the client's program from disk, and a program
+//   on a volume that does not answer must not stop the fans. The client waits at most 2 s for it.
 enum { NCLIENTS = 8 };
-typedef struct { int fd; size_t nin, nout, sent; char in[REQ_MAX], *out; double deadline; } Client;
+// What a client is awaited for: its line, its answer to the challenge, the check of its signature, reading the reply.
+enum { CL_REQUEST, CL_CHALLENGED, CL_CHECKING, CL_REPLY };
+typedef struct {
+  int fd, stage; size_t nin, nout, sent; char in[REQ_MAX], *out; double deadline;
+  Command cmd; audit_token_t tok; char nonce[NONCE_LEN + 1];  // from CL_CHALLENGED: what it asked, who it was, what it must send back
+} Client;
 static Client clients[NCLIENTS];
 static int listen_fd = -1;
+
+#ifndef PEER_SIGNED
+#include <Security/Security.h>
+__asm__(".linker_option \"-framework\", \"Security\"");
+// Fan Monitor as it is released: its identifier, signed with a Developer ID certificate of the team that publishes it.
+// Never "the same certificates as mine": two ad-hoc programs both have none, and would match each other.
+#define PEER_APP \
+  "identifier \"dev.neednerd.fanmonitor\" and anchor apple generic and " \
+  "certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and " \
+  "certificate leaf[subject.OU] = \"V82MZ523W9\""
+// Added to every requirement: none of the entitlements that let another process change the program while it runs.
+static const char PEER_CLOSED[] = " and !entitlement[\"com.apple.security.get-task-allow\"]"
+                                  " and !entitlement[\"com.apple.security.cs.disable-library-validation\"]"
+                                  " and !entitlement[\"com.apple.security.cs.allow-dyld-environment-variables\"]";
+static SecRequirementRef peer_req[2];  // Fan Monitor as released, and the one build that install.sh --trust-app named
+static SecRequirementRef peer_requirement(const char *text) {
+  char full[2560];
+  SecRequirementRef req = NULL;
+  if (snprintf(full, sizeof full, "(%s)%s", text, PEER_CLOSED) >= (int)sizeof full) return NULL;
+  CFStringRef str = CFStringCreateWithCString(NULL, full, kCFStringEncodingUTF8);
+  if (str && SecRequirementCreateWithString(str, kSecCSDefaultFlags, &req) != errSecSuccess) req = NULL;
+  if (str) CFRelease(str);
+  return req;
+}
+// A bundled daemon trusts the release identity. A source build trusts only the optional pin installed by root.
+static void peer_load(void) {
+#ifdef FANCURVE_BUNDLED
+  if (!(peer_req[0] = peer_requirement(PEER_APP))) logf_("the requirement for Fan Monitor cannot be read: only root can send commands");
+#else
+  char text[2048]; struct stat st; ssize_t n = -1;
+  int fd = open(SETTINGS_DIR "/client-requirement", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) return;
+  if (fstat(fd, &st) == 0 && requirement_file_ok(S_ISREG(st.st_mode), st.st_uid, st.st_mode, st.st_size, sizeof text))
+    n = read(fd, text, sizeof text - 1);
+  close(fd);
+  if (n <= 0 || n != st.st_size) { logf_("%s/client-requirement ignored: it must be a file that only root can write", SETTINGS_DIR); return; }
+  if (text[n - 1] == '\n') n--;
+  if (!n || memchr(text, '\0', n) || memchr(text, '\n', n)) return;
+  text[n] = 0;
+  if ((peer_req[1] = peer_requirement(text))) logf_("commands enabled for the pinned client");
+  else logf_("%s/client-requirement ignored: it is not a code requirement", SETTINGS_DIR);
+#endif
+}
+// 1 if the process that the token names runs Fan Monitor's code, and nobody else can change it while it runs: one of
+// the requirements holds, under the hardened runtime, with no debugger attached. It reads the program from disk: never
+// on the loop's thread.
+static int peer_signed(const audit_token_t *tok) {
+  // The kernel's flags of the process: valid, hardened runtime (the same bit as in the signature), not debugged.
+  const uint32_t want = kSecCodeStatusValid | kSecCodeSignatureRuntime, mask = want | kSecCodeStatusDebugged;
+  int ok = 0; uint32_t status = 0;
+  SecCodeRef code = NULL; CFDictionaryRef info = NULL; CFNumberRef number;
+  CFDataRef data = CFDataCreate(NULL, (const UInt8 *)tok, sizeof *tok);
+  const void *keys[] = {kSecGuestAttributeAudit}, *values[] = {data};
+  CFDictionaryRef attrs = data ? CFDictionaryCreate(NULL, keys, values, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
+  if (attrs && SecCodeCopyGuestWithAttributes(NULL, attrs, kSecCSDefaultFlags, &code) == errSecSuccess) {
+    for (int i = 0; i < 2 && !ok; i++)
+      ok = peer_req[i] && SecCodeCheckValidity(code, kSecCSDefaultFlags, peer_req[i]) == errSecSuccess;
+    if (ok && (SecCodeCopySigningInformation((SecStaticCodeRef)code, kSecCSDynamicInformation, &info) != errSecSuccess ||
+               !(number = CFDictionaryGetValue(info, kSecCodeInfoStatus)) || !CFNumberGetValue(number, kCFNumberSInt32Type, &status) ||
+               (status & mask) != want))
+      ok = 0;
+  }
+  if (info) CFRelease(info);
+  if (code) CFRelease(code);
+  if (attrs) CFRelease(attrs);
+  if (data) CFRelease(data);
+  return ok;
+}
+#define PEER_SIGNED(t) peer_signed(t)
+#define PEER_LOAD() peer_load()
+#else
+#define PEER_LOAD() (void)0  // the simulator and the fuzz harness answer in peer_signed's place
+#endif
+
+// The checks waiting for the worker, one per client slot (with peer_lock). The loop asks (job_ask), the worker
+// answers and wakes the loop's poll through a pipe; a client that left meanwhile takes its question away (job_drop).
+enum { JOB_FREE, JOB_QUEUED, JOB_RUNNING, JOB_YES, JOB_NO };
+typedef struct { int state; unsigned seq; audit_token_t tok; } Job;
+static Job jobs[NCLIENTS];
+static unsigned job_seq;
+static pthread_mutex_t peer_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t peer_cond = PTHREAD_COND_INITIALIZER;
+static int peer_wake[2] = {-1, -1}, peer_up;
+static PeerCache peer_known;  // the loop's thread only
+
+static void job_ask(int i, const audit_token_t *tok) {
+  pthread_mutex_lock(&peer_lock);
+  jobs[i] = (Job){JOB_QUEUED, ++job_seq, *tok};
+  pthread_cond_signal(&peer_cond);
+  pthread_mutex_unlock(&peer_lock);
+}
+static void job_drop(int i) {
+  pthread_mutex_lock(&peer_lock);
+  jobs[i].state = JOB_FREE;
+  pthread_mutex_unlock(&peer_lock);
+}
+// 1 or 0 once the worker has answered (the answer is taken), -1 until then.
+static int job_answer(int i) {
+  pthread_mutex_lock(&peer_lock);
+  int state = jobs[i].state;
+  if (state == JOB_YES || state == JOB_NO) jobs[i].state = JOB_FREE;
+  pthread_mutex_unlock(&peer_lock);
+  return state == JOB_YES ? 1 : state == JOB_NO ? 0 : -1;
+}
+// The oldest waiting check: 1 if it did one. With wait it sleeps until there is one. The worker's thread only.
+static int peer_work(int wait) {
+  int at = -1;
+  pthread_mutex_lock(&peer_lock);
+  for (;;) {
+    for (int i = 0; i < NCLIENTS; i++)
+      if (jobs[i].state == JOB_QUEUED && (at < 0 || (int)(jobs[i].seq - jobs[at].seq) < 0)) at = i;
+    if (at >= 0 || !wait) break;
+    pthread_cond_wait(&peer_cond, &peer_lock);
+  }
+  if (at < 0) { pthread_mutex_unlock(&peer_lock); return 0; }
+  Job job = jobs[at];
+  jobs[at].state = JOB_RUNNING;
+  pthread_mutex_unlock(&peer_lock);
+  int yes = PEER_SIGNED(&job.tok);
+  pthread_mutex_lock(&peer_lock);
+  if (jobs[at].state == JOB_RUNNING && jobs[at].seq == job.seq) jobs[at].state = yes ? JOB_YES : JOB_NO;  // else that client left
+  pthread_mutex_unlock(&peer_lock);
+  while (write(peer_wake[1], "", 1) < 0 && errno == EINTR) {}  // a full pipe is fine: the loop is about to wake anyway
+  return 1;
+}
+static void *peer_worker(void *arg) { (void)arg; for (;;) peer_work(1); return NULL; }
+// Without the pipe or the thread no signature can be checked: then only root's commands are accepted.
+static void peer_start(void) {
+  pthread_t th;
+  PEER_LOAD();
+  int ok = pipe(peer_wake) == 0;
+  for (int i = 0; i < 2 && ok; i++) ok = !fcntl(peer_wake[i], F_SETFL, O_NONBLOCK) && !fcntl(peer_wake[i], F_SETFD, FD_CLOEXEC);
+  peer_up = ok && pthread_create(&th, NULL, peer_worker, NULL) == 0;
+  if (!peer_up) {
+    for (int i = 0; i < 2; i++) {
+      if (peer_wake[i] >= 0) close(peer_wake[i]);
+      peer_wake[i] = -1;
+    }
+    logf_("the signature checks cannot start: only root can send commands");
+  }
+}
+static int peer_token(int fd, audit_token_t *tok) {
+  socklen_t len = sizeof *tok;
+  return getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, tok, &len) || len != sizeof *tok ? -1 : 0;
+}
 
 static void socket_open(void) {
   static const char path[] = RUN_DIR "/fancurve.sock";
@@ -2363,35 +3461,42 @@ static void socket_open(void) {
   for (int i = 0; i < NCLIENTS; i++) clients[i].fd = -1;
   if (sizeof path > sizeof a.sun_path) return;
   memcpy(a.sun_path, path, sizeof path);
-  unlink(path);  // quello di una copia precedente: chi è arrivato fin qui ha il lock, non ce n'è un'altra in funzione
+  unlink(path);  // the one from a previous copy: whoever got this far has the lock, no other is running
   listen_fd = socket(AF_UNIX, SOCK_STREAM, 0);
-  if (listen_fd < 0 || bind(listen_fd, (struct sockaddr *)&a, sizeof a) || chmod(path, 0666) || listen(listen_fd, 16) ||
-      fcntl(listen_fd, F_SETFL, O_NONBLOCK) || fcntl(listen_fd, F_SETFD, FD_CLOEXEC)) {
-    logf_("socket %s non apribile (%s): l'app Fan Monitor non potrà mandare comandi", path, strerror(errno));
+  mode_t mask = umask(0111);  // born open to everyone (0666): a chmod by name afterwards could land on something else
+  int bad = listen_fd < 0 || bind(listen_fd, (struct sockaddr *)&a, sizeof a);
+  umask(mask);
+  if (bad || listen(listen_fd, 16) || fcntl(listen_fd, F_SETFL, O_NONBLOCK) || fcntl(listen_fd, F_SETFD, FD_CLOEXEC)) {
+    logf_("socket %s cannot be opened (%s): the Fan Monitor app will not be able to send commands", path, strerror(errno));
     if (listen_fd >= 0) close(listen_fd);
     listen_fd = -1;
   }
 }
 
 static void client_close(Client *c) {
+  if (c->stage == CL_CHECKING) job_drop((int)(c - clients));
   close(c->fd); free(c->out);
   memset(c, 0, sizeof *c);
   c->fd = -1;
 }
-// Manda quel che resta della risposta e chiude quando è finita, o se il client non la vuole più.
+// Sends what is left to send. A reply: closes when it is done, or if the client no longer wants it. A challenge: once
+// it is out the client's answer is awaited.
 static void client_flush(Client *c) {
   while (c->sent < c->nout) {
     ssize_t w = write(c->fd, c->out + c->sent, c->nout - c->sent);
     if (w > 0) c->sent += (size_t)w;
-    else if (w < 0 && errno == EAGAIN) return;  // il client legge piano: si riprende quando poll dice che c'è posto
+    else if (w < 0 && errno == EAGAIN) return;  // the client reads slowly: it resumes when poll says there is room
     else if (!(w < 0 && errno == EINTR)) break;
   }
+  if (c->stage == CL_CHALLENGED && c->sent == c->nout) { free(c->out); c->out = NULL; c->nout = c->sent = 0; return; }
   client_close(c);
 }
-// text è allocato e passa al client; da qui ha altri 2 s per leggersi la risposta.
+// text is allocated and passes to the client; from here it has another 2 s to read the reply.
 static void client_reply(Client *c, char *text) {
   if (!text) { client_close(c); return; }
-  c->out = text; c->nout = strlen(text); c->sent = 0; c->deadline = mono() + 2;
+  if (c->stage == CL_CHECKING) job_drop((int)(c - clients));
+  free(c->out);
+  c->stage = CL_REPLY; c->out = text; c->nout = strlen(text); c->sent = 0; c->deadline = mono() + 2;
   client_flush(c);
 }
 static void client_say(Client *c, const char *a, const char *b) {
@@ -2400,75 +3505,126 @@ static void client_say(Client *c, const char *a, const char *b) {
   client_reply(c, text);
 }
 
-// Chi sta dall'altra parte può cambiare qualcosa solo se è root o un amministratore (gruppo admin, gid 80). Si chiede
-// solo per i comandi che cambiano qualcosa, e la risposta vale 5 minuti per uid (admin_cached).
-static int peer_may_change(int fd) {
-  static AdminCache cache;
-  uid_t uid; gid_t gid; uuid_t user, admin; int member = 0;
-  if (getpeereid(fd, &uid, &gid)) return 0;
-  if (uid == 0) return 1;
-  int known = admin_cached(&cache, uid, mono());
-  if (known >= 0) return known;
-  if (mbr_uid_to_uuid(uid, user) || mbr_gid_to_uuid(80, admin) || mbr_check_membership(user, admin, &member)) {
-    admin_remember(&cache, uid, 0, mono(), ADMIN_FAIL_TTL);
-    return 0;
-  }
-  admin_remember(&cache, uid, member == 1, mono(), ADMIN_TTL);
-  return member == 1;
-}
-
-// Con smc_lock. Le ventole le muove il giro che parte subito dopo. NULL, o l'errore da rispondere: un'impostazione
-// che non si salva non si cambia nemmeno in memoria, altrimenti al riavvio tornerebbe quella di prima.
+// With smc_lock. The fans are moved by the cycle that starts right after. NULL, or the error to reply: a setting
+// that cannot be saved is not changed in memory either, otherwise on restart the previous one would come back.
 static const char *command(const Command *c) {
   switch (c->kind) {
-  case CMD_PROFILE:
-    if (settings.profile[c->source] != c->profile) {
-      int old = settings.profile[c->source];
+  case CMD_PROFILE: {
+    int old = settings.profile[c->source];
+    if (old != c->profile) {
       settings.profile[c->source] = c->profile;
       if (settings_save()) { settings.profile[c->source] = old; return "cannot save settings"; }
-      logf_("profilo per %s: %s", c->source ? "la batteria" : "l'alimentatore", PROFILE_ID[c->profile]);
+      logf_("profile for %s: %s", c->source ? "the battery" : "the charger", PROFILE_ID[c->profile]);
     }
-    if (manual_off(&manual)) { logf_("manuale spento: scelto un profilo"); event(EV_MANUAL_OFF, 0); }
-    if (cur_profile >= 0) follow_profile();  // prima del primo giro la sorgente non si sa ancora: ci pensa lui
-    energy_due = 1;  // anche a profilo uguale: se pmset aveva rifiutato, riprova
+    if (manual_off(&manual)) { logf_("manual off: a profile was chosen"); event(EV_MANUAL_OFF, 0); }
+    if (cur_profile >= 0) follow_profile();  // before the first cycle the source is not known yet: it takes care of that
     break;
+  }
   case CMD_MANUAL:
     manual_on(&manual, c->percent, c->seconds, mono(), wall());
-    if (c->seconds) logf_("manuale al %d %% per %d s", c->percent, c->seconds);
-    else logf_("manuale al %d %% finché non lo spegni", c->percent);
+    if (c->seconds) logf_("manual at %d %% for %d s", c->percent, c->seconds);
+    else logf_("manual at %d %% until you turn it off", c->percent);
     event(EV_MANUAL_ON, c->percent);
     break;
   case CMD_AUTO:
-    if (manual_off(&manual)) { logf_("manuale spento"); event(EV_MANUAL_OFF, 0); }
+    if (manual_off(&manual)) { logf_("manual off"); event(EV_MANUAL_OFF, 0); }
     break;
   case CMD_KEEP_AWAKE:
     if (settings.keep_awake != c->on) {
       settings.keep_awake = c->on;
       if (settings_save()) { settings.keep_awake = !c->on; return "cannot save settings"; }
-      logf_(c->on ? "tenere sveglio il Mac mentre è caldo: acceso" : "tenere sveglio il Mac mentre è caldo: spento");
+      logf_(c->on ? "keeping the Mac awake while hot: on" : "keeping the Mac awake while hot: off");
     }
     break;
+  case CMD_ENERGY: {
+    Settings old = settings;
+    int any = 0;
+    for (int i = 0; i < 2; i++) {
+      if ((c->source != 2 && c->source != i) || energy_absent[i]) continue;
+      settings.user_powermode[i] = c->mode;
+      settings.pending[i] = any = 1;
+    }
+    if (!any) return "no powermode";
+    if (settings_save()) { settings = old; return "cannot save settings"; }
+    for (int i = 0; i < 2; i++) {
+      if ((c->source != 2 && c->source != i) || energy_absent[i]) continue;
+      int call = quiet.active && i == cur_battery && !energy_yield[i];
+      // During quiet the choice is for after the call. Only advertise Automatic as pending
+      // when the current reading or an outstanding write still needs reconciliation.
+      energy_pending[i] = c->mode;
+      if (call) {
+        int needs_readback = energy_cur[i] != 0 || (pm.pid && pm.source == i) || verifying[i] >= 0;
+        energy_pending[i] = needs_readback ? 0 : -1;
+      }
+    }
+    write_status(asleep ? "asleep" : "running");
+    logf_("power mode chosen for %s: powermode %d", c->source == 2 ? "both sources" : c->source ? "the battery" : "the charger", c->mode);
+    energy_due = 1;
+    break;
   }
-  // Un comando accettato arriva dall'app, cioè da qualcuno davanti al Mac: se la notifica del risveglio completo si
-  // fosse persa, il manuale non resta sospeso per sempre. E se macOS non cedeva le ventole, si riprova adesso.
+  case CMD_QUIET:
+    // Renewals are sent by the app on its own, not by a person at the Mac: they do not remove DarkWake or the macOS pause.
+    if (c->seconds) {
+      if (quiet_on(&quiet, c->seconds, mono(), wall())) {
+        energy_yield[0] = energy_yield[1] = 0;  // a new call owns its source again
+        logf_("quiet for a call: fans to Apple and automatic power mode, until the app renews it");
+        event(EV_QUIET_ON, 0); energy_due = 1;
+      }
+    } else if (quiet_off(&quiet)) {
+      logf_("quiet ended: everything goes back as it was");
+      event(EV_QUIET_OFF, 0); energy_due = 1;
+    }
+    return NULL;
+  }
+  // An accepted command comes from the app, that is from someone at the Mac: if the full-wake notification had been
+  // lost, manual does not stay suspended forever. And if macOS was not giving up the fans, it tries again now.
   dark = 0; take.until = 0;
   return NULL;
 }
 
-// La riga è arrivata. 1 se ha cambiato qualcosa.
-static int client_request(Client *c, size_t len) {
-  Command cmd;
-  const char *err = parse_command(c->in, len, &cmd);
-  if (err) { client_say(c, "error ", err); return 0; }
-  if (cmd.kind == CMD_PROCS) { client_reply(c, procs_reply()); return 0; }
-  if (!peer_may_change(c->fd)) { client_say(c, "error ", "permission denied"); return 0; }
+// The command of a client that may change things. 1 if it changed something.
+static int client_run(Client *c) {
   pthread_mutex_lock(&smc_lock);
-  err = command_refusal(&cmd, &s, nfans);
-  if (!err) err = command(&cmd);
+  int was_quiet = quiet.active;
+  const char *err = command_refusal(&c->cmd, &s, nfans);
+  if (!err) err = command(&c->cmd);
+  int renewal = c->cmd.kind == CMD_QUIET && quiet.active == was_quiet;  // it changes nothing: no extra cycle
   pthread_mutex_unlock(&smc_lock);
   if (err) { client_say(c, "error ", err); return 0; }
-  client_say(c, "ok", "");
-  return 1;
+  client_say(c, "ok", c->cmd.kind == CMD_ENERGY ? " pending" : "");
+  return !renewal;
+}
+
+// The line has arrived. 1 if it changed something. Root's command runs at once. Anyone else's waits for the answer
+// to a challenge, which leaves now, after noting who is there now; the 2 s the client had keep running.
+static int client_request(Client *c, size_t len) {
+  uid_t uid; gid_t gid; uint64_t random; char *text = NULL;
+  const char *err = parse_command(c->in, len, &c->cmd);
+  if (err) { client_say(c, "error ", err); return 0; }
+  if (c->cmd.kind == CMD_PROCS) { client_reply(c, procs_reply()); return 0; }
+  if (getpeereid(c->fd, &uid, &gid) == 0 && uid == 0) return client_run(c);
+  if (!peer_up || peer_token(c->fd, &c->tok)) { client_say(c, "error ", "permission denied"); return 0; }
+  arc4random_buf(&random, sizeof random);
+  snprintf(c->nonce, sizeof c->nonce, "%016llx", (unsigned long long)random);
+  if (asprintf(&text, "challenge %s\n", c->nonce) < 0) { client_close(c); return 0; }
+  c->stage = CL_CHALLENGED; c->nin = 0; c->out = text; c->nout = strlen(text); c->sent = 0;
+  client_flush(c);
+  return 0;
+}
+
+// The answer to the challenge has arrived. It counts if it is the nonce, from the same process that was there
+// before the nonce left (the whole token: an exec in between changes it), with nothing after it. Then the command
+// runs if that process is already known as Fan Monitor; else the worker is asked, and the client has 2 s more.
+// 1 if the command ran and changed something.
+static int client_response(Client *c, size_t len) {
+  audit_token_t tok; char more; ssize_t extra;
+  int same = response_ok(c->in, len, c->nonce) && peer_token(c->fd, &tok) == 0 && !memcmp(&tok, &c->tok, sizeof tok);
+  do extra = read(c->fd, &more, 1); while (extra < 0 && errno == EINTR);  // after the token was read, not before
+  if (!same || !response_finished(extra, errno)) { client_say(c, "error ", "permission denied"); return 0; }
+  if (peer_cached(&peer_known, (unsigned)audit_token_to_pid(tok), (unsigned)audit_token_to_pidversion(tok), mono())) return client_run(c);
+  job_ask((int)(c - clients), &tok);
+  c->stage = CL_CHECKING; c->deadline = mono() + 2;
+  return 0;
 }
 
 static int client_read(Client *c) {
@@ -2476,32 +3632,35 @@ static int client_read(Client *c) {
   ssize_t r = read(c->fd, c->in + c->nin, sizeof c->in - c->nin);
   if (r < 0 && (errno == EAGAIN || errno == EINTR)) return 0;
   if (r < 0) { client_close(c); return 0; }
-  if (r == 0) { client_say(c, "error ", "malformed"); return 0; }  // chiuso prima del fine riga
+  if (r == 0) { client_say(c, "error ", "malformed"); return 0; }  // closed before the newline
   c->nin += (size_t)r;
   int k = request_scan(c->in, c->nin, &len, &err);
   if (k < 0) client_say(c, "error ", err);
-  return k > 0 ? client_request(c, len) : 0;
+  return k <= 0 ? 0 : c->stage == CL_CHALLENGED ? client_response(c, len) : client_request(c, len);
 }
 
-// Aspetta al più wait secondi (e mai più di 1, per accorgersi di un segnale) servendo il socket. 1 se un comando
-// ha cambiato qualcosa: il giro va fatto subito.
+// Waits at most `wait` seconds (and never more than 1, to notice a signal) serving the socket. 1 if a command
+// changed something: the cycle must run at once.
 static int serve(double wait) {
-  struct pollfd p[NCLIENTS + 1]; Client *who[NCLIENTS + 1];
+  struct pollfd p[NCLIENTS + 2]; Client *who[NCLIENTS + 2];
   int n = 0, changed = 0, room = 0;
   double now = mono();
   for (int i = 0; i < NCLIENTS; i++) {
     Client *c = &clients[i];
     if (c->fd < 0) { room = 1; continue; }
     if (c->deadline - now < wait) wait = c->deadline - now;
+    if (c->stage == CL_CHECKING) continue;  // nothing to read or write: its answer comes through the worker's pipe
     who[n] = c; p[n++] = (struct pollfd){c->fd, c->out ? POLLOUT : POLLIN, 0};
   }
-  if (listen_fd >= 0 && room) { who[n] = NULL; p[n++] = (struct pollfd){listen_fd, POLLIN, 0}; }  // posti finiti: gli altri aspettano in coda
+  if (listen_fd >= 0 && room) { who[n] = NULL; p[n++] = (struct pollfd){listen_fd, POLLIN, 0}; }  // slots full: the others wait in the queue
+  if (peer_up) { who[n] = NULL; p[n++] = (struct pollfd){peer_wake[0], POLLIN, 0}; }
   wait = wait > 1 ? 1 : wait < 0 ? 0 : wait;
   if (poll(p, (nfds_t)n, (int)(wait * 1000) + 1) < 0) return 0;
   now = mono();
   for (int i = 0; i < n; i++) {
     Client *c = who[i];
-    if (!c) {
+    if (c && mono() >= c->deadline) continue;  // expire it below, even when data is ready
+    if (!c && p[i].fd == listen_fd) {
       for (int j = 0; j < NCLIENTS && (p[i].revents & POLLIN); j++) {
         if (clients[j].fd >= 0) continue;
         int fd = accept(listen_fd, NULL, NULL);
@@ -2509,137 +3668,192 @@ static int serve(double wait) {
         if (fcntl(fd, F_SETFL, O_NONBLOCK) || fcntl(fd, F_SETFD, FD_CLOEXEC)) { close(fd); continue; }
         clients[j] = (Client){.fd = fd, .deadline = now + 2};
       }
+    } else if (!c) {  // the worker has answered: empty the pipe, the answers are taken below
+      char drop[64];
+      while (p[i].revents && read(peer_wake[0], drop, sizeof drop) > 0) {}
+    } else if (c->out) { if (p[i].revents) client_flush(c); }
+    else if (p[i].revents) changed |= client_read(c);
+  }
+  for (int i = 0; i < NCLIENTS; i++) {
+    Client *c = &clients[i];
+    if (c->fd < 0) continue;
+    now = mono();
+    if (now >= c->deadline) {
+      if (c->out) client_close(c);
+      else client_say(c, "error ", "timeout");
       continue;
     }
-    if (c->out) { if (p[i].revents) client_flush(c); }
-    else if (p[i].revents) changed |= client_read(c);
-    if (c->fd < 0 || now < c->deadline) continue;
-    if (c->out) client_close(c);            // non si è letto la risposta in tempo
-    else client_say(c, "error ", "timeout");  // non ha mandato la riga in tempo
+    int yes = c->stage == CL_CHECKING ? job_answer(i) : -1;
+    if (yes > 0) {
+      peer_remember(&peer_known, (unsigned)audit_token_to_pid(c->tok), (unsigned)audit_token_to_pidversion(c->tok), now);
+      changed |= client_run(c);
+    } else if (yes == 0) client_say(c, "error ", "permission denied");
+
   }
   return changed;
 }
 
 int main(int argc, char **argv) {
-  // Un log scritto su una pipe chiusa (| tee), o una risposta a un client che ha già chiuso, non deve uccidere il
-  // programma con le ventole in manuale.
+  // A log written to a closed pipe (| tee), or a reply to a client that has already closed, must not kill the
+  // program with the fans in manual.
   signal(SIGPIPE, SIG_IGN);
-  // Con i privilegi, ogni modo di fermarlo passa dal ritorno all'automatico. Ctrl-Z (SIGTSTP) lo ferma invece
-  // di sospenderlo: sospeso lascerebbe le ventole in manuale senza nessuno che le comanda.
-  // Lo stesso per gli altri segnali che di norma terminano il processo; lanciato a mano in background, un terminale
-  // non deve poterlo sospendere (SIGTTIN, SIGTTOU).
+  // With privileges, every way of stopping it goes through the return to automatic. Ctrl-Z (SIGTSTP) stops it instead
+  // of suspending it: suspended it would leave the fans in manual with nobody driving them.
+  // The same for the other signals that normally terminate the process; started by hand in the background, a terminal
+  // must not be able to suspend it (SIGTTIN, SIGTTOU).
   if (geteuid() == 0) {
     int sigs[] = {SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGTSTP, SIGUSR1, SIGUSR2, SIGALRM, SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF};
     for (size_t i = 0; i < sizeof sigs / sizeof *sigs; i++) signal(sigs[i], on_signal);
     signal(SIGTTIN, SIG_IGN); signal(SIGTTOU, SIG_IGN);
+    cap_stderr();
   }
   for (int i = 1; i < argc; i++)
     if (!strcmp(argv[i], "--log") && i + 1 < argc) log_path = argv[++i];
-  if (smc_open()) { logf_("AppleSMC non apribile"); return 1; }
+  // As root the log has one place: inside the app the arguments come from a plist that the user can rewrite, and
+  // whatever they name would be created and appended to as root.
+  if (geteuid() == 0 && log_path && strcmp(log_path, LOG_PATH)) {
+    log_path = LOG_PATH;
+    logf_("--log with another file ignored: as root the log is %s", LOG_PATH);
+  }
+  if (smc_open()) { logf_("AppleSMC cannot be opened"); return 1; }
   nfans = fan_count();
-  // Uscendo con errore launchd lo rilancia: se l'SMC all'avvio non era pronto, riprova da solo. Senza ventole (MacBook
-  // Air) invece resta in funzione per sensori, storia e processi: uscire farebbe ripartire launchd all'infinito.
-  if (nfans < 0) { logf_("numero di ventole non leggibile"); return 1; }
+  // On an error exit launchd restarts it: if the SMC was not ready at startup, it retries by itself. Without fans (MacBook
+  // Air) it instead keeps running for sensors, history and processes: exiting would make launchd restart it forever.
+  if (nfans < 0) { logf_("fan count not readable"); return 1; }
   collect_tkeys();
   settings_load();
   char found[200];
 
-  if (geteuid() != 0) {  // prova senza privilegi: stessa partenza del servizio, nessuna scrittura
-    int prof = settings.profile[on_battery()], ended = EV_NONE;
+  if (geteuid() != 0) {  // run without privileges: same start as the service, no writes
+    int prof = settings.profile[power_source() > 0], ended = EV_NONE;
     start(&s, tracking_curve(prof), mono());
     for (int i = 0; i < WARM; i++) { if (i) sleep(1); step(&s, max_temp(which), mono()); }
     char desc[64], avg[40];
-    describe(desc, sizeof desc, decide(&manual, &s, profile_curve(prof) != NULL, 0, mono(), &ended), &s, prof, 0, 0);
-    if (warming(&s)) snprintf(avg, sizeof avg, "sensori non leggibili");
-    else snprintf(avg, sizeof avg, "media di %d letture %.1f °C", WARM, s.avg);
-    printf("senza sudo: %d ventole, %d sensori del chip%s, %s (più caldo: %s), profilo %s -> partirei da: %s\n",
-           nfans, ntkeys, scan_complete ? "" : " (scansione incompleta)", avg, which, PROFILE_ID[prof],
-           nfans ? desc : "niente, non ci sono ventole");
+    describe(desc, sizeof desc, decide(&manual, &s, profile_curve(prof) != NULL, 0, 0, mono(), &ended), &s, prof, 0, 0);
+    if (warming(&s)) snprintf(avg, sizeof avg, "sensors unreadable");
+    else snprintf(avg, sizeof avg, "average of %d readings %.1f °C", WARM, s.avg);
+    printf("without sudo: %d fans, %d chip sensors%s, %s (hottest: %s), profile %s -> would start from: %s\n",
+           nfans, ntkeys, scan_complete ? "" : " (scan incomplete)", avg, which, PROFILE_ID[prof],
+           nfans ? desc : "nothing, there are no fans");
     smc_summary(found, sizeof found);
     printf("SMC: %s\n", found);
     return 0;
   }
 
-  // Una copia sola: il servizio e una copia lanciata a mano si contenderebbero le ventole ogni 5 s.
-  // Esce con errore, così launchd riprova ogni 10 s e prende il posto della copia a mano quando finisce.
-  int lock = open(RUN_DIR "/fancurve.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+  // A single copy: the service and a copy started by hand would fight over the fans every 5 s.
+  // It exits with an error, so launchd retries every 10 s and takes the hand copy's place when it ends.
+  int lock = open(RUN_DIR "/fancurve.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
   if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB)) {
-    logf_("c'è già un fancurve in funzione (il servizio o una copia lanciata a mano): esco");
+    logf_("a fancurve is already running (the service or a copy started by hand): exiting");
     return 1;
   }
 
-  // Le cartelle le crea install.sh; lanciato a mano senza installare servono lo stesso.
+  // install.sh creates the folders; started by hand without installing they are needed all the same.
   mkdir(DB_DIR, 0755); mkdir(SETTINGS_DIR, 0755);
   ring_open(&ring_5s); ring_open(&ring_1m); ring_open(&ring_ev); ring_open(&ring_pr);
+  if (nfans > 2) { ring_open(&ring_f5); ring_open(&ring_f1); }
   events_resume();
   procs = calloc(PROCS_MAX, sizeof *procs); procs_old = calloc(PROCS_MAX, sizeof *procs_old);
-  if (!procs || !procs_old) procs = NULL;  // senza memoria niente lista dei processi; il resto funziona
+  if (!procs || !procs_old) {  // without both snapshots no process list; the rest works
+    free(procs); free(procs_old); procs = procs_old = NULL;
+  }
+  peer_start();
   socket_open();
 
   IONotificationPortRef port = NULL; io_object_t notifier;
   pm_root = IORegisterForSystemPower(NULL, &port, on_power, &notifier);
-  if (pm_root) IONotificationPortSetDispatchQueue(port, dispatch_queue_create("fancurve.power", NULL));
+  if (pm_root) {
+    dispatch_queue_t queue = dispatch_queue_create("fancurve.power", NULL);
+    IONotificationPortSetDispatchQueue(port, queue);
+    dispatch_release(queue);
+  }
 
-  pthread_mutex_lock(&smc_lock);  // la notifica di stop può già arrivare e scrivere nel log
+  pthread_mutex_lock(&smc_lock);  // the sleep notification can already arrive and write to the log
   start(&s, &MODERATE, mono()); last_scan = mono();
   temp_acc_reset(&acc_5s, mono()); temp_acc_reset(&acc_1m, mono());
-  logf_("avvio: %d ventole, %d sensori del chip%s%s", nfans, ntkeys,
-        scan_complete ? "" : " (scansione incompleta, riprovo ogni minuto)",
-        pm_root ? "" : "; notifiche di stop NON disponibili: durante lo stop le ventole restano come sono");
+  logf_("fancurve %s (build %d)", FANCURVE_VERSION, FANCURVE_BUILD);
+  logf_("start: %d fans, %d chip sensors%s%s", nfans, ntkeys,
+        scan_complete ? "" : " (scan incomplete, retrying every minute)",
+        pm_root ? "" : "; sleep notifications unavailable: handing the fans back before launchd retries");
   max_temp(which);
   smc_summary(found, sizeof found);
   logf_("SMC: %s", found);
+  if ((ftst_stuck = stuck_at_start())) logf_("start: Ftst is not 0 and the fans are in manual at maximum: holding them there until Ftst clears");
+  // After the registration above: a full wake from here on is announced, and ends it.
+  if ((dark = dark_at_start())) logf_("start: the Mac is not fully awake (Power Nap), or macOS does not say: Power Nap rules until the full wake");
   pthread_mutex_unlock(&smc_lock);
 
-  double next = 0, last = 0, energy_at = 0;
+  double next = 0, last = 0;
   int kick = 0;
-  while (!stop) {
+  while (pm_root && !stop) {
     if (cycle_due(mono(), next, last, kick)) {
       kick = 0; last = mono();
       pthread_mutex_lock(&smc_lock);
       if (asleep) {
         int w = woke_up();
-        // Senza la notifica del risveglio completo è un DarkWake, anche quando lo stop non si è visto: nel dubbio
-        // la curva (con le sue sicurezze), finché arriva la notifica o un comando dall'app.
-        if (w) { asleep = 0; dark = 1; resumed(); }
+        // Without the full-wake notification it is a DarkWake, even when the sleep was not seen: when in doubt
+        // the curve (with its safeguards), until the notification or a command from the app arrives.
+        if (w) { asleep = 0; dark = 1; resumed(w == 2); }
       }
       int rc = asleep ? 0 : cycle();
-      if (asleep) write_status("asleep");  // resta fresco anche se lo stop annunciato tarda
-      // Una lettura al secondo durante la ripartenza (se i sensori rispondono) e in attesa del risveglio, così lo vede
-      // subito; altrimenti ogni 5 s.
+      if (asleep && ftst_stuck) give_back();  // the cycle is not running: Ftst and the maximum are still retried
+      if (asleep) write_status("asleep");  // stays fresh even if the announced sleep is late
+      // One reading per second during the restart (if the sensors answer) and while waiting for wake, so it sees it
+      // at once; otherwise every 5 s.
       int pause = asleep || (warming(&s) && !s.fails) || (take.waiting && take.fast) ? 1 : 5;
-      int sleeping = asleep;
       pthread_mutex_unlock(&smc_lock);
-      if (rc) return 1;
-      next = mono() + pause;
-      // Dopo il giro, così un cambio di profilo muove prima le ventole. Ogni minuto si rilegge soltanto, per
-      // mostrare nell'app la modalità vera anche se l'ha cambiata qualcun altro.
-      if (!sleeping && (energy_due || mono() - energy_at >= 60)) {
-        // Un cambio fallito per pmset lento o per il disco si ritenta al minuto dopo. Gli altri errori no: se macOS
-        // non applica la modalità, o l'utente l'ha cambiata a mano, riprovare ogni minuto gli farebbe la guerra.
-        int apply_it = energy_due || energy_retry;
-        energy_due = 0;
-        energy_retry = energy_sync(apply_it) && apply_it;
-        energy_at = mono();
+      if (rc) {  // the SMC failed to reopen; no energy child should continue writing after exit
+        if (pm.pid && !pm.killed) kill(pm.pid, SIGKILL);
+        if (pm.pid) pm_poll();
+        return 1;
       }
+      next = mono() + pause;
     }
-    // Un comando fa partire subito il giro dopo, ma non prima di 1 s dal precedente (cycle_due).
-    if (serve((kick && last + 1 < next ? last + 1 : next) - mono())) kick = 1;
+    pthread_mutex_lock(&smc_lock);
+    energy_tick(!asleep);
+    pthread_mutex_unlock(&smc_lock);
+    double wait = (kick && last + 1 < next ? last + 1 : next) - mono();
+    if (pm.pid && wait > 0.05) wait = 0.05;
+    if (serve(wait)) kick = 1;
   }
 
-  // Fermato: l'automatico di Apple funziona (provato il 2 dic), quindi gli ridà il controllo.
+  // Stopped: Apple's automatic works (tested on 2 Dec), so it hands control back to it. The fans come first: the
+  // power modes below go through pmset, which can take seconds, and whoever stops us may not wait.
   pthread_mutex_lock(&smc_lock);
-  int ok = !release_all();
+  int ok = last_tries(!release_all());  // inside the time launchd gives (ExitTimeOut)
   for (int f = 0; f < nfans && !ok; f++)
-    if (fan_mode(f) != 0) logf_("ventola %d: NON sono riuscito a rimetterla in automatico, ora è %s", f, mode_name(f));
-  // Ftst rimasto a 1: uscendo le ventole restano in manuale al massimo, non in automatico dove non le comanda nessuno.
-  if (ftst_stuck) logf_("Ftst è rimasto a 1: ventole lasciate in manuale al massimo. Se non riparto, riavvia il Mac");
-  logf_(ok ? "fermato: ventole in automatico" : "fermato con errori: controlla con 'fans'");
+    if (fan_mode(f) != 0) logf_("fan %d: could NOT put it back on automatic, now %s", f, mode_name(f));
+  // Ftst left at 1: on exit the fans stay in manual at maximum, not on automatic where nobody drives them.
+  if (ftst_stuck && !unheld) logf_("Ftst stayed at 1: fans left in manual at maximum. If I do not start again, reboot the Mac");
+  for (int f = 0; f < nfans && ftst_stuck; f++)
+    if (unheld >> f & 1) logf_("Ftst stayed at 1 and fan %d is NOT at maximum: NOBODY drives it. Reboot the Mac", f);
+  logf_(ok ? "stopped: fans on automatic" : "stopped with errors: check with 'fans'");
   awake_set(0);
   manual_off(&manual); cur_act = ACT_APPLE;
+  // Fan handback is complete. Spend at most five more seconds on the active child and any call restore.
+  int hushed = quiet_off(&quiet);
+  int kept = settings.saved_powermode[0] >= 0 || settings.saved_powermode[1] >= 0;
+  if (hushed) { logf_("stopped in quiet: restoring the previous power mode"); event(EV_QUIET_OFF, 0); }
+  else if (kept) logf_("stopped: restoring the power mode found before");
+  energy_due = hushed || kept || energy_settings_dirty || settings.pending[0] || settings.pending[1];
+  double end = mono() + 5;
+  while ((pm.pid || energy_due) && mono() < end) {
+    energy_tick(1);
+    if (pm.pid) {
+      pthread_mutex_unlock(&smc_lock);
+      usleep(10000);
+      pthread_mutex_lock(&smc_lock);
+    }
+  }
+  if (pm.pid) {
+    if (!pm.killed) kill(pm.pid, SIGKILL);
+    pm.killed = 1;
+    pm_poll();  // the process is exiting; launchd reaps an outstanding child
+    snprintf(energy_error, sizeof energy_error, "pmset timed out");
+  }
   write_status("stopped");
   if (listen_fd >= 0) { close(listen_fd); unlink(RUN_DIR "/fancurve.sock"); }
   pthread_mutex_unlock(&smc_lock);
-  return ok ? 0 : 1;
+  return ok && pm_root ? 0 : 1;
 }
 #endif

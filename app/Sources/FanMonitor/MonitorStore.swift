@@ -14,45 +14,125 @@ final class MonitorStore {
     private(set) var notice: String?
     @ObservationIgnored var onChange: (() -> Void)?
 
-    @ObservationIgnored private let reader = SMCReader.shared
-    @ObservationIgnored private let client = DaemonClient()
+    @ObservationIgnored private let sample: @Sendable (Bool) async -> SMCSample
+    @ObservationIgnored private let client: DaemonClient
+    @ObservationIgnored private let loadStatus: (Date) -> FancurveStatus?
+    @ObservationIgnored private let rings: any MonitorRings
+    @ObservationIgnored private let detector: any CallDetecting
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var panelOpen = false
+    @ObservationIgnored private var ticking = false
     @ObservationIgnored private var smc = SMCSample()
     @ObservationIgnored private var lastSample = Date.distantPast
     @ObservationIgnored private var curve = Curve.standard
-    @ObservationIgnored private var notifier = EventNotifier(
-        notified: UserDefaults.standard.object(forKey: EventNotifier.defaultsKey) as? Int)
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private var notifier: EventNotifier
+    @ObservationIgnored private var maxCooling = MaxCoolingGate()
     @ObservationIgnored private var manualEnded: Date?
     @ObservationIgnored private var lastDuration = ManualDuration.untilSwitchBack
+    /// When the app last sent `manual`: fancurve's status shows it only from its next cycle.
+    @ObservationIgnored private(set) var manualSent: Date?
     @ObservationIgnored private var status: FancurveStatus?
     @ObservationIgnored private var processesAt = Date.distantPast
     /// One `procs` at a time, so a slow reply is never overwritten by an older one or piled up.
     @ObservationIgnored private var processesTask: Task<Void, Never>?
     @ObservationIgnored private var shortRingsAt = Date.distantPast
     @ObservationIgnored private var longRingsAt = Date.distantPast
+    @ObservationIgnored private var readingShort = false
+    @ObservationIgnored private var readingLong = false
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
+    #if DEBUG
+    var refreshing: Bool { processesTask != nil || readingShort || readingLong }
+    #endif
+    /// Quiet during calls. The clock also counts sleep, like fancurve's lease.
+    @ObservationIgnored private lazy var calls = CallController(
+        detector: detector,
+        setting: defaults.string(forKey: CallSetting.defaultsKey).flatMap(CallSetting.init) ?? .ask,
+        clock: { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9 },
+        perform: { [weak self] in self?.perform($0) })
+
+    private nonisolated static func readSMC(_ sensors: Bool) async -> SMCSample {
+        await SMCReader.shared.sample(sensors: sensors)
+    }
+
+    init(sample: @escaping @Sendable (Bool) async -> SMCSample = MonitorStore.readSMC,
+         detector: any CallDetecting = MicrophoneWatcher(), rings: any MonitorRings = RingReader(),
+         client: DaemonClient = DaemonClient(), defaults: UserDefaults = .standard,
+         loadStatus: @escaping (Date) -> FancurveStatus? = FancurveStatus.load(now:)) {
+        self.defaults = defaults
+        notifier = EventNotifier(notified: defaults.object(forKey: EventNotifier.defaultsKey) as? Int)
+        self.client = client
+        self.loadStatus = loadStatus
+        self.sample = sample
+        self.detector = detector
+        self.rings = rings
+    }
+
+    deinit { loop?.cancel() }
 
     var actions: PanelActions {
         PanelActions(
             setProfile: { [weak self] source, profile in self?.send(DaemonClient.profile(source, profile)) },
             setManual: { [weak self] percent, timer in
                 if case .choice(let duration) = timer { self?.lastDuration = duration }
+                self?.manualSent = .now
                 self?.send(DaemonClient.manual(percent: percent, timer: timer))
             },
             backToProfile: { [weak self] in self?.send(DaemonClient.auto) },
             setKeepAwake: { [weak self] on in self?.send(DaemonClient.keepAwake(on)) },
+            setEnergyMode: { [weak self] source, mode in self?.send(DaemonClient.energyMode(source, mode)) },
             askQuit: { [weak self] process, kind in self?.ask(process, kind) },
-            answer: { [weak self] sheet, action in self?.answer(sheet, action) })
+            answer: { [weak self] sheet, action in self?.answer(sheet, action) },
+            answerCall: { [weak self] in self?.answerCall($0) },
+            endQuiet: { [weak self] in self?.endQuiet() },
+            setCalls: { [weak self] in self?.setCalls($0) })
+    }
+
+    /// The microphone is in use, whatever "During calls" says. One that could not be read counts as in use.
+    var inCall: Bool { calls.reading != .free }
+    var hasMicrophoneReading: Bool { calls.reading != .unknown }
+
+    var callIdle: Bool { calls.reading == .free && calls.machine.phase == .idle }
+    var serviceStatus: StatusV2? { status?.v2 }
+
+    /// "Quiet Fans" or "Not Now", from the card or the notification.
+    func answerCall(_ quiet: Bool) { calls.answer(quiet: quiet) }
+
+    /// "End Now", and before the service is removed: no renewal for the rest of the call.
+    func endQuiet() { calls.endNow() }
+
+    private func setCalls(_ setting: CallSetting) {
+        defaults.set(setting.rawValue, forKey: CallSetting.defaultsKey)
+        calls.setting = setting
+        publish(.now)
+    }
+
+    private func perform(_ effect: CallQuiet.Effect) {
+        switch effect {
+        // With a Focus on, the badge and the card in the panel ask; no notification.
+        case .ask(let app): if !UserBusy.focusOn() { CallNotice.post(app: app) }
+        case .withdraw: CallNotice.withdraw()
+        case .send(let command): send(command)
+        }
     }
 
     func start() {
+        calls.onChange = { [weak self] in self?.publish(.now) }
+        calls.start()
+        // A panel change can wake the sleeping loop. A read already in flight observes it on return.
+        guard !ticking else { return }
         loop?.cancel()
         loop = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self else { return }
-                await self.tick()
-                let open = self.panelOpen
+                let wasOpen = self?.panelOpen
+                self?.ticking = true
+                await self?.tick()
+                self?.ticking = false
+                guard let open = self?.panelOpen else { return }
+                if open != wasOpen {
+                    self?.lastSample = .distantPast
+                    continue
+                }
                 try? await Task.sleep(for: .seconds(open ? 1 : 5), tolerance: .seconds(open ? 0.1 : 1))
             }
         }
@@ -64,17 +144,17 @@ final class MonitorStore {
         start()
     }
 
-    private func tick() async {
-        let now = Date.now
-        let status = FancurveStatus.load(now: now)
+    func tick(now: Date = .now) async {
+        let status = loadStatus(now)
         self.status = status
         if let curve = status?.curve { self.curve = curve }
         notify(status)
+        calls.tick(available: status?.v2?.quiet != nil)
         // With the panel open the SMC is read every other second: the ticks in between only move the countdown.
         if now.timeIntervalSince(lastSample) >= (panelOpen ? 1.9 : 0) {
             // With the panel closed and fancurve reporting its reading, the 138 sensors can stay unread.
             let needsSensors = panelOpen || status == nil || status?.warming == true || status?.reading == nil
-            var sample = await reader.sample(sensors: needsSensors)
+            var sample = await self.sample(needsSensors)
             guard !Task.isCancelled else { return }
             if !needsSensors { sample.sensors = smc.sensors }
             smc = sample
@@ -91,16 +171,23 @@ final class MonitorStore {
     private func publish(_ now: Date) {
         if status?.isSafetyMaximum != true { manualEnded = nil }
         model = PanelModel.make(
-            status: status, smc: smc, fallbackCurve: curve, now: now, manualEnded: manualEnded, lastDuration: lastDuration)
+            status: status, smc: smc, fallbackCurve: curve, now: now, manualEnded: manualEnded, lastDuration: lastDuration,
+            call: calls.card, calls: calls.setting)
         onChange?()
     }
 
-    /// The "Max cooling on" notification, once per event.
+    /// The "Max cooling on" notification, once per event, when the reading after the event's still shows max cooling.
     private func notify(_ status: FancurveStatus?) {
-        guard let v2 = status?.v2, let time = notifier.manualEnded(by: v2.event, ring: { RingFile.events() }) else { return }
-        UserDefaults.standard.set(notifier.notified, forKey: EventNotifier.defaultsKey)
-        manualEnded = Date(timeIntervalSince1970: time)
-        MaxCoolingNotice.post(profile: v2.profile)
+        var event = false
+        if let v2 = status?.v2, let time = notifier.manualEnded(by: v2.event, ring: { RingFile.events() }) {
+            defaults.set(notifier.notified, forKey: EventNotifier.defaultsKey)
+            manualEnded = Date(timeIntervalSince1970: time)
+            event = true
+        }
+        if maxCooling.reading(event: event, maximum: status?.isSafetyMaximum == true, updated: status?.updated),
+           let profile = status?.v2?.profile {
+            MaxCoolingNotice.post(profile: profile)
+        }
     }
 
     /// Off the main thread: the processes every 2 s, the short rings every 10 s, the week-long ones every minute.
@@ -112,18 +199,25 @@ final class MonitorStore {
                 processesTask = nil
             }
         }
-        if now.timeIntervalSince(shortRingsAt) >= 10 {
+        if !readingShort, now.timeIntervalSince(shortRingsAt) >= 10 {
+            readingShort = true
             shortRingsAt = now
-            Task {
-                let (temps, events) = await Task.detached { (RingFile.temps5s(), RingFile.events()) }.value
-                (data.rings.temps5s, data.rings.events) = (temps, events)
+            // Only the records written since the last read; what has not changed is left alone, so nothing redraws.
+            Task { [weak self, rings] in
+                let (temps, events) = await rings.short(in: RingFile.directory)
+                if let temps { self?.data.rings.temps5s = temps }
+                if let events { self?.data.rings.events = events }
+                self?.readingShort = false
             }
         }
-        if now.timeIntervalSince(longRingsAt) >= 60 {
+        if !readingLong, now.timeIntervalSince(longRingsAt) >= 60 {
+            readingLong = true
             longRingsAt = now
-            Task {
-                let (temps, procs) = await Task.detached { (RingFile.temps1m(), RingFile.procs()) }.value
-                (data.rings.temps1m, data.rings.procs) = (temps, procs)
+            Task { [weak self, rings] in
+                let (temps, procs) = await rings.long(in: RingFile.directory)
+                if let temps { self?.data.rings.temps1m = temps }
+                if let procs { self?.data.rings.procs = procs }
+                self?.readingLong = false
             }
         }
     }
@@ -138,7 +232,7 @@ final class MonitorStore {
                 let deadline = ContinuousClock.now + Self.confirmLimit
                 repeat {
                     try? await Task.sleep(for: .milliseconds(300))
-                    status = FancurveStatus.load(now: .now)
+                    status = loadStatus(.now)
                     publish(.now)
                 } while status?.updated == before && ContinuousClock.now < deadline
             } catch {
@@ -150,7 +244,7 @@ final class MonitorStore {
     static let confirmLimit: Duration = .seconds(3)
 
     private func show(_ error: any Error) {
-        notice = DaemonClient.notice(for: error, emergencyOn: curve.emergencyOn)
+        notice = EnergyModeError.notice(for: error) ?? DaemonClient.notice(for: error, emergencyOn: curve.emergencyOn)
         noticeTask?.cancel()
         noticeTask = Task {
             try? await Task.sleep(for: .seconds(6))
