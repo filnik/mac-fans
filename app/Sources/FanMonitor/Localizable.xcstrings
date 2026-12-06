@@ -933,6 +933,29 @@
         }
       }
     },
+    "About" : {
+      "comment" : "A tab of Settings: the app's version, donations and help",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Info"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "À propos"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Info"
+          }
+        }
+      }
+    },
     "Above %@ °C." : {
       "localizations" : {
         "de" : {
@@ -3140,6 +3163,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "GPU %lld"
+          }
+        }
+      }
+    },
+    "General" : {
+      "comment" : "A tab of Settings",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allgemein"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Général"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Generale"
           }
         }
       }
@@ -5475,28 +5521,6 @@
         }
       }
     },
-    "Power is the energy each process uses, as macOS measures it: the closest gauge of what heats the chip. You can quit your own processes; macOS and other users’ processes are protected." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Leistung ist die Energie, die jeder Prozess laut macOS verbraucht: das beste Maß dafür, was den Chip aufheizt. Du kannst deine eigenen Prozesse beenden; Prozesse von macOS und anderen Benutzern sind geschützt."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La puissance est l’énergie utilisée par chaque processus, mesurée par macOS : l’indicateur le plus proche de ce qui chauffe la puce. Vous pouvez quitter vos propres processus ; ceux de macOS et des autres utilisateurs sont protégés."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La potenza è l’energia che usa ogni processo, misurata da macOS: l’indicatore più vicino a ciò che scalda il chip. Puoi chiudere i tuoi processi; quelli di macOS e degli altri utenti sono protetti."
-          }
-        }
-      }
-    },
     "Process" : {
       "localizations" : {
         "de" : {
@@ -6378,6 +6402,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "I sensori non rispondono: ventole al massimo"
+          }
+        }
+      }
+    },
+    "Service" : {
+      "comment" : "A tab of Settings: the fan service and updates",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dienst"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Service"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Servizio"
           }
         }
       }
@@ -7691,24 +7738,24 @@
         }
       }
     },
-    "You can also donate any time from Settings › Donations." : {
+    "You can also donate any time from Settings › About › Donations." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Eine Spende ist auch jederzeit unter Einstellungen › Spenden möglich."
+            "value" : "Eine Spende ist auch jederzeit unter Einstellungen › Info › Spenden möglich."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vous pouvez aussi donner à tout moment depuis Réglages › Dons."
+            "value" : "Vous pouvez aussi donner à tout moment depuis Réglages › À propos › Dons."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Puoi anche donare in qualsiasi momento da Impostazioni › Donazioni."
+            "value" : "Puoi anche donare in qualsiasi momento da Impostazioni › Info › Donazioni."
           }
         }
       }

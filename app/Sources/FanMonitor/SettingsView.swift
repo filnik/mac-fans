@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// A profile for each power source, the keep-awake switch and the fan service, behind the gear in the footer.
+/// One tab of Settings, behind the gear in the footer: its sections, top to bottom.
 struct SettingsView: View {
     let model: SettingsModel
     var service = ServiceModel.hidden
     var runaway = GuardSettings()
     var language = LanguageSetting()
     var updates = UpdateSettings()
+    var tab = SettingsTab.general
     let t: Theme
     let actions: PanelActions
 
@@ -14,96 +15,131 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            section("Profile by power source") {
-                row(height: 40) {
-                    Image(systemName: "powerplug").font(.system(size: 12)).foregroundStyle(t.fg2).frame(width: 16)
-                    Text("Power adapter").font(.ui(13)).foregroundStyle(t.fg)
-                    Spacer(minLength: 0)
-                    ProfileMenu(selected: model.ac, t: t, disabled: disabled) { actions.setProfile(.ac, $0) }
+            ForEach(tab.sections, id: \.self) { item in
+                switch item {
+                case .language: languageSection
+                case .sleep: sleepSection
+                case .calls: callsSection
+                case .profiles: profilesSection
+                case .energyMode: energySection
+                case .runaway: runawaySection
+                case .fanService: if service.visible { fanServiceSection }
+                case .updates: updatesSection
+                case .about: aboutSection
+                case .donations: donationsSection
+                case .help: helpSection
                 }
-                .padding(.trailing, -2)
-                t.sep.frame(height: 0.5).padding(.leading, 38)
-                row(height: 40) {
-                    Image(systemName: "battery.50percent").font(.system(size: 12)).foregroundStyle(t.fg2).frame(width: 16)
-                    Text("Battery").font(.ui(13)).foregroundStyle(t.fg)
-                    Spacer(minLength: 0)
-                    ProfileMenu(selected: model.battery, t: t, disabled: disabled) { actions.setProfile(.battery, $0) }
-                }
-                .padding(.trailing, -2)
-            } note: {
-                model.link.reason
-                    ?? String(localized: "fancurve switches profile when you plug in or unplug. The Profile menu in Overview changes the one for the power source in use.")
             }
-            energySection
-            section("Sleep") {
-                row(height: 44) {
-                    Text("Keep the Mac awake while it’s hot").font(.ui(13)).foregroundStyle(t.fg)
-                    Spacer(minLength: 0)
-                    Button { actions.setKeepAwake(!model.keepAwake) } label: {
-                        Capsule().fill(model.keepAwake ? t.manualButton : t.switchOff)
-                            .frame(width: 34, height: 20)
-                            .overlay(alignment: model.keepAwake ? .trailing : .leading) {
-                                Circle().fill(.white).frame(width: 16, height: 16).shadow(color: .black.opacity(0.28), radius: 1, y: 1)
-                                    .padding(2)
-                            }
+        }
+    }
+
+    private var profilesSection: some View {
+        section("Profile by power source") {
+            row(height: 40) {
+                Image(systemName: "powerplug").font(.system(size: 12)).foregroundStyle(t.fg2).frame(width: 16)
+                Text("Power adapter").font(.ui(13)).foregroundStyle(t.fg)
+                Spacer(minLength: 0)
+                ProfileMenu(selected: model.ac, t: t, disabled: disabled) { actions.setProfile(.ac, $0) }
+            }
+            .padding(.trailing, -2)
+            t.sep.frame(height: 0.5).padding(.leading, 38)
+            row(height: 40) {
+                Image(systemName: "battery.50percent").font(.system(size: 12)).foregroundStyle(t.fg2).frame(width: 16)
+                Text("Battery").font(.ui(13)).foregroundStyle(t.fg)
+                Spacer(minLength: 0)
+                ProfileMenu(selected: model.battery, t: t, disabled: disabled) { actions.setProfile(.battery, $0) }
+            }
+            .padding(.trailing, -2)
+        } note: {
+            model.link.reason
+                ?? String(localized: "fancurve switches profile when you plug in or unplug. The Profile menu in Overview changes the one for the power source in use.")
+        }
+    }
+
+    private var sleepSection: some View {
+        section("Sleep") {
+            row(height: 44) {
+                Text("Keep the Mac awake while it’s hot").font(.ui(13)).foregroundStyle(t.fg)
+                Spacer(minLength: 0)
+                Button { actions.setKeepAwake(!model.keepAwake) } label: {
+                    Capsule().fill(model.keepAwake ? t.manualButton : t.switchOff)
+                        .frame(width: 34, height: 20)
+                        .overlay(alignment: model.keepAwake ? .trailing : .leading) {
+                            Circle().fill(.white).frame(width: 16, height: 16).shadow(color: .black.opacity(0.28), radius: 1, y: 1)
+                                .padding(2)
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(disabled)
+                .opacity(disabled ? 0.5 : 1)
+                .accessibilityLabel("Keep the Mac awake while it’s hot")
+                .accessibilityValue(model.keepAwake ? String(localized: "On") : String(localized: "Off"))
+                .accessibilityAddTraits(.isToggle)
+            }
+        } note: {
+            let note = String(localized: "While the chip averages 68 °C or more, fancurve stops idle sleep so the fans keep cooling the Mac; on battery only above 20% charge. Sleeping hot is what caused the wake and sleep loop in Power Nap. The display still turns off, and normal sleep comes back once the chip is cool.")
+            return model.keepAwake && model.keepAwakeBatteryLow ? String(localized: "Paused: the battery is at 20% or less.") + " " + note : note
+        }
+    }
+
+    private var fanServiceSection: some View {
+        section("Fan service", report: service.report) {
+            row(height: 44) {
+                Circle().fill(service.healthy ? t.green : t.amber).frame(width: 7, height: 7).accessibilityHidden(true)
+                Text(service.title).font(.ui(13)).foregroundStyle(t.fg).lineLimit(1)
+                Spacer(minLength: 0)
+                ForEach(service.buttons, id: \.title) { button in
+                    Button { actions.service(button.action) } label: {
+                        Text(button.title).font(.ui(12, button.primary ? .semibold : .medium))
+                            .foregroundStyle(button.primary ? .white : t.fg)
+                            .fixedSize()
+                            .padding(.horizontal, 10)
+                            .frame(height: 24)
+                            .background(
+                                button.primary ? t.manualButton : t.control, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(disabled)
-                    .opacity(disabled ? 0.5 : 1)
-                    .accessibilityLabel("Keep the Mac awake while it’s hot")
-                    .accessibilityValue(model.keepAwake ? String(localized: "On") : String(localized: "Off"))
-                    .accessibilityAddTraits(.isToggle)
-                }
-            } note: {
-                let note = String(localized: "While the chip averages 68 °C or more, fancurve stops idle sleep so the fans keep cooling the Mac; on battery only above 20% charge. Sleeping hot is what caused the wake and sleep loop in Power Nap. The display still turns off, and normal sleep comes back once the chip is cool.")
-                return model.keepAwake && model.keepAwakeBatteryLow ? String(localized: "Paused: the battery is at 20% or less.") + " " + note : note
-            }
-            callsSection
-            if service.visible {
-                section("Fan service", report: service.report) {
-                    row(height: 44) {
-                        Circle().fill(service.healthy ? t.green : t.amber).frame(width: 7, height: 7).accessibilityHidden(true)
-                        Text(service.title).font(.ui(13)).foregroundStyle(t.fg).lineLimit(1)
-                        Spacer(minLength: 0)
-                        ForEach(service.buttons, id: \.title) { button in
-                            Button { actions.service(button.action) } label: {
-                                Text(button.title).font(.ui(12, button.primary ? .semibold : .medium))
-                                    .foregroundStyle(button.primary ? .white : t.fg)
-                                    .fixedSize()
-                                    .padding(.horizontal, 10)
-                                    .frame(height: 24)
-                                    .background(
-                                        button.primary ? t.manualButton : t.control, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(service.busy)
-                            .opacity(service.busy ? 0.5 : 1)
-                        }
-                    }
-                } note: {
-                    service.note
+                    .disabled(service.busy)
+                    .opacity(service.busy ? 0.5 : 1)
                 }
             }
-            runawaySection
-            updatesSection
-            languageSection
-            donationsSection
-            // No note: the panel is full with the Fan service section, and the sheet says what happens.
-            section("Help") {
-                Button(action: actions.report) {
-                    row(height: 40) {
-                        Text("Report a Problem…").font(.ui(13)).foregroundStyle(t.fg)
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(t.fg3)
-                            .accessibilityHidden(true)
-                    }
-                    .contentShape(Rectangle())
+        } note: {
+            service.note
+        }
+    }
+
+    /// No note: the sheet says what happens.
+    private var helpSection: some View {
+        section("Help") {
+            Button(action: actions.report) {
+                row(height: 40) {
+                    Text("Report a Problem…").font(.ui(13)).foregroundStyle(t.fg)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(t.fg3)
+                        .accessibilityHidden(true)
                 }
-                .buttonStyle(.plain)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    /// The app's name and version, from its bundle.
+    private var aboutSection: some View {
+        HStack(spacing: 10) {
+            Text(verbatim: "Fan Monitor").font(.ui(13, .semibold)).foregroundStyle(t.fg)
+            Spacer(minLength: 0)
+            if let version = updates.version {
+                Text(String(localized: "Version \(version.version) (\(version.build.formatted(.number.grouping(.never))))"))
+                    .font(.ui(12)).foregroundStyle(t.fg2)
             }
         }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 40)
+        .background(t.group, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(t.groupBorder, lineWidth: 0.5))
     }
 
     /// `report`: the note ends with "Report…".

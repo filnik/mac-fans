@@ -71,6 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var shown: (state: MenuBarState, dark: Bool)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if handOverToEarlierCopy() { return }
         NSApp.setActivationPolicy(.accessory)
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.target = self
@@ -79,6 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             Task { @MainActor in self?.updateStatusItem() }
         }
         updates.start()
+        service.installAtFirstLaunch(developerID: SparkleController.isDistribution())
         store.onChange = { [weak self] in
             self?.updateStatusItem()
             self?.offerStartupCrash()
@@ -99,6 +101,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 offerStartupCrash()
             }
         }
+    }
+
+    /// Another Fan Monitor with this bundle id started first: open its panel and quit before adding a menu bar item.
+    /// A copy started by a language change replaces the running one on purpose, which quits once this one is up.
+    private func handOverToEarlierCopy() -> Bool {
+        guard let bundleID = Bundle.main.bundleIdentifier,
+              !CommandLine.arguments.contains(SingleInstance.replacingArgument) else { return false }
+        func copy(_ app: NSRunningApplication) -> SingleInstance.Copy {
+            SingleInstance.Copy(
+                pid: app.processIdentifier, bundleID: app.bundleIdentifier,
+                launched: app.launchDate ?? SingleInstance.startTime(of: app.processIdentifier))
+        }
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).filter { !$0.isTerminated }.map(copy)
+        guard let earlier = SingleInstance.earlier(than: copy(.current), among: running),
+              let app = NSRunningApplication(processIdentifier: earlier.pid), !app.isTerminated,
+              app.bundleIdentifier == bundleID, let url = app.bundleURL else { return false }
+        AppLog.launch.notice("another copy is running, pid \(earlier.pid, privacy: .public): quitting")
+        // Opening a running app sends it a reopen event: it shows its panel (applicationShouldHandleReopen).
+        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { _, _ in
+            Task { @MainActor in NSApp.terminate(nil) }
+        }
+        return true
+    }
+
+    /// Fan Monitor opened again (from Finder, Spotlight or a second copy): it has no window, so it shows its panel.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if item != nil, panel?.isVisible != true { showPanel() }
+        return false
     }
 
     @ObservationIgnored private var serviceDecision = LogChanges<String>()

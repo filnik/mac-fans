@@ -136,10 +136,6 @@ struct ProcessesView: View {
             if let selected {
                 t.sep.frame(height: 0.5)
                 pane(current ?? selected, gone: current == nil)
-            } else {
-                Text("Power is the energy each process uses, as macOS measures it: the closest gauge of what heats the chip. You can quit your own processes; macOS and other users’ processes are protected.")
-                    .font(.ui(11)).lineSpacing(2).foregroundStyle(t.fg2).fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 8).padding(.bottom, 10)
             }
         }
         .modifier(EscapeKey(active: selected != nil && !dialog) { select(nil) })

@@ -87,7 +87,7 @@ is `moderate` for both. The menu bar app sets them.
   sensor readings. Then it takes the fans to maximum, and gives them back when it is over. During Power Nap
   (DarkWake) they follow the `moderate` curve with all its rules, because that is where macOS keeps the fans quiet
   under load.
-- **Settings › Energy mode** sets Automatic, Low Power or High Power independently for the adapter and battery,
+- **Settings › Energy › Energy mode** sets Automatic, Low Power or High Power independently for the adapter and battery,
   using the same settings as System Settings › Battery. The menu shows the mode macOS last reported and indicates
   a pending change. If macOS refuses a mode, Settings shows the error. A quiet call temporarily requests Automatic
   on the source in use. Your choice returns when the call ends. Changing it directly in System Settings during
@@ -109,7 +109,7 @@ does this only while the battery is above 20 %. The panel explains when low or u
 **Quiet during calls:** while a browser (Chrome and its installed web apps, Safari, Arc, Firefox, Edge, Brave) or a
 call app (Zoom, FaceTime, Teams, Slack, Discord, Webex, WhatsApp) uses the microphone, Fan Monitor can hand the fans
 to Apple and set the energy mode of the power source in use to Automatic, and put the profile, manual mode and the
-energy mode back when the call ends (15 s after the microphone is free). Settings › During calls: **Ask** (the
+energy mode back when the call ends (15 s after the microphone is free). Settings › General › During calls: **Ask** (the
 default), **Always** or **Off**.
 
 - With Ask, a notification, a "1" next to the temperature in the menu bar and a card at the top of the panel offer
@@ -193,13 +193,16 @@ stayed with Apple.
 
 1. Download `Fan-Monitor-<version>.dmg` from the [releases](https://github.com/filnik/mac-fans/releases), open it
    and drag **Fan Monitor** to Applications. It is signed with a Developer ID and notarized by Apple.
-2. Open Fan Monitor from Applications: the chip temperature appears in the menu bar. Click it, then **Set up…** in
-   the footer (or the gear) and **Install…** under *Fan service*.
-3. macOS asks to allow the background item: turn Fan Monitor on in System Settings › General › Login Items &
-   Extensions (**Login Items…** in the app opens it). It takes an administrator. The section then says *Running*.
+2. Open Fan Monitor from Applications: the chip temperature appears in the menu bar, and the app registers the fan
+   service by itself. It does so only from Applications, only in the Developer ID build, only when no source install
+   is present and no service is registered yet, and never again after you press **Remove**: from then on it waits for
+   **Install…** under *Settings › Service › Fan service*.
+3. macOS shows "Background item added" and waits for an administrator: turn Fan Monitor on in System Settings ›
+   General › Login Items & Extensions. Meanwhile the panel's footer says *Waiting for approval*, and its
+   **Login Items…** button opens that page. Once allowed, fancurve starts and the section says *Running*.
 
 `fancurve` lives inside the app (`Contents/MacOS/fancurve`) and macOS starts it from there at every boot, as root, so
-keep the app in Applications. After replacing the app, **Settings › Fan service › Update** starts the bundled
+keep the app in Applications. After replacing the app, **Settings › Service › Fan service › Update** starts the bundled
 service if automatic updates are off. If the service is registered but stays stopped after moving or updating
 the app, choose **Repair**.
 For a source installation, Settings shows the install command to run from the updated source tree.
@@ -327,6 +330,11 @@ menu bar: orange while `fancurve` spins the fans above Apple, red during max coo
 - **History**: temperature and fan speeds, from the last 10 minutes to the last 7 days. The app reads new samples incrementally;
 - **Processes**: what uses the most power now, with Quit and Force Quit for your own processes, and over time.
 
+The gear in the footer opens **Settings**, in five tabs: **General** (language, keep awake, calls), **Energy**
+(profile by power source, energy mode), **Processes** (runaway processes), **Service** (fan service, updates) and
+**About** (version, donations, Report a Problem…). ⌘1 to ⌘5 switch tabs. The gear opens the tab used last; **Set up…**
+opens Service and the profile menu's **Settings…** opens Energy.
+
 It reads the fans and sensors straight from the SMC (no administrator rights needed) and `fancurve`'s state and
 history from `/var/run/fancurve.json` and `/var/db/fancurve`. Changes require an authorized build of the app. Without `fancurve` it still shows the fans and the sensors.
 
@@ -345,7 +353,7 @@ last 200 offered reports in a local SQLite index under `~/Library/Application Su
 
 ### Runaway processes
 
-Both switches in Settings are off by default. **Stop runaway commands** checks once a second. A command qualifies
+Both switches in Settings › Processes are off by default. **Stop runaway commands** checks once a second. A command qualifies
 at 20 GiB of physical footprint with at least 6 GiB of growth over five seconds, or at 30 GiB at any growth rate.
 
 - **Only commands from AI agents** watches commands launched by Claude Code or Codex. Watched commands remain
@@ -445,7 +453,7 @@ touches nothing outside a temporary folder; time is virtual, so a run takes well
 | `dev.neednerd.fancurve.plist` | the launchd service |
 | `dev.neednerd.fancurve.newsyslog.conf` | log rotation: one file a day, three weeks |
 | `app/` | Fan Monitor, the menu bar app |
-| `app/scripts/` | `run.sh` (local build), `release.sh` (the signed disk image), `bundle.sh` (the version), `preview.sh` (renders), `guard-list.sh` (what the memory guard watches) |
+| `app/scripts/` | `run.sh` (local build), `release.sh` (the signed disk image), `bundle.sh` (the version), `icon.sh` + `icon.swift` (the app icon and the disk image's background), `preview.sh` (renders), `guard-list.sh` (what the memory guard watches) |
 | `app/LaunchDaemons/` | the launchd service inside the released app, for `SMAppService` |
 
 ## Checking a contribution
@@ -473,7 +481,7 @@ On completion or Ctrl-C it prints growth per day separately for each PID and sta
 ## Updates
 
 The Developer ID app asks on its second launch whether Sparkle may check for updates. Until you agree,
-only pressing **Settings › Updates › Check for Updates…** starts a check. That button shows the available
+only pressing **Settings › Service › Updates › Check for Updates…** starts a check. That button shows the available
 release and lets you choose when to install it.
 
 Turn on **Automatic updates** for scheduled checks, downloads and installation. Turn it off to stop both
@@ -525,11 +533,26 @@ What the script does, in order:
 4. Signs Sparkle’s Autoupdate and Updater.app, the framework, `fancurve` and the outer app with the hardened
    runtime and a secure timestamp. Checks the nested signatures and the daemon’s spawn constraint.
 5. Sends the app to Apple's notary service (`notarytool submit --wait`) and staples the ticket to it.
-6. Builds the disk image with `hdiutil` (the app and a link to /Applications) in a temporary folder, signs it,
-   notarizes it and staples it, then asks `spctl` what Gatekeeper will say.
+6. Builds the disk image with `hdiutil` (the app, a link to /Applications and the window's background) in a
+   temporary folder, has Finder lay out its window, compresses it, signs it, notarizes it and staples it, then asks
+   `spctl` what Gatekeeper will say.
 7. Signs the stapled DMG with the Sparkle EdDSA key in the login keychain. Parses the generated appcast, checks
    its version, build, minimum macOS, download URL and byte length, and verifies its signature against the DMG.
    Both files are then ready in `app/dist/release/`.
+
+The disk image opens as a styled window: a background picture with an arrow, the app on the left and Applications
+on the right, 128-point icons, no toolbar or sidebar. The script builds a read-write image with the app, the
+`Applications` link and `.background/background.tiff` (@1x and @2x through `tiffutil -cathidpicheck`), has Finder
+write the window into its `.DS_Store` with `osascript`, then converts it to UDZO. Finder must be allowed:
+System Settings › Privacy & Security › Automation › your terminal (iTerm) › Finder. The script stops when Finder
+refuses or another volume named Fan Monitor is mounted (Finder tells disks apart by name); `--adhoc` only warns
+and builds a plain window.
+
+The app icon and the window's background are drawn by `app/scripts/icon.swift`, through `app/scripts/icon.sh`, at
+every build (the icon; a release also draws the background): offline, the same pixels each time, about a second the
+first time and a fifth after that. Nothing
+rendered is committed. New art goes in `drawIcon` (the 1024 master on the macOS 26 grid) and `drawBackground`
+(the 660 × 392 picture, icons at `DMGLayout`'s points, which `release.sh` uses too).
 
 `scripts/release.sh --adhoc` does the same with ad-hoc signatures and without Apple, to try the bundle and the disk
 image on the Mac that built them; its image is `Fan-Monitor-<version>-adhoc-UNSIGNED.dmg`, never the release name. Gatekeeper rejects them anywhere else, and macOS registers a launch daemon only

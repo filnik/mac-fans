@@ -59,6 +59,8 @@ struct PanelPreset {
     var hovered: Int32?
     var reportDescription = ""
     var chip = SensorNames.current
+    /// The Settings tab to show instead of the remembered one.
+    var settingsTab: SettingsTab?
 }
 
 /// The 420 × 640 panel under the menu bar item. Its size is fixed so switching tabs never resizes it.
@@ -86,26 +88,46 @@ struct PanelView: View {
     var preset = PanelPreset()
     @State var tab = PanelTab.overview
     @State var settings = false
+    @AppStorage(SettingsTab.storageKey) private var storedSettingsTab = SettingsTab.general.rawValue
     @Environment(\.colorScheme) private var scheme
+
+    private var settingsTab: SettingsTab { preset.settingsTab ?? SettingsTab(stored: storedSettingsTab) }
+
+    private func openSettings(_ entry: SettingsEntry) {
+        storedSettingsTab = entry.tab(remembered: settingsTab).rawValue
+        settings = true
+    }
 
     var body: some View {
         let t = Theme.of(scheme)
         let asking = donation && !crashOffer && sheet == nil && report == nil && model.menu.tone != .red
         VStack(spacing: 0) {
-            if settings { settingsBar(t) } else { tabs(t).padding(EdgeInsets(top: 12, leading: 12, bottom: 0, trailing: 12)) }
+            if settings {
+                settingsBar(t)
+                // Under a dialog ⌘1…⌘5 would switch the tab hidden behind it.
+                SettingsTabBar(selected: settingsTab, t: t, shortcuts: !asking && !crashOffer && report == nil) {
+                    storedSettingsTab = $0.rawValue
+                }
+                    .padding(EdgeInsets(top: 8, leading: 12, bottom: 0, trailing: 12))
+            } else {
+                tabs(t).padding(EdgeInsets(top: 12, leading: 12, bottom: 0, trailing: 12))
+            }
             Group {
                 if settings {
                     // Its notes grow with what went wrong: past the panel's height it scrolls, the scroller in the margin.
                     ScrollView {
-                        SettingsView(model: model.settings, service: service, runaway: runaway, language: language, updates: updates, t: t, actions: actions)
+                        SettingsView(
+                            model: model.settings, service: service, runaway: runaway, language: language, updates: updates, tab: settingsTab, t: t,
+                            actions: actions)
                             .padding(.horizontal, 16).padding(.bottom, 16)
                     }
                     .scrollBounceBehavior(.basedOnSize)
                     .padding(.horizontal, -16)
+                    .id(settingsTab)
                 } else {
                     switch tab {
                     case .overview:
-                        OverviewView(model: model, t: t, actions: actions, report: model.card.report && !service.needsSetup) { settings = true }
+                        OverviewView(model: model, t: t, actions: actions, report: model.card.report && !service.needsSetup) { openSettings(.profileMenu) }
                     case .sensors: SensorsView(model: model, t: t, chip: preset.chip)
                     case .history:
                         HistoryView(
@@ -121,7 +143,14 @@ struct PanelView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             footer(t)
         }
-        .overlay(alignment: .top) { if let call = model.call { CallBanner(card: call, t: t, answer: actions.answerCall).padding(.top, 48) } }
+        // Under the panel's tabs, or under Settings' tab bar, which it would hide while the call waits for an answer.
+        .overlay(alignment: .top) {
+            if let call = model.call { CallBanner(card: call, t: t, answer: actions.answerCall).padding(.top, settings ? 122 : 48) }
+        }
+        // A failed Install, Remove, Update or Repair explains itself on the Service tab: show it, wherever the user went.
+        .onChange(of: service.report) { _, failed in
+            if failed, settings { storedSettingsTab = SettingsTab.service.rawValue }
+        }
         .overlay { if let sheet, tab == .processes, !settings { QuitDialog(sheet: sheet, t: t, actions: actions) } }
         .overlay { if asking { DonationDialog(t: t, answer: actions.donate) } }
         .overlay { if crashOffer { CrashDialog(t: t, answer: actions.answerCrash) } }
@@ -172,9 +201,20 @@ struct PanelView: View {
             HStack(spacing: 12) {
                 HStack(spacing: 7) {
                     Circle().fill(model.footerIsWarning || notice != nil ? t.amber : t.green).frame(width: 7, height: 7)
-                    Text(notice ?? model.footer).font(.ui(11)).foregroundStyle(t.fg2).monospacedDigit().lineLimit(2)
-                    if service.needsSetup || model.link == .needsUpdate, !settings {
-                        Button { settings = true } label: {
+                    // Registered and waiting for macOS: the button goes straight to Login Items & Extensions.
+                    let approve = service.busy ? nil : service.buttons.first { $0.action == .openLoginItems }
+                    Text(notice ?? (approve != nil ? service.title : model.footer)).font(.ui(11)).foregroundStyle(t.fg2).monospacedDigit().lineLimit(2)
+                    if let approve {
+                        Button { actions.service(.openLoginItems) } label: {
+                            Text(approve.title).font(.ui(11, .medium)).foregroundStyle(t.fg).fixedSize()
+                                .padding(.horizontal, 8)
+                                .frame(height: 22)
+                                .background(t.control, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    } else if service.needsSetup || model.link == .needsUpdate, !(settings && settingsTab == .service) {
+                        Button { openSettings(.serviceSetup) } label: {
                             Text("Set up…").font(.ui(11, .medium)).foregroundStyle(t.fg)
                                 .padding(.horizontal, 8)
                                 .frame(height: 22)
@@ -187,7 +227,7 @@ struct PanelView: View {
                 }
                 Spacer(minLength: 0)
                 HStack(spacing: 6) {
-                    Button { settings.toggle() } label: {
+                    Button { if settings { settings = false } else { openSettings(.gear) } } label: {
                         Image(systemName: "gearshape").font(.system(size: 14, weight: .regular)).foregroundStyle(t.fg)
                             .frame(width: 28, height: 28)
                             .background(settings ? t.segTrack : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))

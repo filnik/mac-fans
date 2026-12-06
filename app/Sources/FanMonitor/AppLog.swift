@@ -17,6 +17,8 @@ enum AppLog {
     static let daemon = Logger(subsystem: subsystem, category: "daemon")
     /// memguard, the other guard: only when what the app sees of it changes.
     static let memguard = Logger(subsystem: subsystem, category: "memguard")
+    /// Start-up: a second copy that gives way to the one already running.
+    static let launch = Logger(subsystem: subsystem, category: "launch")
 }
 
 /// An error as fixed codes: its domain among the ones the app meets, and its number. The message stays out of the log.

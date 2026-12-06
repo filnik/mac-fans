@@ -53,6 +53,33 @@ enum FanService {
     }
 }
 
+/// The first launch of the released app from /Applications registers the service without a click. macOS still shows
+/// its "Background item added" notice and waits for an administrator in Login Items & Extensions.
+enum FirstLaunchInstall {
+    /// Why the app leaves the service alone. Each condition blocks the install on its own.
+    enum Blocker: String, Sendable, Equatable {
+        case removedByUser, sourceInstall, notDeveloperID, notInApplications, notInBundle, alreadyRegistered
+    }
+
+    /// Set by Remove: from then on the app installs the service only when the user asks.
+    static let removedKey = "serviceRemovedByUser"
+
+    static func blocker(
+        inApplications: Bool, developerID: Bool, sourceInstall: Bool, state: ServiceState, removedByUser: Bool
+    ) -> Blocker? {
+        if removedByUser { return .removedByUser }
+        if sourceInstall || state == .legacy { return .sourceInstall }
+        if !developerID { return .notDeveloperID }
+        if !inApplications { return .notInApplications }
+        switch state {
+        case .notInstalled: return nil
+        case .unavailable: return .notInBundle
+        case .legacy: return .sourceInstall
+        case .needsApproval, .enabled: return .alreadyRegistered
+        }
+    }
+}
+
 /// Durable work left by the daemon after a call or an interrupted command.
 struct ServiceSettings: Sendable, Equatable {
     var pending = Set<String>()
@@ -325,6 +352,28 @@ final class ServiceController {
         problem = nil
     }
 
+    /// At launch: installs the service when FirstLaunchInstall finds nothing against it. `developerID` comes from the
+    /// caller, which knows the signature (SparkleController.isDistribution).
+    func installAtFirstLaunch(developerID: Bool, defaults: UserDefaults = .standard) {
+        guard embedded else { return }
+        Task {
+            let state = await Self.read()
+            let blocker = FirstLaunchInstall.blocker(
+                inApplications: FanService.canInstall(), developerID: developerID, sourceInstall: FanService.isLegacy(),
+                state: state, removedByUser: defaults.bool(forKey: FirstLaunchInstall.removedKey))
+            if activity == nil { self.state = state }
+            if let blocker {
+                AppLog.service.notice("first launch install skipped: \(blocker.rawValue, privacy: .public)")
+                return
+            }
+            guard activity == nil else { return }
+            AppLog.service.notice("first launch install: begins")
+            activity = .installing
+            await install()
+            await finish()
+        }
+    }
+
     @ObservationIgnored private var attemptedAutomaticUpdate = false
     @ObservationIgnored private var automaticSkip = LogChanges<String>()
 
@@ -366,6 +415,7 @@ final class ServiceController {
                 await finish()
             }
         case .remove:
+            UserDefaults.standard.set(true, forKey: FirstLaunchInstall.removedKey)
             activity = .removing
             Task {
                 await remove()

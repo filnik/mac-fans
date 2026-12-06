@@ -305,6 +305,7 @@ enum Preview {
         var model: PanelModel
         var tab = PanelTab.overview
         var settings = false
+        var settingsTab = SettingsTab.general
         var preset = PanelPreset()
         var sheet: QuitSheet?
         var donation = false
@@ -443,11 +444,11 @@ enum Preview {
                           notice: String(localized: "This build of Fan Monitor is not authorized to change settings.")))
         shots.append(Shot(name: "settings-command-timeout", model: working, settings: true,
                           notice: DaemonClient.notice(for: DaemonClient.Failure.refused("timeout"), emergencyOn: 105)))
-        shots.append(Shot(name: "settings-not-running", model: overview[15].1, settings: true))
-        shots.append(Shot(name: "settings-energy-error-not-applied", model: overview[19].1, settings: true))
-        shots.append(Shot(name: "settings-energy-error-missing", model: overview[20].1, settings: true))
-        shots.append(Shot(name: "settings-energy-error-pmset", model: overview[21].1, settings: true))
-        shots.append(Shot(name: "settings-energy-error-save", model: overview[22].1, settings: true))
+        shots.append(Shot(name: "settings-not-running", model: overview[15].1, settings: true, settingsTab: .energy))
+        shots.append(Shot(name: "settings-energy-error-not-applied", model: overview[19].1, settings: true, settingsTab: .energy))
+        shots.append(Shot(name: "settings-energy-error-missing", model: overview[20].1, settings: true, settingsTab: .energy))
+        shots.append(Shot(name: "settings-energy-error-pmset", model: overview[21].1, settings: true, settingsTab: .energy))
+        shots.append(Shot(name: "settings-energy-error-save", model: overview[22].1, settings: true, settingsTab: .energy))
         let services: [(String, PanelModel, ServiceModel)] = [
             ("not-installed", overview[15].1, .make(state: .notInstalled, running: false)),
             ("approval", overview[15].1, .make(state: .needsApproval, running: false)),
@@ -462,12 +463,12 @@ enum Preview {
             ("removed-energy-unconfirmed", overview[15].1, .make(state: .notInstalled, running: false,
                 problem: String(localized: "Removed. Check the energy mode in System Settings › Battery. fancurve could not confirm the final mode."))),
         ]
-        // The tallest Settings: the energy mode note over the longest problem the service section shows.
+        // The tallest Service tab: the longest problem the service section shows, over Updates.
         shots.append(Shot(
-            name: "settings-service-tallest", model: working, settings: true,
+            name: "settings-service-tallest", model: working, settings: true, settingsTab: .service,
             service: .make(state: .enabled, running: true, problem: FanHandback.problem(FanHandback.Reading(modes: [1], ftst: -1)))))
         for (name, model, service) in services {
-            shots.append(Shot(name: "settings-service-\(name)", model: model, settings: true, service: service))
+            shots.append(Shot(name: "settings-service-\(name)", model: model, settings: true, settingsTab: .service, service: service))
         }
         shots.append(Shot(name: "overview-service-not-installed", model: overview[15].1, service: services[0].2))
         shots.append(Shot(name: "overview-service-approval", model: overview[15].1, service: services[1].2))
@@ -537,7 +538,11 @@ enum Preview {
             ("any-command-memguard", GuardSettings(stopCommands: true, memguard: true, scope: .anyCommand)),
 
         ]
-        shots.append(Shot(name: "settings-runaway-panel", model: working, settings: true, runaway: guards[1].1))
+        for tab in SettingsTab.allCases {
+            shots.append(Shot(name: "settings-tab-\(tab.rawValue)", model: working, settings: true, settingsTab: tab,
+                              service: tab == .service ? .make(state: .enabled, running: true) : .hidden))
+        }
+        shots.append(Shot(name: "settings-runaway-panel", model: working, settings: true, settingsTab: .processes, runaway: guards[1].1))
         shots.append(Shot(name: "settings-language-failed-panel", model: working, settings: true, language: LanguageSetting(choice: .german, failed: true)))
 
         // Quiet during calls: the question over each kind of page, then the card while fancurve holds the quiet.
@@ -572,8 +577,8 @@ enum Preview {
         // A fancurve from before the app was replaced: no `quiet`, no `service`.
         let old = model(["quiet": NSNull(), "service": NSNull(), "energy_override": NSNull()], smc([4012, 3994], manual: true, top: 85.0))
         shots.append(Shot(name: "overview-needs-update", model: old, service: .make(state: .enabled, running: true, outdated: true)))
-        shots.append(Shot(name: "settings-needs-update", model: old, settings: true, service: .make(state: .enabled, running: true, outdated: true)))
-        shots.append(Shot(name: "settings-needs-update-legacy", model: old, settings: true, service: .make(state: .legacy, running: true, outdated: true)))
+        shots.append(Shot(name: "settings-needs-update", model: old, settings: true, settingsTab: .service, service: .make(state: .enabled, running: true, outdated: true)))
+        shots.append(Shot(name: "settings-needs-update-legacy", model: old, settings: true, settingsTab: .service, service: .make(state: .legacy, running: true, outdated: true)))
         // The energy mode macOS reports is not the one asked for: changed outside fancurve, or pmset failed.
         let highPower: [String: Any] = ["energy_mode": ["ac": 2, "battery": 0, "error": NSNull()]]
         shots.append(Shot(name: "call-quiet-high-power", model: model(with(quietStatus, highPower), smc([1420, 1533], manual: false, top: 79.0))))
@@ -614,7 +619,7 @@ enum Preview {
             ("no-mode", ["energy_mode": ["ac": 0, "battery": -1, "error": NSNull()]]),
         ]
         for (name, changes) in energyStates {
-            shots.append(Shot(name: "settings-energy-\(name)", model: model(changes, sample), settings: true))
+            shots.append(Shot(name: "settings-energy-\(name)", model: model(changes, sample), settings: true, settingsTab: .energy))
         }
         let serviceStates: [(String, ServiceModel)] = [
             ("update", .make(state: .enabled, running: true, outdated: true)),
@@ -636,26 +641,30 @@ enum Preview {
             data: PanelData(rings: nap, processes: Preview.processes)))
 
         let removalStates = services.filter { $0.0.hasPrefix("remov") }
+        let sampleUpdates = UpdateSettings(available: true, canCheck: true, version: AppVersion(version: "0.1.0", build: 1))
         for scheme in [ColorScheme.light, .dark] {
             let suffix = scheme == .dark ? "dark" : "light"
             for shot in shots {
+                var preset = shot.preset
+                preset.settingsTab = shot.settingsTab
                 let view = PanelView(
                     model: shot.model, history: history, data: shot.data, sheet: shot.sheet, donation: shot.donation, notice: shot.notice, service: shot.service,
-                    report: shot.report, crashOffer: shot.crashOffer, runaway: shot.runaway, language: shot.language, preset: shot.preset, tab: shot.tab,
-                    settings: shot.settings
+                    report: shot.report, crashOffer: shot.crashOffer, runaway: shot.runaway, language: shot.language, updates: sampleUpdates,
+                    preset: preset, tab: shot.tab, settings: shot.settings
                 )
                 .padding(20)
                 .background(scheme == .dark ? Color(white: 0.07) : Color(white: 0.86))
                 write(render(view, scheme), to: folder.appendingPathComponent("\(shot.name)-\(suffix).png"))
             }
-            // The whole of Settings without the panel around it, so "Runaway processes" and "Language" are not below the fold.
+            // A whole Settings tab without the panel around it, so nothing is below the fold.
             let t = Theme.of(scheme)
             func whole(
-                _ name: String, model: PanelModel? = nil, service: ServiceModel = .hidden, runaway: GuardSettings = GuardSettings(),
+                _ name: String, _ tab: SettingsTab, model: PanelModel? = nil, service: ServiceModel = .hidden, runaway: GuardSettings = GuardSettings(),
                 language: LanguageSetting = LanguageSetting()
             ) {
                 let view = SettingsView(
-                    model: (model ?? working).settings, service: service, runaway: runaway, language: language, t: t, actions: PanelActions())
+                    model: (model ?? working).settings, service: service, runaway: runaway, language: language, updates: sampleUpdates, tab: tab, t: t,
+                    actions: PanelActions())
                     .padding(16).frame(width: PanelView.size.width).background(t.panel)
                 write(render(view, scheme), to: folder.appendingPathComponent("\(name)-\(suffix).png"))
             }
@@ -668,16 +677,16 @@ enum Preview {
                     .updatesSection.padding(16).frame(width: PanelView.size.width).background(t.panel)
                 write(render(section, scheme), to: folder.appendingPathComponent("settings-updates-\(name)-\(suffix).png"))
             }
-            // "Donations" alone: in the panel it is the last but one, below the fold.
+            // "Donations" alone, without the rest of About.
             let donations = SettingsView(model: working.settings, t: t, actions: PanelActions())
                 .donationsSection.padding(16).frame(width: PanelView.size.width).background(t.panel)
             write(render(donations, scheme), to: folder.appendingPathComponent("settings-donations-\(suffix).png"))
-            for (name, runaway) in guards { whole("settings-runaway-\(name)", runaway: runaway) }
-            for (name, language) in languages { whole("settings-language-\(name)", language: language) }
-            // Remove at work, stopped with its reason, and done with a note: the section is below the fold of the panel.
-            for (name, model, service) in removalStates { whole("settings-whole-service-\(name)", model: model, service: service) }
-            for (name, service) in serviceStates { whole("settings-service-\(name)", service: service) }
-            whole("settings-whole-needs-update", model: old, service: .make(state: .enabled, running: true, outdated: true))
+            for (name, runaway) in guards { whole("settings-runaway-\(name)", .processes, runaway: runaway) }
+            for (name, language) in languages { whole("settings-language-\(name)", .general, language: language) }
+            // Remove at work, stopped with its reason, and done with a note: the whole Service tab.
+            for (name, model, service) in removalStates { whole("settings-whole-service-\(name)", .service, model: model, service: service) }
+            for (name, service) in serviceStates { whole("settings-service-\(name)", .service, service: service) }
+            whole("settings-whole-needs-update", .service, model: old, service: .make(state: .enabled, running: true, outdated: true))
         }
         write(menuBar(overview.map(\.1.menu)), to: folder.appendingPathComponent("menu-bar.png"))
         var manualAsking = asking.menu

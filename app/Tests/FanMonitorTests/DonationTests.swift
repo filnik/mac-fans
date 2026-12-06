@@ -45,7 +45,7 @@ struct DonationPromptTests {
         #expect(!prompt.shouldAsk(now: at(7)))
         #expect(!prompt.shouldAsk(now: at(400)))
         #expect(!DonationPrompt(store: store, now: at(500)).shouldAsk(now: at(500)))
-        // From Settings › Donations.
+        // From Settings › About › Donations.
         prompt.donated(now: at(500))
         #expect(!prompt.shouldAsk(now: at(683)))
         #expect(!DonationPrompt(store: store, now: at(900)).shouldAsk(now: at(900)))
@@ -190,7 +190,7 @@ struct DonationAskerTests {
     @Test func `donating from Settings opens paypal and restarts the 182 days`() {
         var opened: [URL] = []
         let asker = makeAsker { opened.append($0) }
-        // The popup is not showing: the button of Settings › Donations sends the same answer.
+        // The popup is not showing: the button of Settings › About › Donations sends the same answer.
         asker.answer(.donate, now: start)
         #expect(opened == [DonationPrompt.url])
         asker.panelOpened(sheetOpen: false, menu: plain, now: start.addingTimeInterval(26 * week - 1))

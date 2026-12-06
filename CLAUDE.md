@@ -20,7 +20,7 @@ Read `README.md` for what it does and `PROTOCOL.md` before touching anything tha
 | `app/Sources/CSMC` | read-only C wrappers around `smc.h` |
 | `app/Sources/FanMonitor` | the app |
 | `app/LaunchDaemons/` | the daemon's plist inside the released bundle (`SMAppService.daemon`) |
-| `app/scripts/` | `run.sh` (local build to `app/dist`), `release.sh` (signed and notarized dmg, `--adhoc` for tests), `bundle.sh` (the version, in one place), `preview.sh` + `preview.swift` (render views to PNG without launching the app), `integration.sh` |
+| `app/scripts/` | `run.sh` (local build to `app/dist`), `release.sh` (signed and notarized dmg, `--adhoc` for tests), `bundle.sh` (the version, in one place, and the bundle), `icon.sh` + `icon.swift` (the app icon and the dmg window's background, drawn at every build; new art replaces `drawIcon` and `drawBackground`), `preview.sh` + `preview.swift` (render views to PNG without launching the app), `integration.sh` |
 
 How `fancurve.c` is laid out:
 1. pure control logic, with its `-DTEST` unit tests near the top: curve, hysteresis, hold, `take_step`, readings;
@@ -42,7 +42,10 @@ The app:
 - reads the SMC directly through one shared `SMCReader` actor, read-only;
 - reads the rings;
 - sends commands over the socket;
-- installs or removes the daemon with `SMAppService`.
+- installs or removes the daemon with `SMAppService`, and installs it by itself at launch when `FirstLaunchInstall`
+  finds nothing against it (never after a Remove);
+- quits at launch when another copy with its bundle id started first (`SingleInstance`): the installed app wins over
+  a `run.sh` build started later.
 
 ## Rules
 

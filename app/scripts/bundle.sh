@@ -8,9 +8,12 @@ UPDATE_PUBLIC_KEY="GmHV6BlcejAzeoDD6gID7fcDywLWj4iargkbT+f3fvo="
 # The languages of the UI: the catalog's, English first (the source and the fallback).
 LANGUAGES=(en it fr de)
 CATALOG="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/Sources/FanMonitor/Localizable.xcstrings"
+SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # make_bundle APP BINARY: a menu bar app, no dock icon, no App Sandbox (a sandboxed app cannot open AppleSMC).
 # The string catalog becomes Contents/Resources/<language>.lproj, where SwiftUI and String(localized:) look.
+# The icon is drawn at every build by icon.sh from icon.swift (about a second the first time, then a tenth): nothing
+# rendered is committed, so the art cannot drift from its source.
 make_bundle() {
   python3 - "$1" "$2" "$VERSION" "$BUILD" "$MIN_MACOS" "$UPDATE_FEED" "$UPDATE_PUBLIC_KEY" "${LANGUAGES[@]}" <<'PY'
 from pathlib import Path
@@ -31,6 +34,7 @@ with (contents / "Info.plist").open("wb") as handle:
     plistlib.dump({
         "CFBundleDevelopmentRegion": sys.argv[8],
         "CFBundleExecutable": "FanMonitor",
+        "CFBundleIconFile": "AppIcon",
         "CFBundleLocalizations": sys.argv[8:],
         "CFBundleIdentifier": "dev.neednerd.fanmonitor",
         "CFBundleName": "Fan Monitor",
@@ -49,6 +53,7 @@ PY
   rm -rf "$1/Contents/Resources/"*.lproj
   mkdir -p "$1/Contents/Resources"
   xcrun xcstringstool compile "$CATALOG" -o "$1/Contents/Resources" >/dev/null
+  "$SCRIPTS_DIR/icon.sh" icns "$1/Contents/Resources/AppIcon.icns"
   local language
   for language in "${LANGUAGES[@]}"; do
     [[ -d "$1/Contents/Resources/$language.lproj" ]] || { echo "bundle.sh: no $language.lproj from $CATALOG" >&2; return 1; }

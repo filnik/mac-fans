@@ -105,7 +105,7 @@ private final class MicrophoneWatcherCore: @unchecked Sendable {
     deinit {
         refreshSignal.cancel()
         for remove in systemListeners { remove() }
-        followProcesses([])
+        _ = followProcesses([])  // stops following every process: nothing is registered, so nothing can be incomplete
         unfollowDevice()
     }
 

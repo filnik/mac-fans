@@ -95,9 +95,51 @@ notarize() {
   fi
 }
 
+# The read-write image while Finder lays out its window; detached on the way out, even after a failure.
+MOUNT=""
+detach_image() {
+  [[ -n "$MOUNT" ]] || return 0
+  hdiutil detach -quiet "$MOUNT" || { sleep 2; hdiutil detach -quiet -force "$MOUNT"; } || return 1
+  MOUNT=""
+}
+
+# lay_out_window VOLUME: Finder writes the window into the volume's .DS_Store: icon view without toolbar or sidebar,
+# 660×420 with its title bar, 128-point icons at the centres icon.swift draws the background around (DMGLayout), and
+# the 660×392 background.
+# Finder knows a disk by its name, so no other volume of that name may be mounted.
+lay_out_window() {
+  osascript - "$1" <<'APPLESCRIPT'
+on run {volumeName}
+  with timeout of 60 seconds
+    tell application "Finder"
+      tell disk volumeName
+        open
+        set current view of container window to icon view
+        set toolbar visible of container window to false
+        set statusbar visible of container window to false
+        set bounds of container window to {200, 120, 860, 540}
+        set opts to icon view options of container window
+        set arrangement of opts to not arranged
+        set icon size of opts to 128
+        set text size of opts to 13
+        set background picture of opts to file ".background:background.tiff"
+        set position of item "Fan Monitor.app" to {170, 148}
+        set position of item "Applications" to {490, 148}
+        close
+        open
+        update without registering applications
+        delay 1
+        close
+      end tell
+    end tell
+  end timeout
+end run
+APPLESCRIPT
+}
+
 # --- Build: the app, and fancurve as install.sh builds it ------------------------------------------------------------
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+trap 'detach_image || true; rm -rf "$WORK"' EXIT
 swift build -c release --arch arm64 --package-path "$PROJECT_DIR"
 BINARY_DIR="$(swift build -c release --arch arm64 --package-path "$PROJECT_DIR" --show-bin-path)"
 SPARKLE_TOOLS="$PROJECT_DIR/.build/artifacts/sparkle/Sparkle/bin"
@@ -143,11 +185,37 @@ if [[ $ADHOC == 0 ]]; then
 fi
 
 # --- The dmg: the app next to a link to /Applications. Built in $WORK: it reaches dist/release only when all is done --
+# A read-write image first, so Finder can store the window's look in it; then compressed to UDZO.
 DMG="$WORK/$(basename "$FINAL_DMG")"
-mkdir "$WORK/dmg"
+mkdir -p "$WORK/dmg/.background"
 ditto "$APP" "$WORK/dmg/Fan Monitor.app"
 ln -s /Applications "$WORK/dmg/Applications"
-hdiutil create -quiet -volname "Fan Monitor" -srcfolder "$WORK/dmg" -fs HFS+ -format UDZO -ov "$DMG"
+"$PROJECT_DIR/scripts/icon.sh" background "$WORK/dmg/.background/background.tiff"
+# -srcfolder alone sizes the image to its files: leave room for the .DS_Store Finder writes.
+hdiutil create -quiet -volname "Fan Monitor" -srcfolder "$WORK/dmg" -fs HFS+ -format UDRW \
+  -size "$(( $(du -sm "$WORK/dmg" | cut -f1) + 20 ))m" -ov "$WORK/rw.dmg"
+MOUNT="$(hdiutil attach -readwrite -noverify -noautoopen "$WORK/rw.dmg" | sed -n 's|^/dev/[^[:space:]]*[[:space:]]*Apple_HFS[[:space:]]*||p')"
+[[ -d "$MOUNT" ]] || fail "could not mount the read-write image"
+# A release never ships a plain window; an ad-hoc build may, with a warning.
+PROBLEM=""
+if [[ "$MOUNT" != "/Volumes/Fan Monitor" ]]; then
+  PROBLEM="another volume named Fan Monitor is mounted, and Finder tells disks apart by name: eject it, then run release.sh again"
+elif ! FINDER="$(lay_out_window "Fan Monitor" 2>&1)"; then
+  PROBLEM="Finder could not lay out the dmg window: $FINDER
+If macOS refused the request (-1743, not authorized), allow the terminal that runs release.sh to control Finder:
+System Settings › Privacy & Security › Automation › iTerm (or that terminal) › Finder. Then run release.sh again"
+else
+  for _ in {1..20}; do [[ -f "$MOUNT/.DS_Store" ]] && break; sleep 0.5; done
+  [[ -f "$MOUNT/.DS_Store" ]] || PROBLEM="Finder wrote no .DS_Store into the image, so its window would open plain"
+fi
+if [[ -n "$PROBLEM" ]]; then
+  [[ $ADHOC == 1 ]] || fail "$PROBLEM"
+  echo "release.sh: warning: $PROBLEM. The ad-hoc dmg opens as a plain window." >&2
+fi
+sync
+detach_image || fail "could not eject the image at $MOUNT: converting it attached could ship a damaged dmg"
+hdiutil convert -quiet "$WORK/rw.dmg" -format UDZO -imagekey zlib-level=9 -o "$DMG"
+rm -f "$WORK/rw.dmg"
 codesign "${SIGN[@]}" "$DMG"
 if [[ $ADHOC == 0 ]]; then
   [[ "$(signed_team "$DMG")" == "$TEAM_ID" ]] || fail "$DMG is signed by team '$(signed_team "$DMG")', not $TEAM_ID"

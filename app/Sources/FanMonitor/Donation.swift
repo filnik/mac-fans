@@ -59,7 +59,7 @@ struct DonationPrompt {
 
     func never() { store.set(Answer.never, forKey: Key.answer) }
 
-    /// From the popup or from Settings › Donations. Don't Ask Again stays: a donation after it asks nothing later.
+    /// From the popup or from Settings › About › Donations. Don't Ask Again stays: a donation after it asks nothing later.
     func donated(now: Date) {
         guard store.object(forKey: Key.answer) as? String != Answer.never else { return }
         store.set(Answer.donor, forKey: Key.answer)

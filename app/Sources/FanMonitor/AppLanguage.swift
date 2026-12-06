@@ -60,6 +60,7 @@ final class LanguageController {
         guard Bundle.main.bundleIdentifier != nil else { return fail() }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
+        configuration.arguments = [SingleInstance.replacingArgument]  // else the new copy would give way to this one
         configuration.activates = false
         configuration.addsToRecentItems = false
         NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { app, _ in
