@@ -2,6 +2,8 @@
 
 A menu bar fan control for Apple Silicon Macs: the fans start earlier than macOS starts them, also in Power Nap.
 
+[![Donate with PayPal](https://img.shields.io/badge/Donate-PayPal-0070BA?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/screenunix)
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/hero-dark.jpg">
   <img src="docs/img/hero-light.jpg" alt="The menu bar showing 84° in orange, with three Fan Monitor panels below it: History over 7 days, Processes by power over 24 hours, and Overview with the fans held at 4,000 rpm by the Moderate profile">
@@ -53,7 +55,7 @@ The service that runs the fans is not running, so macOS has the fans. **Settings
 
 **Solution:** open **Settings › About** and press the button it offers: **Install…** when it says **Not
 installed**, **Login Items…** when it says **Waiting for approval**, **Repair** when it says
-**Installed, not running**, **Update** when it says **Update needed**. If the app is not in the Applications folder,
+**Installed, not running**, or when an update of the service failed. If the app is not in the Applications folder,
 move it there and open it again: macOS starts the service only from there.
 
 ### The fans stay at a fixed speed after Remove or a crash
@@ -88,7 +90,7 @@ makes no network connections: temperatures, fan speeds and process names stay on
 
 Something wrong? **Settings › About › Help › Report a Problem…** prepares a report you read before anything is sent,
 and opens a [GitHub issue](https://github.com/filnik/mac-fans/issues) with it. Fan Monitor is free; if it helps you,
-you can [donate 1 €](https://paypal.me/screenunix/1EUR) from **Settings › About › Donations**.
+you can [donate with PayPal](https://paypal.me/screenunix), any amount, or 1 € from **Settings › About › Donations**.
 
 In English, Italian, French and German. Building from source, the `fans` command, the logs and releasing are in the
 [developer docs](docs/README.md#developer-docs). [MIT](LICENSE) license.

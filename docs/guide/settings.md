@@ -61,7 +61,7 @@ See [runaway processes](behaviours.md#runaway-processes).
 
 - **Fan Monitor**, its **Version** with the build in brackets, and **Check for Updates…**.
 - **Fan service** shows the state of `fancurve` and the buttons that apply: **Install…**, **Login Items…**,
-  **Update**, **Repair** or **Remove**. See [the fan service](service.md).
+  **Repair** or **Remove**. See [the fan service](service.md).
 - **Updates**: **Automatic updates**, off until you allow update checks; see [updates](behaviours.md#updates). A
   build that isn't the Developer ID release says **Updates are available in the Developer ID release.**
 - **Donations**: **Donate 1 €** opens PayPal in your browser. See [donations](behaviours.md#donations).
@@ -71,7 +71,8 @@ See [runaway processes](behaviours.md#runaway-processes).
 ## When a control is grey
 
 - **Needs fancurve running.** The service isn't running: see [the fan service](service.md).
-- **Needs a newer fancurve.** The service is older than the app: **Settings › About › Update**.
+- **Needs a newer fancurve.** The service is older than the app, and the app updates it by itself
+  ([update](service.md#update)).
 - **This build of Fan Monitor is not authorized to change settings.** Only the Developer ID release, or a build a
   source install names with `--trust-app`, may change the service's settings ([building](../BUILDING.md)).
 - **Energy mode**: **This Mac does not report an energy mode for this power source.**

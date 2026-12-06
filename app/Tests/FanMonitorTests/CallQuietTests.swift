@@ -290,7 +290,7 @@ struct CallControllerTests {
         var service = try #require(Samples.status(Samples.v2())?.v2)
         service.service = .init(version: "1.0", build: 9)
         func updates() -> Bool {
-            service.canUpdateService(automatically: true, callIdle: store.callIdle, app: AppVersion(version: "1.1", build: 4))
+            service.canUpdateService(callIdle: store.callIdle, app: AppVersion(version: "1.1", build: 4))
         }
         #expect(!store.callIdle && store.inCall && !store.hasMicrophoneReading && !updates())
         store.start()

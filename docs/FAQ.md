@@ -29,7 +29,7 @@ The service that runs the fans is not running, so macOS has the fans. **Settings
 
 **Solution:** open **Settings › About** and press the button it offers: **Install…** when it says **Not
 installed**, **Login Items…** when it says **Waiting for approval**, **Repair** when it says
-**Installed, not running**, **Update** when it says **Update needed**. If the app is not in the Applications folder,
+**Installed, not running**, or when an update of the service failed. If the app is not in the Applications folder,
 move it there and open it again: macOS starts the service only from there.
 
 ## Install… says "macOS did not register the fan service"
@@ -49,7 +49,8 @@ to Applications, open it from there and press **Settings › About › Install�
 - **This build of Fan Monitor is not authorized to change settings.** Only the release from GitHub, or a build a
   source install names, may change the service's settings.
 
-**Solution:** **Settings › About › Update** for an older service; for the others, install the release from
+**Solution:** an older service is updated by the app itself after an update, once no call is on and the fans aren't
+set by hand (**Update pending**); if that fails, **Settings › About › Repair**. For the others, install the release from
 [GitHub Releases](https://github.com/filnik/mac-fans/releases/latest) and approve its service.
 
 ## The panel says "Waiting for approval"

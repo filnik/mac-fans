@@ -33,13 +33,13 @@ extension StatusV2 {
     /// How long after the app sent `manual` this status may not show it yet: fancurve writes it at its next cycle.
     static let manualSettle = 6.0
 
-    func canUpdateService(automatically: Bool, callIdle: Bool, app: AppVersion?, manualSent: Date? = nil, now: Date = .now) -> Bool {
-        serviceUpdateWait(automatically: automatically, callIdle: callIdle, app: app, manualSent: manualSent, now: now) == nil
+    func canUpdateService(callIdle: Bool, app: AppVersion?, manualSent: Date? = nil, now: Date = .now) -> Bool {
+        serviceUpdateWait(callIdle: callIdle, app: app, manualSent: manualSent, now: now) == nil
     }
 
     /// Why the automatic service update waits, for the log; nil when it can start.
-    func serviceUpdateWait(automatically: Bool, callIdle: Bool, app: AppVersion?, manualSent: Date? = nil, now: Date = .now) -> ServiceUpdateWait? {
-        guard automatically else { return .automaticOff }
+    /// Whatever **Automatic updates** says: the user installed this app, and the service is part of it (6/12).
+    func serviceUpdateWait(callIdle: Bool, app: AppVersion?, manualSent: Date? = nil, now: Date = .now) -> ServiceUpdateWait? {
         guard callIdle else { return .call }
         guard !isQuiet else { return .quiet }
         guard !manual.active else { return .manual }
@@ -51,7 +51,7 @@ extension StatusV2 {
 }
 
 enum ServiceUpdateWait: String, Sendable {
-    case automaticOff = "automatic updates are off", call = "a call, or the microphone is not free", quiet = "quiet is on"
+    case call = "a call, or the microphone is not free", quiet = "quiet is on"
     case manual = "manual mode", noAppVersion = "the app's version is unknown", manualJustSent = "manual was just sent"
     case notOlder = "the service is not older than the app"
 }

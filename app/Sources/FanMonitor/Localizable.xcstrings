@@ -2857,6 +2857,34 @@
         }
       }
     },
+    "Fan Monitor updates fancurve by itself once no call is on and the fans aren’t set by hand. macOS has the fans for a moment in between." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fan Monitor aktualisiert fancurve selbst, sobald kein Anruf läuft und die Lüfter nicht von Hand eingestellt sind. Dazwischen steuert macOS die Lüfter kurz."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Fan Monitor updates fancurve by itself once no call is on and the fans aren’t set by hand. macOS has the fans for a moment in between."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fan Monitor met à jour fancurve tout seul dès qu’aucun appel n’est en cours et que les ventilateurs ne sont pas réglés à la main. Pendant le changement, macOS gère les ventilateurs un instant."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fan Monitor aggiorna fancurve da solo appena non c’è una chiamata e le ventole non sono impostate a mano. Nel passaggio macOS gestisce le ventole per un attimo."
+          }
+        }
+      }
+    },
     "Fan service" : {
       "localizations" : {
         "de" : {
@@ -7000,28 +7028,6 @@
         }
       }
     },
-    "The fan service that is running is older than this app. Update stops it and starts the one inside this app; macOS has the fans in between." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Der laufende Lüfterdienst ist älter als diese App. „Aktualisieren“ stoppt ihn und startet den aus dieser App; dazwischen steuert macOS die Lüfter."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le service des ventilateurs en cours d’exécution est plus ancien que cette app. Mettre à jour l’arrête et démarre celui contenu dans cette app ; entre-temps, macOS gère les ventilateurs."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Il servizio ventole in esecuzione è più vecchio di questa app. Aggiorna lo ferma e avvia quello contenuto in questa app; nel frattempo le ventole sono di macOS."
-          }
-        }
-      }
-    },
     "The fan service timed out. Try again." : {
       "localizations" : {
         "de" : {
@@ -7443,29 +7449,6 @@
         }
       }
     },
-    "Update" : {
-      "comment" : "Button: update the fan service",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aktualisieren"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mettre à jour"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aggiorna"
-          }
-        }
-      }
-    },
     "Update needed" : {
       "comment" : "The fan service is older than the app",
       "localizations" : {
@@ -7485,6 +7468,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Da aggiornare"
+          }
+        }
+      }
+    },
+    "Update pending" : {
+      "comment" : "The fan service: the updated app will update it by itself",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Update ausstehend"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Update pending"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mise à jour en attente"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aggiornamento in attesa"
           }
         }
       }
@@ -7974,28 +7986,6 @@
         }
       }
     },
-    "fancurve needs updating" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "fancurve muss aktualisiert werden"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "fancurve doit être mis à jour"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "fancurve va aggiornato"
-          }
-        }
-      }
-    },
     "fancurve records temperatures and processes." : {
       "localizations" : {
         "de" : {
@@ -8191,6 +8181,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "fancurve interviene quando la media arriva a %@ °C."
+          }
+        }
+      }
+    },
+    "fancurve update pending" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "fancurve-Update ausstehend"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "fancurve update pending"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mise à jour de fancurve en attente"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aggiornamento di fancurve in attesa"
           }
         }
       }

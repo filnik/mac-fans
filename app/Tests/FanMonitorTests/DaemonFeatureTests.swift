@@ -168,6 +168,6 @@ struct ServiceVersionTests {
         // Outside the app bundle there is no version to compare with.
         #expect(panel(app: nil).link == .ready)
         let old = panel(app: AppVersion(version: "0.1.0", build: 2))
-        #expect(old.footer == "fancurve needs updating" && old.footerIsWarning && old.hand.enabled)
+        #expect(old.footer == "fancurve update pending" && !old.footerIsWarning && old.hand.enabled)
     }
 }

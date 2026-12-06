@@ -280,10 +280,12 @@ struct ServiceModel: Sendable, Equatable {
         case .enabled:
             let remove = Button(title: String(localized: "Remove"), action: .remove)
             if outdated {
-                model.title = String(localized: "Update needed", comment: "The fan service is older than the app")
-                model.note = String(localized: "The fan service that is running is older than this app. Update stops it and starts the one inside this app; macOS has the fans in between.")
-                model.buttons = [Button(title: String(localized: "Update", comment: "Button: update the fan service"), action: .update, primary: true), remove]
-                model.needsSetup = true
+                // One update: the app's. The new app puts its fancurve in by itself (FanMonitorApp.updateOlderService);
+                // a button appears only when that failed, and it is Repair, the same step again (6/12).
+                model.title = String(localized: "Update pending", comment: "The fan service: the updated app will update it by itself")
+                model.note = String(localized: "Fan Monitor updates fancurve by itself once no call is on and the fans aren’t set by hand. macOS has the fans for a moment in between.")
+                model.buttons = problem == nil ? [remove] : [Button(title: String(localized: "Repair", comment: "Button: register the fan service again"), action: .repair, primary: true), remove]
+                model.needsSetup = problem != nil
             } else if running {
                 model.title = String(localized: "Running", comment: "The fan service")
                 model.healthy = true

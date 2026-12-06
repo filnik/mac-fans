@@ -111,8 +111,8 @@ The Developer ID release, the one on GitHub Releases, updates itself with Sparkl
 - On its first launch it asks whether it may check for updates. Until you agree, only **Settings › About ›
   Check for Updates…** starts a check. That button shows the new release and lets you choose when to
   install it.
-- **Automatic updates** checks, downloads and installs updates on a schedule, and then updates the fan service too
-  ([update](service.md#update)). Turned off, there are no checks and no downloads in the background. If you chose
+- **Automatic updates** checks, downloads and installs updates on a schedule. After any update, automatic or not,
+  the app then updates the fan service too ([update](service.md#update)). Turned off, there are no checks and no downloads in the background. If you chose
   checks alone in Sparkle's window, Settings shows **Checks only**: select the box to allow installing too, clear it
   to stop all checks.
 - Checks contact `updates.neednerd.dev`, which redirects to GitHub Releases. The servers see the usual connection

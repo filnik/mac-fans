@@ -49,12 +49,12 @@ struct AppLogTests {
         let app = AppVersion(version: "1.1", build: 4)
         var service = try #require(Samples.status(Samples.v2())?.v2)
         service.service = .init(version: "1.0", build: 9)
-        func wait(auto: Bool = true, idle: Bool = true, app: AppVersion? = app, sent: Double? = nil) -> ServiceUpdateWait? {
-            service.serviceUpdateWait(automatically: auto, callIdle: idle, app: app,
+        func wait(idle: Bool = true, app: AppVersion? = app, sent: Double? = nil) -> ServiceUpdateWait? {
+            service.serviceUpdateWait(callIdle: idle, app: app,
                                       manualSent: sent.map { Samples.now.addingTimeInterval(-$0) }, now: Samples.now)
         }
         #expect(wait() == nil)
-        #expect(wait(auto: false) == .automaticOff && wait(idle: false) == .call && wait(app: nil) == .noAppVersion)
+        #expect(wait(idle: false) == .call && wait(app: nil) == .noAppVersion)
         #expect(wait(sent: 2) == .manualJustSent && wait(sent: 10) == nil)
         service.quiet?.active = true
         #expect(wait() == .quiet)
@@ -63,7 +63,7 @@ struct AppLogTests {
         #expect(wait() == .manual)
         service.manual.active = false
         service.service = .init(version: "1.1", build: 4)
-        #expect(wait() == .notOlder && !service.canUpdateService(automatically: true, callIdle: true, app: app))
+        #expect(wait() == .notOlder && !service.canUpdateService(callIdle: true, app: app))
     }
 
     @Test func `a command goes to the log as its first word and anything else as other`() {

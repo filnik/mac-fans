@@ -136,12 +136,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private func updateOlderService() {
         logServiceDecision()
         guard store.model.link == .needsUpdate, store.serviceStatus?.canUpdateService(
-            automatically: updates.settings.preferences.automatic, callIdle: store.callIdle, app: .bundle,
+            callIdle: store.callIdle, app: .bundle,
             manualSent: store.manualSent) == true else { return }
         service.updateAutomatically { [weak self] in
             guard let self else { return false }
             return FancurveStatus.load(now: .now)?.v2?.canUpdateService(
-                automatically: updates.settings.preferences.automatic, callIdle: store.callIdle, app: .bundle,
+                callIdle: store.callIdle, app: .bundle,
                 manualSent: store.manualSent) == true
         }
     }
@@ -152,7 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if store.model.link != .needsUpdate {
             decision = "not needed: link \(store.model.link)"
         } else if let status = store.serviceStatus {
-            switch status.serviceUpdateWait(automatically: updates.settings.preferences.automatic, callIdle: store.callIdle,
+            switch status.serviceUpdateWait(callIdle: store.callIdle,
                                             app: .bundle, manualSent: store.manualSent) {
             case nil: decision = "starts"
             case .call?: decision = "waits: \(ServiceUpdateWait.call.rawValue) (microphone \(!store.hasMicrophoneReading ? "unknown" : store.inCall ? "in use" : "free, the call is ending"))"

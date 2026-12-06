@@ -213,7 +213,7 @@ struct PanelView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                    } else if service.needsSetup || model.link == .needsUpdate, !(settings && settingsTab == .about) {
+                    } else if service.needsSetup, !(settings && settingsTab == .about) {
                         Button { openSettings(.serviceSetup) } label: {
                             Text("Set up…").font(.ui(11, .medium)).foregroundStyle(t.fg)
                                 .padding(.horizontal, 8)

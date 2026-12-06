@@ -45,12 +45,11 @@ struct AppUpdatesTests {
     @Test func onlyAnOlderIdleServiceCanUpdateAutomatically() throws {
         let app = AppVersion(version: "1.1", build: 4)
         var service = try #require(Samples.status(Samples.v2())?.v2)
-        func eligible(auto: Bool = true, idle: Bool = true) -> Bool {
-            service.canUpdateService(automatically: auto, callIdle: idle, app: app)
+        func eligible(idle: Bool = true) -> Bool {
+            service.canUpdateService(callIdle: idle, app: app)
         }
         service.service = .init(version: "1.0", build: 9)
         #expect(eligible())
-        #expect(!eligible(auto: false))
         #expect(!eligible(idle: false))
         service.quiet?.active = true
         #expect(!eligible())
@@ -69,7 +68,7 @@ struct AppUpdatesTests {
         #expect(!eligible())
         service.service = nil
         #expect(eligible()) // The v2 protocol before service version reporting.
-        #expect(!service.canUpdateService(automatically: true, callIdle: true, app: nil))
+        #expect(!service.canUpdateService(callIdle: true, app: nil))
     }
 
     @Test func `a manual command the app has just sent holds the automatic update back`() throws {
@@ -79,7 +78,7 @@ struct AppUpdatesTests {
         /// Sent `seconds` ago; the status file does not show the manual yet.
         func eligible(_ seconds: Double?) -> Bool {
             service.canUpdateService(
-                automatically: true, callIdle: true, app: app, manualSent: seconds.map { now.addingTimeInterval(-$0) }, now: now)
+                callIdle: true, app: app, manualSent: seconds.map { now.addingTimeInterval(-$0) }, now: now)
         }
         #expect(eligible(nil) && eligible(6) && eligible(3600))
         #expect(!eligible(0) && !eligible(5.9))

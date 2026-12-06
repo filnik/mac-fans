@@ -19,7 +19,7 @@ struct OldServiceTests {
             fields[missing] = nil
             let model = PanelModel.make(status: Samples.status(fields), smc: Samples.smc(manual: false), fallbackCurve: .standard, now: Samples.now)
             #expect(model.link == .needsUpdate && model.settings.link == .needsUpdate, "without \(missing)")
-            #expect(model.footer == "fancurve needs updating" && model.footerIsWarning)
+            #expect(model.footer == "fancurve update pending" && !model.footerIsWarning)
             #expect(model.hand.enabled && !model.profile.disabled)
         }
         let current = panel()

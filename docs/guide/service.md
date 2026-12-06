@@ -38,20 +38,21 @@ starts the service from where the app is.**
 | **Waiting for approval** | Registered, not allowed yet. It takes an administrator | **Login Items…**, **Remove** |
 | **Running** | `fancurve` starts with the Mac | **Remove** |
 | **Installed, not running** | It should start within seconds. If it doesn't, macOS may have lost it after the app was moved or updated | **Repair**, **Remove** |
-| **Update needed** | The service that is running is older than this app | **Update** |
+| **Update pending** | The service that is running is older than this app, which updates it by itself | **Remove**; **Repair** if the update failed |
 | **Installed with install.sh** | A service built from source. Fan Monitor leaves it alone; see [building](../BUILDING.md#one-install-at-a-time) | none |
 
 While the app works on the service the section says **Installing…**, **Updating…**, **Repairing…** or **Removing…**.
 
 ## Update
 
-A new version of the app usually brings a new `fancurve`. **Update** stops the old service and starts the one inside
-this app; macOS has the fans in between.
+A new version of the app usually brings a new `fancurve`, and updating the app updates it too: there is no second
+update to press. Once per launch the updated app stops the old service and starts the one inside it; macOS has the
+fans in between. It does this whether **Automatic updates** is on or off, since you installed the app and the
+service is part of it, and it waits while the microphone is in use or a call is quiet, and while the fans are set by
+hand, so neither is cut short. Meanwhile the section says **Update pending**.
 
-With **Automatic updates** on, the updated app does this by itself, once per launch, through the same Update. It
-waits while the microphone is in use or a call is quiet, and while the fans are set by hand, so neither is cut
-short. With automatic updates off,
-press **Update** in **Settings › About**.
+Right after the old service goes, macOS may refuse the new one for a few seconds: the app tries again for about
+10 seconds. If the update still fails, the section says why and offers **Repair**, which does the same step again.
 
 A service installed from source is updated from the source tree: the app shows the command, `sudo ./install.sh`.
 

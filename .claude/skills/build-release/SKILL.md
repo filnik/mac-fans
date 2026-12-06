@@ -132,9 +132,9 @@ Outside the sandbox, in `$TMPDIR`, deleting the downloads afterwards:
 In the maintainer's language:
 - the release link, the version and build, and the disk image's SHA-256;
 - the checks of step 7;
-- how to update: **Check for Updates…** in the installed app's Settings (in 0.1.0, Settings › Service). With
-  **Automatic updates** off, the fan service then needs **Update** in Settings › About; with them on, the app updates
-  it by itself.
+- how to update: **Check for Updates…** in the installed app's Settings (in 0.1.0, Settings › Service). From 0.1.2
+  the updated app then updates the fan service by itself, whatever **Automatic updates** says. Coming from 0.1.1 or
+  earlier with automatic updates off, the new app still does it: the choice is the new app's.
 
 Offer to read the logs after the update:
 - `/usr/bin/log show --last 1h --predicate 'subsystem == "dev.neednerd.fanmonitor" AND process == "FanMonitor"' --info`

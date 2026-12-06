@@ -193,10 +193,14 @@ struct ServiceUpdateTests {
         #expect(await ServiceReinstall.run(held.system, running: true) == .failed("refused", held: FanHandback.Reading(modes: [1, 0], ftst: 0)))
     }
 
-    @Test func `an older service the app installed offers Update and one from install sh shows the command`() {
-        let update = ServiceModel.make(state: .enabled, running: true, outdated: true)
-        #expect(update.title == "Update needed" && !update.healthy && update.needsSetup)
-        #expect(update.buttons.map(\.action) == [.update, .remove] && update.buttons.map(\.primary) == [true, false])
+    @Test func `an older service the app installed updates by itself, with Repair only after a failure, and one from install sh shows the command`() {
+        // One update, the app's: no Update button and nothing to set up while the new app puts its fancurve in.
+        let pending = ServiceModel.make(state: .enabled, running: true, outdated: true)
+        #expect(pending.title == "Update pending" && !pending.healthy && !pending.needsSetup)
+        #expect(pending.buttons.map(\.action) == [.remove])
+        let failed = ServiceModel.make(state: .enabled, running: true, outdated: true, problem: "macOS did not register the fan service.")
+        #expect(failed.buttons.map(\.action) == [.repair, .remove] && failed.buttons.map(\.primary) == [true, false])
+        #expect(failed.needsSetup && failed.report && failed.note == "macOS did not register the fan service.")
         for state in [ServiceState.legacy, .unavailable] {
             let source = ServiceModel.make(state: state, running: true, outdated: true)
             #expect(source.visible && source.buttons.isEmpty && !source.healthy, "\(state)")

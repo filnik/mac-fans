@@ -523,7 +523,7 @@ struct PanelModel: Sendable, Equatable {
             hand.caption = String(localized: "Not available while the fans are quiet for a call.")
         }
         // An older fancurve runs the fans as before; what it lacks (quiet during calls) waits for the update.
-        if link == .needsUpdate { footer = String(localized: "fancurve needs updating") }
+        if link == .needsUpdate { footer = String(localized: "fancurve update pending") }
         if status?.manualSuspended == true {
             card.detail += " " + (v2?.isDark == true ? String(localized: "Manual resumes when the Mac wakes up fully.")
                 : String(localized: "Manual resumes after the call."))
@@ -535,7 +535,7 @@ struct PanelModel: Sendable, Equatable {
         return PanelModel(
             now: now, menu: menu, hero: hero, side: side, card: card, ladder: ladder,
             fans: smc.fans.enumerated().map { fanRow($0.offset, $0.element, status: status, manual: manual != nil) },
-            footer: footer, footerIsWarning: status == nil || link == .needsUpdate, fanless: smc.fans.isEmpty && (status?.fans.isEmpty ?? true),
+            footer: footer, footerIsWarning: status == nil, fanless: smc.fans.isEmpty && (status?.fans.isEmpty ?? true),
             sensors: smc.sensors, sensorsCaption: caption, curve: curve, level: level, profile: profile, hand: hand,
             settings: SettingsModel(
                 ac: v2?.profileAc ?? .moderate, battery: v2?.profileBattery ?? .moderate, keepAwake: v2?.keepAwake.enabled ?? true,
