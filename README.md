@@ -22,9 +22,11 @@ A menu bar fan control for Apple Silicon Macs: the fans start earlier than macOS
    Extensions** (on macOS 14, **Login Items**); it takes an administrator. Until then the panel says **Waiting for
    approval**, and its **Login Items…** button opens that page.
 
+With [Homebrew](https://brew.sh), `brew install --cask filnik/tap/fan-monitor` takes the place of step 1.
+
 Needs a Mac with Apple Silicon and macOS 14 or later. Updates come through Sparkle (**Settings › About ›
 Updates**). To uninstall, **Settings › About › Remove**, which hands the fans back to macOS, then move the app to
-the Trash; [to remove everything](docs/FAQ.md#how-do-i-uninstall-everything).
+the Trash (with Homebrew, `brew uninstall --cask fan-monitor`); [to remove everything](docs/FAQ.md#how-do-i-uninstall-everything).
 
 ## Features
 

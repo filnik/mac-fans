@@ -156,6 +156,7 @@ says **Fan Monitor couldn't restart itself.**, quit it with ⌘Q and open it aga
    defaults delete dev.neednerd.fanmonitor
    ```
 
+Installed with Homebrew, `brew uninstall --zap --cask fan-monitor` does steps 2 and 3 after step 1.
 With a service [installed from source](BUILDING.md#uninstall-a-source-install), run `sudo ./uninstall.sh` from the
 checkout instead of step 1.
 

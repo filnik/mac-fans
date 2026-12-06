@@ -1,6 +1,6 @@
 ---
 name: build-release
-description: Builds, notarizes and publishes a Fan Monitor release on GitHub, then checks it as users get it. It raises the version and the build, writes the release notes, runs release.sh, publishes with gh release create, and checks the Sparkle feed, the download and Gatekeeper. The maintainer only commits and pushes the version change. Use for "/build-release", "/build-release 0.2.0", "facciamo la release", "pubblica la nuova versione", "release 0.1.2". Not for a test build on this Mac (scripts/release.sh --adhoc) or for the README.
+description: Builds, notarizes and publishes a Fan Monitor release on GitHub, then checks it as users get it. It raises the version and the build, writes the release notes, runs release.sh, publishes with gh release create, and checks the Sparkle feed, the download and Gatekeeper, then updates the Homebrew cask in filnik/homebrew-tap. The maintainer only commits and pushes the version change. Use for "/build-release", "/build-release 0.2.0", "facciamo la release", "pubblica la nuova versione", "release 0.1.2". Not for a test build on this Mac (scripts/release.sh --adhoc) or for the README.
 ---
 
 # build-release
@@ -9,7 +9,7 @@ The maintainer's release, start to end, with one stop: the maintainer commits an
 else. The steps and their reasons are in `docs/RELEASE.md`; this skill runs them and checks each one.
 
 ```
-preflight → version → notes → release.sh → stop: commit + push (maintainer) → gh release create → check what users get → report
+preflight → version → notes → release.sh → stop: commit + push (maintainer) → gh release create → check what users get → Homebrew cask → report
 ```
 
 ## Rules
@@ -26,6 +26,8 @@ preflight → version → notes → release.sh → stop: commit + push (maintain
 - **gh acts as the repository's owner, filnik.** `gh auth status` names the active account. When it is another
   one, prefix every gh command with `GH_CONFIG_DIR=~/.config/gh-personal`.
 - **Never `--draft` or `--prerelease`.** The Sparkle feed goes through `releases/latest`, which skips both.
+- **Never install or uninstall the cask on this Mac.** Its `uninstall` stops the real fan service; `brew audit`
+  only downloads and checks.
 
 ## 1. Preflight
 
@@ -35,7 +37,9 @@ Stop and say why at the first failure:
 - the last tag, `git describe --tags --abbrev=0`, is published (`gh release view <tag>`);
 - `git log --oneline <last tag>..HEAD` lists the changes. If none changes the app, the service or the disk image,
   ask whether to release anyway;
-- `./check.sh --all` passes.
+- `./check.sh --all` passes;
+- the tap checkout, `~/Documents/projects/homebrew-tap`, has a clean `git status --porcelain` and is up to date with
+  its `origin/main`.
 - Eject every Fan Monitor disk image still mounted: a volume named `Fan Monitor` or `Fan Monitor <n>`, or an
   `hdiutil info` image path ending in `Fan-Monitor-*.dmg`. `release.sh` stops at the end over one, after notarizing.
   Check first that no process runs from the volume (`ps -axo pid,command | grep "/Volumes/Fan Monitor"`), then
@@ -127,7 +131,25 @@ Outside the sandbox, in `$TMPDIR`, deleting the downloads afterwards:
 - `gh release view v<VERSION> --json isDraft,isPrerelease,assets` shows a release that is neither a draft nor a
   pre-release, with the disk image and `appcast.xml`.
 
-## 8. Report
+## 8. Homebrew cask
+
+In `~/Documents/projects/homebrew-tap/Casks/fan-monitor.rb` change only `version` to `VERSION` and `sha256` to the
+disk image's SHA-256 checked in step 7. Then, outside the sandbox, check it through a temporary tap that is removed
+afterwards, so the maintainer's Homebrew keeps no trace:
+
+```
+T="$(brew --repository)/Library/Taps/filnik/homebrew-tap"   # must not exist; if it does, stop and ask
+mkdir -p "$T/Casks" && cp Casks/fan-monitor.rb "$T/Casks/"
+export HOMEBREW_NO_REQUIRE_TAP_TRUST=1 HOMEBREW_NO_AUTO_UPDATE=1
+brew style --cask filnik/tap/fan-monitor
+brew audit --cask --strict --online filnik/tap/fan-monitor
+brew livecheck --cask filnik/tap/fan-monitor                # VERSION ==> VERSION
+rm -rf "$(brew --repository)/Library/Taps/filnik"; rm -f ~/Library/Caches/Homebrew/downloads/*--Fan-Monitor-<VERSION>.dmg
+```
+
+All three must pass. The tap's commit and push are the maintainer's, in the report.
+
+## 9. Report
 
 In the maintainer's language:
 - the release link, the version and build, and the disk image's SHA-256;
@@ -135,6 +157,12 @@ In the maintainer's language:
 - how to update: **Check for Updates…** in the installed app's Settings (in 0.1.0, Settings › Service). From 0.1.2
   the updated app then updates the fan service by itself, whatever **Automatic updates** says. Coming from 0.1.1 or
   earlier with automatic updates off, the new app still does it: the choice is the new app's.
+
+Give the tap's command, ending with the attribution lines:
+
+```
+! cd ~/Documents/projects/homebrew-tap && git commit -am "fan-monitor <VERSION>" -m "<attribution>" && git push
+```
 
 Offer to read the logs after the update:
 - `/usr/bin/log show --last 1h --predicate 'subsystem == "dev.neednerd.fanmonitor" AND process == "FanMonitor"' --info`

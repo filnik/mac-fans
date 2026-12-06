@@ -8,6 +8,8 @@ from source, see [Building](docs/BUILDING.md). All documentation: [docs](docs/RE
   French and German: a new string comes with all four.
 - A change to the socket, the status file, the history files or the settings is documented in
   [`PROTOCOL.md`](PROTOCOL.md) in the same change.
+- The [design canvas](https://claude.ai/artifact/QnimyNPJvqD1SqAMrP2jaQ) shows every screen and state of Fan Monitor, light and dark, with notes on
+  how each behaves. Start there before a change to the app's look; the maintainer keeps it in step with the app.
 
 ## Files
 

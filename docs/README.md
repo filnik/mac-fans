@@ -24,5 +24,6 @@ Start with the [README](../README.md) to install Fan Monitor. Something not work
 - [Reading the logs](LOGS.md): what the service and the app write, and where.
 - [Releasing](RELEASE.md): signing, notarization, the disk image and Sparkle.
 - [Contributing](../CONTRIBUTING.md): the files, the tests, the checks before a commit and the documentation's images.
+- [Design canvas](https://claude.ai/artifact/QnimyNPJvqD1SqAMrP2jaQ): every screen and state of the app, light and dark.
 - [`PROTOCOL.md`](../PROTOCOL.md): how the service and the app talk: socket commands, the status file, the history
   files and the settings.

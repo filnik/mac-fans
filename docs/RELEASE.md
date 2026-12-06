@@ -25,6 +25,9 @@ For the maintainer. `app/scripts/release.sh` builds `app/dist/release/Fan Monito
 3. Try the disk image on another Mac or another user: drag to Applications, Install…, approve, Remove.
 4. Publish the disk image and `appcast.xml` together using the `gh release create` command the script prints.
 5. If the release changes what a screenshot shows, run `app/scripts/readme-images.sh` first and commit `docs/img`.
+6. Update the Homebrew cask, `Casks/fan-monitor.rb` in [filnik/homebrew-tap](https://github.com/filnik/homebrew-tap):
+   `version` and `sha256` of the published disk image, then `brew style` and `brew audit --cask --strict --online`.
+   The app updates itself through Sparkle (`auto_updates true`), so the cask matters for new installs only.
 
 The release is tagged `v<version>` and its disk image is `Fan-Monitor-<version>.dmg`: the appcast points to
 `https://github.com/filnik/mac-fans/releases/download/v<version>/Fan-Monitor-<version>.dmg`.

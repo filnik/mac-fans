@@ -55,7 +55,7 @@ The app:
 
 ## Rules
 
-- **Fan safety: "meglio più rumoroso in caso di dubbi".** When unsure, run the fans louder.
+- **Fan safety: "better louder when in doubt".** When unsure, run the fans louder.
   - Never leave a fan unmanaged: in manual with nobody driving it, or in mode 0 while `Ftst` is 1 (M3/M4 laptops).
     One exception no software can close: `Ftst` stuck at 1 and a fan that also refuses its maximum. The daemon
     refuses idle sleep, retries every cycle and logs it. A forced sleep or a stop gets 10 s of retries, then goes
@@ -81,8 +81,9 @@ The app:
   - the UI never says "Emergency" in any language: it says "Max cooling" ("Raffreddamento massimo", "Refroidissement maximal", "Maximale Kühlung").
 - **The app is not sandboxed,** because a sandbox can't open AppleSMC. **No Mac App Store:** sandbox, root daemon and external donation links are all against its rules. Distribution is the Developer ID dmg only.
 - **Release signing:**
-  - only team **V82MZ523W9** (Filippo De Pretto, individual); never another team in the keychain;
-  - the notary keychain profile is `fan-monitor-notary`;
+  - only team **V82MZ523W9**; never another team in the keychain;
+  - the notary keychain profile is `fan-monitor` on the maintainer's Mac, through `NOTARY_PROFILE` (`/build-release`
+    does it); `fan-monitor-notary` is only `release.sh`'s default;
   - `release.sh` refuses other identities;
   - the first real signing opens a keychain prompt, so the owner runs it.
   - the Sparkle feed URL `https://updates.neednerd.dev/fan-monitor/appcast.xml` is permanent. Keep the EdDSA
