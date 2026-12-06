@@ -7705,24 +7705,24 @@
         }
       }
     },
-    "While the chip averages 68 °C or more, fancurve stops idle sleep so the fans keep cooling the Mac; on battery only above 20% charge. Sleeping hot is what caused the wake and sleep loop in Power Nap. The display still turns off, and normal sleep comes back once the chip is cool." : {
+    "While the chip is hot, 68 °C or more on average, the Mac doesn’t go to sleep on its own, so the fans can keep cooling it. A Mac that goes to sleep hot can end up waking and sleeping over and over. The screen still turns off, and the Mac sleeps as usual once it has cooled down. On battery, only above 20% charge." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Solange der Chip im Mittel 68 °C oder mehr hat, verhindert fancurve den Ruhezustand bei Inaktivität, damit die Lüfter den Mac weiter kühlen; im Batteriebetrieb nur über 20 % Ladung. Der Ruhezustand bei hoher Temperatur hat die Schleife aus Aufwachen und Ruhezustand in Power Nap verursacht. Der Bildschirm schaltet sich trotzdem aus, und der normale Ruhezustand kehrt zurück, sobald der Chip kühl ist."
+            "value" : "Solange der Chip heiß ist, im Mittel 68 °C oder mehr, geht der Mac nicht von selbst in den Ruhezustand, damit die Lüfter ihn weiter kühlen können. Ein Mac, der heiß in den Ruhezustand geht, kann immer wieder aufwachen und einschlafen. Der Bildschirm schaltet sich trotzdem aus, und sobald der Mac abgekühlt ist, geht er wie gewohnt in den Ruhezustand. Im Batteriebetrieb nur über 20 % Ladung."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tant que la puce est en moyenne à 68 °C ou plus, fancurve empêche la mise en veille d’inactivité pour que les ventilateurs continuent de refroidir le Mac ; sur batterie, seulement au-dessus de 20 % de charge. C’est la mise en veille à chaud qui provoquait la boucle de veille et de réveil en Power Nap. L’écran s’éteint quand même, et la veille normale revient une fois la puce refroidie."
+            "value" : "Tant que la puce est chaude, 68 °C ou plus en moyenne, le Mac ne se met pas en veille tout seul, pour que les ventilateurs puissent continuer à le refroidir. Un Mac mis en veille à chaud peut finir par se réveiller et se rendormir sans arrêt. L’écran s’éteint quand même, et le Mac se met en veille comme d’habitude une fois refroidi. Sur batterie, seulement au-dessus de 20 % de charge."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Finché il chip è in media a 68 °C o più, fancurve impedisce lo stop per inattività, così le ventole continuano a raffreddare il Mac; a batteria solo sopra il 20% di carica. Andare in stop da caldo causava il ciclo di riattivazioni e stop in Power Nap. Lo schermo si spegne comunque, e lo stop normale torna quando il chip si è raffreddato."
+            "value" : "Finché il chip è caldo, 68 °C o più in media, il Mac non va in stop da solo, così le ventole possono continuare a raffreddarlo. Un Mac che va in stop da caldo può finire per riattivarsi e riaddormentarsi di continuo. Lo schermo si spegne comunque, e il Mac torna ad andare in stop come sempre appena si è raffreddato. A batteria, solo sopra il 20% di carica."
           }
         }
       }

@@ -259,26 +259,37 @@ struct HistoryView: View {
         AxisLabels(labels: labels, t: t) { plotX + series.fraction($0) * plotWidth }
     }
 
+    /// One row of 388 pt: Italian needs 402 at the usual spacing and French 429, so the row tightens, then its text
+    /// goes a point smaller (7/12).
     private var legend: some View {
-        HStack(spacing: 14) {
-            key("By hand") { Capsule().fill(t.manual).frame(width: 12, height: 4) }
-            key("Max cooling") { Path { $0.addLines([CGPoint(x: 5, y: 0.8), CGPoint(x: 9.4, y: 9), CGPoint(x: 0.6, y: 9)]) }.fill(t.red).frame(width: 10, height: 10) }
-            key("Profile change") {
+        ViewThatFits(in: .horizontal) {
+            legendRow(spacing: 14, size: 11)
+            legendRow(spacing: 8, size: 11)
+            legendRow(spacing: 8, size: 10)
+        }
+        .frame(width: width, height: 14, alignment: .leading)
+    }
+
+    private func legendRow(spacing: CGFloat, size: CGFloat) -> some View {
+        HStack(spacing: spacing) {
+            key("By hand", size) { Capsule().fill(t.manual).frame(width: 12, height: 4) }
+            key("Max cooling", size) { Path { $0.addLines([CGPoint(x: 5, y: 0.8), CGPoint(x: 9.4, y: 9), CGPoint(x: 0.6, y: 9)]) }.fill(t.red).frame(width: 10, height: 10) }
+            key("Profile change", size) {
                 Path { $0.addLines([CGPoint(x: 5, y: 0.6), CGPoint(x: 9.4, y: 5), CGPoint(x: 5, y: 9.4), CGPoint(x: 0.6, y: 5)]) }
                     .fill(t.fg3).frame(width: 10, height: 10)
             }
-            key("Asleep") {
+            key("Asleep", size) {
                 RoundedRectangle(cornerRadius: 2).fill(t.sleep).overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(t.sep, lineWidth: 0.5))
                     .frame(width: 10, height: 10)
             }
         }
-        .frame(height: 14)
+        .fixedSize()
     }
 
-    private func key(_ label: LocalizedStringKey, @ViewBuilder swatch: () -> some View) -> some View {
+    private func key(_ label: LocalizedStringKey, _ size: CGFloat, @ViewBuilder swatch: () -> some View) -> some View {
         HStack(spacing: 5) {
             swatch()
-            Text(label).font(.ui(11)).foregroundStyle(t.fg2).fixedSize()
+            Text(label).font(.ui(size)).foregroundStyle(t.fg2).fixedSize()
         }
     }
 
