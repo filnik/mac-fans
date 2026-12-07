@@ -113,11 +113,16 @@ The Developer ID release, the one on GitHub Releases, updates itself with Sparkl
 - On its first launch it asks whether it may check for updates. Until you agree, only **Settings › About ›
   Check for Updates…** starts a check. That button shows the new release and lets you choose when to
   install it.
-- **Automatic updates** checks, downloads and installs updates on a schedule. After any update, automatic or not,
-  the app then updates the fan service too ([update](service.md#update)). Turned off, there are no checks and no downloads in the background. If you chose
-  checks alone in Sparkle's window, Settings shows **Checks only**: select the box to allow installing too, clear it
-  to stop all checks.
-- After an update installed by itself, usually when you quit Fan Monitor, the next launch shows a notification:
+- **Automatic updates** checks every 6 hours and downloads a new release in the background. Fan Monitor then
+  installs it and relaunches by itself as soon as nothing would be cut short: the panel has stayed closed for 2
+  minutes (each opening starts them again), the microphone is free and no call is quiet, and the fans aren't set by
+  hand. It also waits while the chip is hot or the fans run
+  above Apple's own speed, for 15 minutes at most. If you quit first, it installs on quit. Until then,
+  **Check for Updates…** installs the downloaded release at once. After any update, automatic or not, the app then
+  updates the fan service too ([update](service.md#update)). Turned off, there are no checks and no downloads in the
+  background, and a release already downloaded installs only when you quit. If you chose checks alone in Sparkle's
+  window, Settings shows **Checks only**: select the box to allow installing too, clear it to stop all checks.
+- After an update installed by itself, the relaunch shows a notification:
   **Fan Monitor updated**, **Version 0.1.4 is installed.** It shows once per version, never after the first
   install or after an update you installed yourself with **Install and Relaunch**. **Don't Show Again** on the
   notification turns it off; **Settings › About › Updates › Notify after an automatic update** turns it back on.

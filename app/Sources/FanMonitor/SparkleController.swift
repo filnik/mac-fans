@@ -19,7 +19,17 @@ final class SparkleController {
         self.notice = notice
         log = UpdateLog(notice: notice)
         settings.notify = notice.enabled
+        log.onStaged = { [weak self] in
+            guard let updater = self?.controller?.updater else { return }
+            self?.refresh(updater)
+        }
     }
+
+    /// An update downloaded in the background waits for `StagedUpdateDecision`.
+    var hasStagedUpdate: Bool { log.staged != nil }
+
+    /// A quiet moment: install the downloaded update and relaunch.
+    func installStaged() { log.installStaged(byItself: true) }
 
     /// Match the release identity trusted by fancurve. Re-signing a release ad hoc also disables updates.
     static func isDistribution() -> Bool {
@@ -58,7 +68,7 @@ final class SparkleController {
     }
 
     private func refresh(_ updater: SPUUpdater) {
-        settings = UpdateSettings(available: true, canCheck: updater.canCheckForUpdates, preferences: UpdatePreferences(
+        settings = UpdateSettings(available: true, canCheck: updater.canCheckForUpdates || log.staged != nil, preferences: UpdatePreferences(
             checks: updater.automaticallyChecksForUpdates, downloads: updater.automaticallyDownloadsUpdates),
             notify: notice.enabled)
     }
@@ -66,7 +76,7 @@ final class SparkleController {
     /// Once at launch, after `start` and after the notification categories are registered.
     func announceInstalledUpdate() {
         guard controller != nil, let version = notice.versionToAnnounce(.bundle) else { return }
-        AppLog.updates.notice("announcing the update Sparkle installed on quit")
+        AppLog.updates.notice("announcing the update installed by itself")
         UpdatedNotice.post(version: version)
     }
 
@@ -86,21 +96,40 @@ final class SparkleController {
         refresh(updater)
     }
 
+    /// While a downloaded update waits it holds Sparkle's session, which greys the button: the button installs it.
     func check() {
-        guard let controller, controller.updater.canCheckForUpdates else { return }
+        guard let controller else { return }
+        if log.staged != nil { return log.installStaged(byItself: false) }
+        guard controller.updater.canCheckForUpdates else { return }
         controller.checkForUpdates(nil)
     }
 }
 
-/// Sparkle's checks, finds, installs and failures in the unified log. It answers one question, when to ask about
-/// automatic updates; every other answer is Sparkle's default. Versions go out as build numbers; the appcast's other
-/// text stays out. It also tells `UpdateNotice` which installs were silent.
+/// Sparkle's checks, finds, installs and failures in the unified log. It answers two questions, when to ask about
+/// automatic updates and who installs an update downloaded in the background; every other answer is Sparkle's
+/// default. Versions go out as build numbers; the appcast's other text stays out. It also tells `UpdateNotice` which
+/// installs were silent.
 @MainActor
 final class UpdateLog: NSObject, SPUUpdaterDelegate {
     private let notice: UpdateNotice
+    /// The update downloaded in the background: its build, and Sparkle's block that installs it and relaunches.
+    private(set) var staged: (build: Int?, install: () -> Void)?
+    /// The app installed it at a quiet moment, not the user: the relaunch keeps the build for the notice.
+    private var installingByItself = false
+    var onStaged: (() -> Void)?
 
     init(notice: UpdateNotice) {
         self.notice = notice
+    }
+
+    /// Once: the block may be called again only after a cancelled termination, which this app never does.
+    func installStaged(byItself: Bool) {
+        guard let staged else { return }
+        self.staged = nil
+        installingByItself = byItself
+        let who = byItself ? "at a quiet moment" : "from Check for Updates"
+        AppLog.updates.notice("installing downloaded build \(staged.build ?? -1, privacy: .public) \(who, privacy: .public)")
+        staged.install()
     }
 
     nonisolated static func name(_ check: SPUUpdateCheck) -> String {
@@ -155,17 +184,23 @@ final class UpdateLog: NSObject, SPUUpdaterDelegate {
         AppLog.updates.notice("installing build \(Int(item.versionString) ?? -1, privacy: .public)")
     }
 
-    /// Only for an update downloaded in the background: Sparkle installs it when the app quits and doesn't relaunch it.
-    /// NO keeps Sparkle's own schedule.
+    /// Only for an update downloaded in the background. Sparkle alone would install it on quit; YES keeps the block for
+    /// `StagedUpdateDecision`, and stops Sparkle's checks until then. Sparkle still installs it if the app quits first.
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem, immediateInstallationBlock: @escaping () -> Void) -> Bool {
-        AppLog.updates.notice("build \(Int(item.versionString) ?? -1, privacy: .public) installs on quit")
-        notice.stagedSilently(build: Int(item.versionString))
-        return false
+        stage(build: Int(item.versionString), install: immediateInstallationBlock)
+        return true
     }
 
-    /// Install and Relaunch, also for an update first staged to install on quit.
+    func stage(build: Int?, install: @escaping () -> Void) {
+        AppLog.updates.notice("build \(build ?? -1, privacy: .public) downloaded: installs at a quiet moment, or on quit")
+        notice.stagedSilently(build: build)
+        staged = (build, install)
+        onStaged?()
+    }
+
+    /// Install and Relaunch, also for an update first staged to install on quit; and the quiet-moment install.
     func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
-        notice.userInstalled()
+        if !installingByItself { notice.userInstalled() }
     }
 
     /// Sparkle ends a check that found nothing with SUNoUpdateError: "no update: …" has said it already.
@@ -175,11 +210,14 @@ final class UpdateLog: NSObject, SPUUpdaterDelegate {
     }
 
     func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
+        installingByItself = false
         guard !Self.isNoUpdate(error) else { return }
         AppLog.updates.error("update aborted: \(LogCode(error).description, privacy: .public)")
     }
 
+    /// The cycle that held a downloaded update has ended too: its block no longer installs anything.
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
+        staged = nil
         guard let error, !Self.isNoUpdate(error) else { return }
         AppLog.updates.notice("check \(Self.name(updateCheck), privacy: .public) ended: \(LogCode(error).description, privacy: .public)")
     }

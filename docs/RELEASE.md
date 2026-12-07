@@ -74,7 +74,9 @@ The release is tagged `v<version>` and its disk image is `Fan-Monitor-<version>.
 ## Updates through Sparkle
 
 The feed URL, `https://updates.neednerd.dev/fan-monitor/appcast.xml`, is permanent: every copy of the app ever shipped
-asks it. It redirects to GitHub Releases. The feed and downloads use HTTPS. System profiling is off. Apple notarizes the
+asks it. It redirects to GitHub Releases. The app asks every 6 hours (`SUScheduledCheckInterval` 21600 in
+`app/scripts/bundle.sh`; Sparkle's default is a day and its minimum an hour), so a release reaches most users the same
+day: four small requests a day per Mac. The feed and downloads use HTTPS. System profiling is off. Apple notarizes the
 Developer ID release, and Sparkle verifies the final disk image’s EdDSA signature before extraction. Local and ad-hoc
 builds keep the updater disabled. What users see is in the [guide](guide/behaviours.md#updates).
 

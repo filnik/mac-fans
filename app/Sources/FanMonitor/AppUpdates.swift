@@ -31,9 +31,10 @@ struct UpdateSettings {
     var version: AppVersion? = .bundle
 }
 
-/// When to say "Fan Monitor updated": at the first launch of a build Sparkle installed by itself on quit. The old
-/// version records the build when Sparkle stages it silently (`willInstallUpdateOnQuit`) and forgets it when the user
-/// chooses Install and Relaunch instead. Each key holds one number or flag.
+/// When to say "Fan Monitor updated": at the first launch of a build installed by itself, at a quiet moment or on quit.
+/// The old version records the build when Sparkle stages it silently (`willInstallUpdateOnQuit`) and forgets it when
+/// the user installs it instead (Install and Relaunch, or Check for Updates… while it waits). Each key holds one number
+/// or flag.
 struct UpdateNotice {
     static let enabledKey = "notifyAfterAutomaticUpdate"
     static let stagedKey = "silentUpdateBuild"
@@ -176,6 +177,80 @@ struct ServiceUpdateDecision {
             case let wait?: return "waits: \(wait.rawValue)"
             }
         }
+    }
+}
+
+enum StagedUpdateWait: String, Sendable {
+    case automaticOff = "Automatic updates is off", panel = "the panel is open"
+    case panelJustClosed = "the panel closed less than 2 min ago"
+    case call = "a call, or the microphone could not be read", quiet = "quiet is on"
+    case manual = "manual mode", manualJustSent = "manual was just sent"
+    case heat = "the fans are above Apple's speed or the chip is hot"
+}
+
+/// When the update Sparkle downloaded in the background installs and relaunches the app. Sparkle alone installs it on
+/// quit, and a menu bar app quits at logout (7 Dec 2026: four releases, none installed by itself). It waits for what
+/// the service update waits for, which follows the relaunch, and for the panel to stay closed for 2 minutes, so that it
+/// never relaunches under the user's hands. Checked at each status while an update waits.
+struct StagedUpdateDecision {
+    /// The user may open the panel again a moment after closing it.
+    static let panelGrace: TimeInterval = 2 * 60
+
+    struct Inputs {
+        /// **Automatic updates**: turned off after the download, the update installs on quit as Sparkle does.
+        var automatic: Bool
+        /// The panel, which holds Settings.
+        var panelOpen: Bool
+        var status: FancurveStatus?
+        /// As for the service update, nothing is decided on the status from before the sleep.
+        var fromBeforeWake = false
+        var callIdle: Bool
+        /// Before the first microphone reading the call wait means only "not read yet": nothing is logged.
+        var microphoneRead = true
+        var manualSent: Date?
+    }
+
+    private(set) var heat = HeatHold()
+    /// Since when the panel has been closed without a break, nil while it is open: each opening starts it again.
+    private(set) var closedSince: Date?
+    private var said = LogChanges<String>()
+
+    mutating func wake() { heat = HeatHold() }
+
+    /// Why the downloaded update waits; nil when it may install now. Without a status no service runs the fans, and
+    /// the relaunch leaves them alone: then only the call, the panel and the setting count.
+    static func wait(_ inputs: Inputs, closedSince: Date?, hotSince: Date?, now: Date) -> StagedUpdateWait? {
+        guard inputs.automatic else { return .automaticOff }
+        guard !inputs.panelOpen else { return .panel }
+        // A clock set back counts the same way, here and for the heat: it does not hold the update for hours.
+        guard let closedSince, abs(now.timeIntervalSince(closedSince)) >= panelGrace else { return .panelJustClosed }
+        guard inputs.callIdle else { return .call }
+        if let v2 = inputs.status?.v2 {
+            guard !v2.isQuiet else { return .quiet }
+            guard !v2.manual.active else { return .manual }
+        }
+        if let sent = inputs.manualSent, abs(now.timeIntervalSince(sent)) < StatusV2.manualSettle { return .manualJustSent }
+        if let hotSince, abs(now.timeIntervalSince(hotSince)) < StatusV2.heatCap { return .heat }
+        return nil
+    }
+
+    /// The line to log, when the decision changed, and whether to install now. The panel clock starts at the first
+    /// step that finds the panel closed: a fresh decision, when an update has just been downloaded, waits 2 minutes too.
+    mutating func step(_ inputs: Inputs, now: Date) -> (line: String?, install: Bool) {
+        if inputs.panelOpen { closedSince = nil } else if closedSince == nil { closedSince = now }
+        guard !inputs.fromBeforeWake else { return (nil, false) }
+        let hotSince = heat.update(hot: inputs.status?.heatHoldsServiceUpdate == true, now: now)
+        let wait = Self.wait(inputs, closedSince: closedSince, hotSince: hotSince, now: now)
+        guard inputs.microphoneRead || wait != .call else { return (nil, false) }
+        let cap = Int(StatusV2.heatCap / 60)
+        let text = switch wait {
+        case nil: hotSince == nil ? "installs now" : "installs now: still hot after \(cap) min of waiting"
+        case .heat?: "waits: \(StagedUpdateWait.heat.rawValue), up to \(cap) min"
+        case let wait?: "waits: \(wait.rawValue)"
+        }
+        guard said.changed(text) else { return (nil, wait == nil) }
+        let detail = wait == .heat ? inputs.status?.heatDetail ?? "" : ""
+        return ("downloaded update " + text + detail, wait == nil)
     }
 }
 

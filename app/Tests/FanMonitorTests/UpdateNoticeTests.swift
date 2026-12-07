@@ -1,4 +1,5 @@
 import Foundation
+import Sparkle
 import Testing
 @testable import FanMonitor
 
@@ -56,6 +57,34 @@ struct UpdateNoticeTests {
         #expect(notice.versionToAnnounce(new) == nil)
         controller.setNotify(true)
         #expect(notice.enabled && controller.settings.notify)
+    }
+
+    /// 7 Dec: Sparkle reports the relaunch after its install block as an Install and Relaunch, which would drop the notice.
+    @MainActor @Test func `an update installed at a quiet moment keeps its notice and one installed from the button does not`() {
+        let updater = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil).updater
+        for byItself in [true, false] {
+            let notice = notice()
+            _ = notice.versionToAnnounce(old)
+            let log = UpdateLog(notice: notice)
+            var installs = 0
+            log.stage(build: 5) { installs += 1 }
+            #expect(log.staged?.build == 5)
+            log.installStaged(byItself: byItself)
+            log.installStaged(byItself: byItself)
+            #expect(installs == 1 && log.staged == nil)
+            log.updaterWillRelaunchApplication(updater)
+            #expect(notice.versionToAnnounce(new) == (byItself ? "0.1.4" : nil))
+        }
+    }
+
+    @MainActor @Test func `the end of the cycle that held the update drops its block`() {
+        let updater = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil).updater
+        let log = UpdateLog(notice: notice())
+        var installs = 0
+        log.stage(build: 5) { installs += 1 }
+        log.updater(updater, didFinishUpdateCycleFor: .updatesInBackground, error: nil)
+        log.installStaged(byItself: true)
+        #expect(log.staged == nil && installs == 0)
     }
 
     @Test func `the notification names the version`() {

@@ -88,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             self?.updateStatusItem()
             self?.offerStartupCrash()
             self?.updateOlderService()
+            self?.installStagedUpdate()
         }
         report.save = { [weak self] text, name, done in self?.save(text, name: name, done: done) }
         service.endQuiet = { [weak self] in self?.store.endQuiet() }
@@ -99,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             // On the main queue: handled now, before the next tick, and before the Mac sleeps for willSleep.
             MainActor.assumeIsolated {
                 self?.updateDecision.wake()
+                self?.stagedDecision.wake()
                 self?.store.didWake()
             }
         }
@@ -164,6 +166,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             return updateDecision.allows(
                 FancurveStatus.load(now: .now), callIdle: store.callIdle, manualSent: store.manualSent, app: .bundle, now: .now)
         }
+    }
+
+    @ObservationIgnored private var stagedDecision = StagedUpdateDecision()
+
+    /// At each status while Sparkle holds a downloaded update: install it and relaunch at a quiet moment.
+    private func installStagedUpdate() {
+        guard updates.hasStagedUpdate else {
+            stagedDecision = StagedUpdateDecision()
+            return
+        }
+        let inputs = StagedUpdateDecision.Inputs(
+            automatic: updates.settings.preferences.automatic, panelOpen: panel?.isVisible == true,
+            status: store.currentStatus, fromBeforeWake: store.statusFromBeforeWake, callIdle: store.callIdle,
+            microphoneRead: store.microphoneRead, manualSent: store.manualSent)
+        let (line, install) = stagedDecision.step(inputs, now: .now)
+        if let line { AppLog.updates.notice("\(line, privacy: .public)") }
+        if install { updates.installStaged() }
     }
 
     /// "Quiet Fans" or "Not Now" on the call notification; a click on the notification itself opens the panel.
@@ -238,6 +257,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         panel.makeKeyAndOrderFront(nil)
         panel.invalidateShadow()
         store.setPanelOpen(true)
+        // Seen at once, even when it closes again before the next status: each opening restarts the 2 minutes.
+        installStagedUpdate()
         service.panelOpened()
         guardian.refresh()
         outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in

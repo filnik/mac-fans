@@ -194,6 +194,100 @@ struct AppUpdatesTests {
         #expect(text(.needsUpdate, .quiet) == "waits: quiet is on" && text(.needsUpdate, .noStatus) == "waits: no status from the service")
     }
 
+    /// A cool, idle Mac with an update Sparkle downloaded in the background, and the panel closed.
+    private func staged(
+        _ changes: [String: Any] = [:], automatic: Bool = true, panelOpen: Bool = false, callIdle: Bool = true, manualSent: Date? = nil
+    ) -> StagedUpdateDecision.Inputs {
+        StagedUpdateDecision.Inputs(
+            automatic: automatic, panelOpen: panelOpen, status: Samples.status(Samples.v2(Self.cool.merging(changes) { $1 })),
+            callIdle: callIdle, manualSent: manualSent)
+    }
+
+    @Test func `the downloaded update installs only with the panel closed and no call and no fans by hand and a cool chip`() {
+        let now = Samples.now
+        func wait(_ inputs: StagedUpdateDecision.Inputs, closedFor closed: Double? = 2, hotFor minutes: Double? = nil) -> StagedUpdateWait? {
+            StagedUpdateDecision.wait(
+                inputs, closedSince: closed.map { now.addingTimeInterval(-$0 * 60) },
+                hotSince: minutes.map { now.addingTimeInterval(-$0 * 60) }, now: now)
+        }
+        #expect(wait(staged()) == nil)
+        #expect(wait(staged(), closedFor: 1) == .panelJustClosed && wait(staged(), closedFor: nil) == .panelJustClosed)
+        #expect(wait(staged(), closedFor: 1.99) == .panelJustClosed && wait(staged(), closedFor: 60) == nil)
+        // A clock set back does not hold it for hours.
+        #expect(wait(staged(), closedFor: -60) == nil && wait(staged(), closedFor: -1) == .panelJustClosed)
+        #expect(wait(staged(callIdle: false), closedFor: 1) == .panelJustClosed)
+        #expect(wait(staged(panelOpen: true)) == .panel)
+        #expect(wait(staged(callIdle: false)) == .call)
+        #expect(wait(staged(["quiet": ["active": true, "until": 1_764_680_150.0]])) == .quiet)
+        #expect(wait(staged(["manual": ["active": true, "percent": 60, "until": NSNull()]])) == .manual)
+        #expect(wait(staged(manualSent: now - 2)) == .manualJustSent && wait(staged(manualSent: now - 10)) == nil)
+        #expect(wait(staged(automatic: false)) == .automaticOff)
+        #expect(wait(staged(), hotFor: 0) == .heat && wait(staged(), hotFor: 14.9) == .heat)
+        #expect(wait(staged(), hotFor: 15) == nil && wait(staged(), hotFor: -120) == nil)
+        // The panel and the call come before the heat.
+        #expect(wait(staged(panelOpen: true), hotFor: 1) == .panel && wait(staged(callIdle: false), hotFor: 1) == .call)
+        // Without a status no service runs the fans, and the relaunch leaves them alone.
+        var none = staged()
+        none.status = nil
+        #expect(wait(none) == nil)
+        none.panelOpen = true
+        #expect(wait(none) == .panel)
+    }
+
+    @Test func `the downloaded update waits for the panel to stay closed 2 min and each opening restarts the clock`() {
+        var decision = StagedUpdateDecision()
+        let now = Samples.now
+        let open = decision.step(staged(panelOpen: true), now: now)
+        #expect(open.line == "downloaded update waits: the panel is open" && !open.install)
+        let closed = decision.step(staged(), now: now + 10)
+        #expect(closed.line == "downloaded update waits: the panel closed less than 2 min ago" && !closed.install)
+        let minute = decision.step(staged(), now: now + 70)
+        #expect(minute.line == nil && !minute.install)
+        // Opened again 1 min 50 s after closing, closed 10 s later: the 2 minutes count from this close.
+        #expect(!decision.step(staged(panelOpen: true), now: now + 120).install)
+        #expect(!decision.step(staged(), now: now + 130).install)
+        #expect(decision.closedSince == now + 130)
+        #expect(!decision.step(staged(), now: now + 190).install)
+        let twoMinutes = decision.step(staged(), now: now + 250)
+        #expect(twoMinutes.line == "downloaded update installs now" && twoMinutes.install)
+        // Everything else must be safe too: a call two minutes after the close still holds it.
+        var call = StagedUpdateDecision()
+        _ = call.step(staged(), now: now)
+        #expect(!call.step(staged(callIdle: false), now: now + StagedUpdateDecision.panelGrace).install)
+    }
+
+    @Test func `the downloaded update waits for the heat up to 15 min and says each change once`() {
+        var decision = StagedUpdateDecision()
+        let now = Samples.now, hot: [String: Any] = ["average": 83.0, "level": 3]
+        _ = decision.step(staged(), now: now - StagedUpdateDecision.panelGrace)
+        let heat = decision.step(staged(hot), now: now)
+        #expect(heat.line == "downloaded update waits: the fans are above Apple's speed or the chip is hot, up to 15 min (level 3, average 83.0 °C)")
+        #expect(!heat.install)
+        let still = decision.step(staged(hot), now: now + 60)
+        #expect(still.line == nil && !still.install)
+        let after = decision.step(staged(hot), now: now + StatusV2.heatCap)
+        #expect(after.line == "downloaded update installs now: still hot after 15 min of waiting" && after.install)
+    }
+
+    @Test func `the downloaded update decides nothing on the status from before the sleep and says nothing before the microphone is read`() {
+        var decision = StagedUpdateDecision()
+        let now = Samples.now
+        var stale = staged()
+        stale.fromBeforeWake = true
+        let asleep = decision.step(stale, now: now)
+        #expect(asleep.line == nil && !asleep.install)
+        // The panel clock runs even on the status from before the sleep.
+        #expect(decision.closedSince == now)
+        var unread = staged(callIdle: false)
+        unread.microphoneRead = false
+        let first = decision.step(unread, now: now + StagedUpdateDecision.panelGrace)
+        #expect(first.line == nil && !first.install)
+        _ = decision.step(staged(["average": 83.0, "level": 3]), now: now + StagedUpdateDecision.panelGrace)
+        #expect(decision.heat.since == now + StagedUpdateDecision.panelGrace)
+        decision.wake()
+        #expect(decision.heat.since == nil)
+    }
+
     @Test func `no decision is logged before the first microphone reading`() {
         var decision = ServiceUpdateDecision()
         var first = inputs(callIdle: false)

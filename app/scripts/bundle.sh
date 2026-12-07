@@ -4,6 +4,7 @@ BUILD=6           # CFBundleVersion: raise it at every release
 MIN_MACOS=14.0    # as Package.swift; fancurve inside the release is built for it too
 UPDATE_FEED=https://updates.neednerd.dev/fan-monitor/appcast.xml
 UPDATE_PUBLIC_KEY="GmHV6BlcejAzeoDD6gID7fcDywLWj4iargkbT+f3fvo="
+UPDATE_INTERVAL=21600 # SUScheduledCheckInterval, 6 h: a release reaches users the same day; Sparkle's default is 1 day
 
 # The languages of the UI: the catalog's, English first (the source and the fallback).
 LANGUAGES=(en it fr de)
@@ -15,7 +16,7 @@ SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The icon is drawn at every build by icon.sh from icon.swift (about a second the first time, then a tenth): the bundle
 # never uses a committed render, so the art cannot drift from its source.
 make_bundle() {
-  python3 - "$1" "$2" "$VERSION" "$BUILD" "$MIN_MACOS" "$UPDATE_FEED" "$UPDATE_PUBLIC_KEY" "${LANGUAGES[@]}" <<'PY'
+  python3 - "$1" "$2" "$VERSION" "$BUILD" "$MIN_MACOS" "$UPDATE_FEED" "$UPDATE_PUBLIC_KEY" "$UPDATE_INTERVAL" "${LANGUAGES[@]}" <<'PY'
 from pathlib import Path
 import plistlib
 import shutil
@@ -32,10 +33,10 @@ shutil.copytree(Path(sys.argv[2]).parent / framework.name, framework, symlinks=T
                 ignore=shutil.ignore_patterns("XPCServices"))
 with (contents / "Info.plist").open("wb") as handle:
     plistlib.dump({
-        "CFBundleDevelopmentRegion": sys.argv[8],
+        "CFBundleDevelopmentRegion": sys.argv[9],
         "CFBundleExecutable": "FanMonitor",
         "CFBundleIconFile": "AppIcon",
-        "CFBundleLocalizations": sys.argv[8:],
+        "CFBundleLocalizations": sys.argv[9:],
         "CFBundleIdentifier": "dev.neednerd.fanmonitor",
         "CFBundleName": "Fan Monitor",
         "CFBundlePackageType": "APPL",
@@ -47,6 +48,7 @@ with (contents / "Info.plist").open("wb") as handle:
         "SUFeedURL": sys.argv[6],
         "SUPublicEDKey": sys.argv[7],
         "SUEnableSystemProfiling": False,
+        "SUScheduledCheckInterval": int(sys.argv[8]),
         "SUVerifyUpdateBeforeExtraction": True,
     }, handle)
 PY
@@ -73,6 +75,7 @@ verify_update_bundle() {
   [[ "$(plutil -extract SUFeedURL raw -expect string "$plist")" == "$UPDATE_FEED" &&
      "$(plutil -extract SUPublicEDKey raw -expect string "$plist")" == "$UPDATE_PUBLIC_KEY" &&
      "$(plutil -extract SUEnableSystemProfiling raw -expect bool "$plist")" == false &&
+     "$(plutil -extract SUScheduledCheckInterval raw -expect integer "$plist")" == "$UPDATE_INTERVAL" &&
      -f "$framework/Autoupdate" && -x "$framework/Updater.app/Contents/MacOS/Updater" &&
      ! -e "$framework/Versions/Current/XPCServices" ]] || return 1
   if plutil -extract SUEnableAutomaticChecks raw "$plist" >/dev/null 2>&1; then return 1; fi
