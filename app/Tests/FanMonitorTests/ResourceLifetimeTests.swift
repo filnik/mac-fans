@@ -105,11 +105,12 @@ struct ResourceLifetimeTests {
         let watcher = MicrophoneWatcher(listeners: .init(install: { _, _, _, _ in {} },
                                                         processes: { _ in
             _ = reads.change(1)
-            if reads.outstanding == 1 { _ = gate.wait(timeout: .now() + 2) }
+            if reads.outstanding == 1 { _ = gate.wait(timeout: .now() + 20) }
             return []
         }))
         watcher.start { _ in }
         try await waitUntil { reads.outstanding > 0 }
+        // The first read stays held until the whole burst is in (20 s only bounds a hang): the order decides, not the clock.
         for _ in 0..<100 { watcher.refresh() }
         gate.signal()
         try await waitUntil { reads.outstanding >= 2 }
@@ -126,12 +127,13 @@ struct ResourceLifetimeTests {
             },
             processes: { _ in
                 _ = reads.change(1)
-                if reads.outstanding == 1 { _ = gate.wait(timeout: .now() + 2) }
+                if reads.outstanding == 1 { _ = gate.wait(timeout: .now() + 20) }
                 return []
             }))
         watcher.start { _ in }
         try await waitUntil { reads.outstanding > 0 }
-        // Core Audio calls the listener on the watcher's queue: twelve notices wait behind the stalled read.
+        // Core Audio calls the listener on the watcher's queue: twelve notices wait behind the read, which stays held
+        // (20 s only bounds a hang) until every one is queued.
         for _ in 0..<12 { notices.fire() }
         gate.signal()
         try await waitUntil { reads.outstanding >= 2 }
