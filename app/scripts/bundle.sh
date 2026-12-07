@@ -1,6 +1,6 @@
 # Sourced by run.sh and release.sh: the one place the version lives, and the bundle both build.
-VERSION=0.1.3     # CFBundleShortVersionString, and the name of the dmg
-BUILD=4           # CFBundleVersion: raise it at every release
+VERSION=0.1.4     # CFBundleShortVersionString, and the name of the dmg
+BUILD=5           # CFBundleVersion: raise it at every release
 MIN_MACOS=14.0    # as Package.swift; fancurve inside the release is built for it too
 UPDATE_FEED=https://updates.neednerd.dev/fan-monitor/appcast.xml
 UPDATE_PUBLIC_KEY="GmHV6BlcejAzeoDD6gID7fcDywLWj4iargkbT+f3fvo="
