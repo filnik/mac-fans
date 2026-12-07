@@ -15,14 +15,15 @@
 // over ~30 s. "moderate" profile curve: <68 °C Apple automatic · 68-75 2500 · 75-82 3200 · 82-88 4000 ·
 // 88-94 4800 · from 94 maximum. The "aggressive" profile starts earlier and runs harder (average over ~15 s); the
 // Apple profile leaves the fans to macOS. One profile for the charger, one for the battery.
-// It steps up at once. It steps down one level at a time, when the average is at least 4 °C under the threshold and the
-// reading itself allows the lower level, and how fast depends on who made the heat (the process name using the most CPU
-// when the curve climbed, if that is a core and a half or more): while it is still at work, one level every 3 minutes;
-// once it is done, at once and then one level every 20 s; with nobody to name the first level after the wait there has
-// always been (3 minutes, or 1 when the average dropped two levels or more), then one every 30 s. The lowest speed is
-// kept 90 s before the fans go back to Apple. A process still at work stops holding the fans once the chip has been
-// cool for a minute. A change of profile that asks for less comes down the same way; to the Apple profile, one level
-// every 20 s.
+// It steps up at once; only the first step out of Apple's control waits for a second reading in a row that asks for it
+// (FIRST_READS; not in DarkWake). It steps down one level at a time, when the average is at least 4 °C under the
+// threshold and the reading itself allows the lower level, and how fast depends on who made the heat (the process
+// name using the most CPU when the curve climbed, if that is a core and a half or more): while it is still at work,
+// one level every 3 minutes; once it is done, at once and then one level every 20 s; with nobody to name the first
+// level after the wait there has always been (3 minutes, or 1 when the average dropped two levels or more), then one
+// every 30 s. The lowest speed is kept 90 s before the fans go back to Apple. A process still at work stops holding
+// the fans once the chip has been cool for a minute. A change of profile that asks for less comes down the same way;
+// to the Apple profile, one level every 20 s.
 // Never below Apple: if on automatic Apple already spins a fan at least as fast as the curve, it stays with Apple. (Once
 // in manual the curve no longer sees what Apple would want: from then on only the curve counts.)
 // Emergency (for the user "max cooling"): if the instant reading stays ≥105 °C for two readings in a row, maximum
@@ -64,7 +65,17 @@ int profile_index(const char *id) {
 }
 
 enum { NLEVELS = 6, LEVEL_MAX = NLEVELS, HYST = 4, HOLD = 180, HOLD_FAR = 60, HOLD_LAST = 90, STEP = 20, STEP_SLOW = 30, GAP = 30,
-       COOL = 60, MAX_FAILS = 3, HOT_READS = 2, WARM = 5, WARM_MAX_S = 10 };
+       COOL = 60, MAX_FAILS = 3, HOT_READS = 2, FIRST_READS = 2, WARM = 5, WARM_MAX_S = 10 };
+// FIRST_READS: the first step out of Apple's control (level 0 to any level) needs the average to ask for it on this
+// many readings in a row; the second one goes straight to the level it asks for. A short average follows one hot
+// reading too closely: with the aggressive one (~15 s) a 5 s spike moves it by a third of the jump. On 6-7 Dec 2026,
+// 15 hours on that profile, 11 of 23 fan starts came from one or two hot readings (07/12 11:23:37: average 63.5 °C
+// after a reading of 86.1 °C, 11 °C up in one step; the next reading 57.7 °C, the average never back at 62), each
+// with 100-170 s at 2800 rpm and often another start within 5 minutes: four on/off cycles in 20 minutes with the Mac
+// at 1-3 W. Replayed on that history, the 5 starts where the average asked for a single reading do not happen. The
+// price is one reading (5 s) and only there: from level 1 up, the 105 °C rule, silent sensors, the restart and a
+// change of profile react as before, and in DarkWake (State.dark) nothing waits, because that is where macOS leaves
+// the fans still.
 // Who is behind the heat, for the way down (down_wait). DOWN_SLOW: nobody to name (diffuse load, DarkWake, a process
 // that could not be told); DOWN_HOLD: the responsible process is still at work; DOWN_FAST: it is done. DOWN_COOL is
 // never the caller's: it is DOWN_HOLD once the chip has been cool for COOL seconds (down_mode).
@@ -118,6 +129,8 @@ typedef struct {
   int cool;          // it has been for COOL seconds in a row: a process still at work no longer holds the fans
   int land;          // 1 = the profile has no curve (Apple): c only brings the fans down to automatic (use_curve)
   int mode;          // DOWN_*: set by the caller before step()
+  int dark;          // 1 = DarkWake: the first step does not wait for a second reading; set by the caller before step()
+  int rising;        // readings in a row whose average asked to leave level 0 (the first step: FIRST_READS)
   int climbed;       // step() raised the level, or took it from a new curve: the caller looks for who is responsible
   double last;       // time of the last good reading (monotonic clock, counts during sleep too)
   int warm;          // readings collected since the last restart; from WARM on the average is ready
@@ -196,14 +209,17 @@ int down_wait(const State *s) {
   return going ? STEP_SLOW : far ? HOLD_FAR : HOLD;
 }
 
-// The level after this reading, with the average already updated. Up at once, to wherever the average asks. Down one
+// The level after this reading, with the average already updated. Up at once, to wherever the average asks; from
+// level 0 on the second reading in a row that asks (FIRST_READS), straight to that reading's level. Down one
 // level, when the average has asked for less (next_level, with its hysteresis) for the whole wait (down_wait) and the
 // reading of this cycle allows the lower level too: never below what the chip asks for right now. If the average
 // climbs back above the threshold minus the hysteresis the request is over, and a new one starts from scratch.
 // While the request lasts it also counts for how long the average has been low enough for level 0 (cool). On the
 // way down to Apple (land) the reading is not asked: no curve of that profile wants a level for it.
 static int come_down(State *s, float t, double now) {
-  int cand = wanted(s);
+  int cand = wanted(s), first = s->level == 0 && cand > 0 && !s->dark;
+  s->rising = first ? s->rising + 1 : 0;
+  if (first && s->rising < FIRST_READS) { settled(s); return 0; }
   if (cand > s->level) { settled(s); s->last_down = 0; s->climbed = 1; return cand; }
   if (cand == s->level) { settled(s); return cand; }
   if (s->low_since == 0) s->low_since = now;
@@ -220,13 +236,14 @@ static int come_down(State *s, float t, double now) {
 // Returns the level to apply: 0..NLEVELS-1, or LEVEL_MAX for the maximum.
 int step(State *s, float t, double now) {
   if (t < 0) {
-    settled(s);  // a gap in readings interrupts the 3 minutes before stepping down; the 105 °C streak instead stays
+    // A gap in readings interrupts the 3 minutes before stepping down; the 105 °C streak and the first step's stay.
+    settled(s);
     if (++s->fails >= MAX_FAILS) return LEVEL_MAX;
     return s->emergency ? LEVEL_MAX : s->level;
   }
   s->fails = 0;
   if (now - s->last > GAP) {  // wake, or a long gap in readings: restart
-    s->warm = 0; s->wsum = 0; s->wmax = 0; s->wfrom = s->level; s->hot = 0; s->land = 0;
+    s->warm = 0; s->wsum = 0; s->wmax = 0; s->wfrom = s->level; s->hot = 0; s->land = 0; s->rising = 0;
   }
   if (s->warm < WARM) {
     // Restart: the level comes from the average of the first WARM readings. Meanwhile it stays at most at the previous
@@ -466,20 +483,28 @@ int quiet_rules(int quiet, int dark, int act, int has_curve, int manual) {
 }
 
 // --- Keeping the Mac awake while it is hot ------------------------------------------------------------------------
-// From an average of AWAKE_ON up it keeps the Mac awake; it lets go when the average stays under AWAKE_OFF for HOLD
-// seconds in a row. allowed (awake_allowed): without, it lets go at once.
+// Once the average has been at AWAKE_ON or more for AWAKE_AFTER seconds in a row it keeps the Mac awake; it lets go
+// when the average stays under AWAKE_OFF for HOLD seconds in a row. allowed (awake_allowed): without, it lets go at once.
+// AWAKE_AFTER: taken at the first reading at AWAKE_ON, a spike held the Mac awake for the whole HOLD. On 6-7 Dec 2026
+// it was taken 11 times in 15 hours, 6 of them for an average that stayed there 5 to 25 s (06/12 22:07:15, one
+// reading at 70.7 °C, let go at 22:10:32). Idle sleep comes after minutes of idle: 30 s do not let a build slip into it.
 static const float AWAKE_ON = 68, AWAKE_OFF = 64;
+enum { AWAKE_AFTER = 30 };
 // On battery only while the charge is above AWAKE_BATTERY percent (percent < 0 = not known, which is not above): a
 // build must be able to finish with the fans running, but not to empty the battery. Never in DarkWake.
 enum { AWAKE_BATTERY = 20 };
 int awake_allowed(int enabled, int dark, int on_battery, int percent) {
   return enabled && !dark && (!on_battery || percent > AWAKE_BATTERY);
 }
-typedef struct { int active; double low_since; } Awake;
+// hot_since: since when the average has been at AWAKE_ON or more without a break (0 = it is not). It is counted also
+// while not allowed: when the setting or the charger comes back on a chip that has been hot all along, nothing waits.
+typedef struct { int active; double low_since, hot_since; } Awake;
 int awake_step(Awake *a, int allowed, int avg_ok, float avg, double now) {
+  if (!avg_ok || avg < AWAKE_ON) a->hot_since = 0;  // a restart breaks the row: its average starts over
+  else if (a->hot_since == 0) a->hot_since = now;
   if (!allowed) { a->active = 0; a->low_since = 0; return 0; }
   if (!avg_ok) return a->active;  // restart: the average is not there yet, stays as it is
-  if (avg >= AWAKE_ON) { a->active = 1; a->low_since = 0; }
+  if (avg >= AWAKE_ON) { a->low_since = 0; if (now - a->hot_since >= AWAKE_AFTER) a->active = 1; }
   else if (a->active && avg < AWAKE_OFF) {
     if (a->low_since == 0) a->low_since = now;
     if (now - a->low_since >= HOLD) { a->active = 0; a->low_since = 0; }
@@ -1216,6 +1241,49 @@ static int warm_up(State *s, float t, double *now) {  // the WARM readings, 1 s 
   return l;
 }
 
+// The first step out of Apple's control takes two readings in a row (FIRST_READS); everything else reacts as before.
+static void test_first_step(void) {
+  const Curve *m = &MODERATE, *a = &AGGRESSIVE;
+  State s; double now = 0;
+  // 7 Dec 2026, 11:23:37, aggressive: a reading of 86.1 °C takes the average from 52.2 to 63.5 °C, over the first
+  // threshold (62); the next one, 57.7 °C, takes it back under. That started the fans for 106 s: now it does not
+  start(&s, a, now); warm_up(&s, 52.2f, &now); s.climbed = 0;
+  assert(step(&s, 86.1f, now += 5) == 0 && s.avg > 63.4f && s.avg < 63.6f && !s.climbed);
+  assert(step(&s, 57.7f, now += 5) == 0 && s.avg < 62 && FIRST_READS == 2);
+  // a spike, a cool reading, a spike: never two in a row
+  assert(step(&s, 80, now += 5) == 0 && s.avg >= 62 && step(&s, 40, now += 5) == 0 && s.avg < 62);
+  assert(step(&s, 80, now += 5) == 0 && s.avg >= 62 && !s.climbed);
+  // two readings in a row with the average over the threshold: the fans start on the second, and the caller looks
+  // for who is responsible
+  start(&s, a, now); warm_up(&s, 55, &now); s.climbed = 0;
+  assert(step(&s, 80, now += 5) == 0 && s.avg >= 62 && step(&s, 66, now += 5) == 1 && s.climbed);
+  // a big jump: the second reading goes straight to the level it asks for (68.3 °C asked for 3500 rpm, 77.2 for 4300)
+  start(&s, a, now); warm_up(&s, 55, &now);
+  assert(step(&s, 95, now += 5) == 0 && s.avg >= 68 && step(&s, 95, now += 5) == 3);
+  // from the first level up nothing waits: one reading, as always
+  assert(step(&s, 104, now += 5) == 5);
+  start(&s, a, now); warm_up(&s, 63, &now);
+  assert(s.level == 1 && step(&s, 90, now += 5) == 2);
+  // a failed reading between the two does not start the count over (when in doubt, louder)
+  start(&s, a, now); warm_up(&s, 55, &now);
+  assert(step(&s, 80, now += 5) == 0 && step(&s, -1, now += 5) == 0 && step(&s, 70, now += 5) == 1);
+  // in DarkWake nothing waits: that is where macOS leaves the fans still
+  start(&s, m, now); warm_up(&s, 66, &now); s.dark = 1;
+  assert(s.level == 0 && step(&s, 80, now += 5) == 1);
+  // the restart takes the level from its own average, a change of profile from the current one: at once, as before
+  start(&s, m, now);
+  assert(warm_up(&s, 85, &now) == 3);
+  start(&s, m, now); warm_up(&s, 65, &now);
+  assert(s.level == 0);
+  use_curve(&s, a, 0, 0);
+  assert(s.level == 1);
+  // Max cooling and silent sensors do not wait for the average at all
+  start(&s, m, now); warm_up(&s, 50, &now);
+  assert(step(&s, 106, now += 5) == 0 && step(&s, 106, now += 5) == LEVEL_MAX && s.level == 0);
+  start(&s, m, now); warm_up(&s, 50, &now);
+  assert(step(&s, -1, now += 5) == 0 && step(&s, -1, now += 5) == 0 && step(&s, -1, now += 5) == LEVEL_MAX);
+}
+
 static void test_profiles(void) {
   const Curve *m = &MODERATE, *a = &AGGRESSIVE;
   assert(profile_index("low-power") == -1 && profile_index("apple") == 1 && profile_index("high-power") == -1);
@@ -1293,7 +1361,9 @@ static void test_profiles(void) {
     assert(run(&s, 85, 3, &now) == 1 && s.land && step(&s, 85, now += 5) == 0 && !s.land); }
   // then the fans are Apple's; the level is again only what moderate would do, for Power Nap and for the app
   assert(!running_curve(P_APPLE, 0, s.land) && decide(&man, &s, 0, 0, 0, now, &ended) == ACT_APPLE);
-  assert(step(&s, 85, now += 5) == 3 && !s.land && decide(&man, &s, 0, 0, 0, now, &ended) == ACT_APPLE);
+  // (it used to say 3 at the first reading: leaving level 0 now takes two readings in a row, FIRST_READS)
+  assert(step(&s, 85, now += 5) == 0 && step(&s, 85, now += 5) == 3 && !s.land);
+  assert(decide(&man, &s, 0, 0, 0, now, &ended) == ACT_APPLE);
   // a process still at work does not hold that way down (it did, 3 minutes a level, in the first version of it):
   // 20 s a level all the same. With a curve profile chosen halfway the temperature counts again (85 °C is
   // moderate's 4000 rpm: up at once; on a cool chip, down from where they are)
@@ -1482,15 +1552,31 @@ static void test_quiet(void) {
 }
 
 static void test_awake(void) {
-  Awake a = {0, 0};
-  assert(!awake_step(&a, 1, 1, 67.9f, 100) && awake_step(&a, 1, 1, 68, 105));  // from 68 up
-  assert(awake_step(&a, 1, 1, 65, 110) && a.low_since == 0);                   // between 64 and 68 it stays, with no count
+  Awake a = {0}, b = {0};
+  // from 68 up, once the average has been there 30 s in a row. It used to be at the first reading (68 at 105 turned
+  // it on): a spike of one reading then kept the Mac awake for the 3-minute minimum
+  assert(!awake_step(&a, 1, 1, 67.9f, 100) && !awake_step(&a, 1, 1, 68, 105) && AWAKE_AFTER == 30);
+  for (int t = 110; t <= 130; t += 5) assert(!awake_step(&a, 1, 1, 70, t));
+  assert(awake_step(&a, 1, 1, 68, 135));
+  // a spike of 20 s does not take it, and one reading under 68 starts the 30 s over
+  for (int t = 0; t <= 20; t += 5) assert(!awake_step(&b, 1, 1, 80, t + 1000));
+  assert(!awake_step(&b, 1, 1, 67.9f, 1025));
+  for (int t = 1030; t < 1060; t += 5) assert(!awake_step(&b, 1, 1, 80, t));
+  assert(awake_step(&b, 1, 1, 80, 1060));
+  assert(awake_step(&a, 1, 1, 65, 140) && a.low_since == 0);                   // between 64 and 68 it stays, with no count
   assert(awake_step(&a, 1, 1, 63, 200) && awake_step(&a, 1, 1, 63, 379));      // under 64: 3 minutes in a row
   assert(awake_step(&a, 1, 1, 64.5f, 380) && a.low_since == 0);                // climbs back over 64: the count restarts
   assert(awake_step(&a, 1, 1, 60, 400) && awake_step(&a, 1, 1, 60, 579) && !awake_step(&a, 1, 1, 60, 580));
   assert(!awake_step(&a, 1, 1, 66, 600));                                      // off, 66 is not enough to turn it on again
-  assert(awake_step(&a, 1, 1, 90, 605) && awake_step(&a, 1, 0, 0, 610));       // during a restart it stays as it is
-  assert(!awake_step(&a, 0, 1, 90, 615) && !a.active);                         // battery or setting off: at once
+  assert(!awake_step(&a, 1, 1, 90, 605) && !awake_step(&a, 1, 1, 90, 630) && awake_step(&a, 1, 1, 90, 635));
+  assert(awake_step(&a, 1, 0, 0, 640));                                        // during a restart it stays as it is
+  assert(!awake_step(&a, 0, 1, 90, 645) && !a.active);                         // battery or setting off: at once
+  // the 30 s count also while not allowed: allowed again on a chip hot all along, it is taken at once
+  assert(!awake_step(&a, 0, 1, 90, 675) && awake_step(&a, 1, 1, 90, 680));
+  // a restart breaks the 30 s: the average starts over
+  a = (Awake){0};
+  assert(!awake_step(&a, 1, 1, 90, 700) && !awake_step(&a, 1, 1, 90, 725) && !awake_step(&a, 1, 0, 0, 726));
+  assert(!awake_step(&a, 1, 1, 90, 730) && !awake_step(&a, 1, 1, 90, 755) && awake_step(&a, 1, 1, 90, 760));
   // on battery too, but only above 20 %; never in DarkWake or with the setting off; a charge that is not known is not above
   assert(awake_allowed(1, 0, 0, -1) && awake_allowed(1, 0, 1, 21) && awake_allowed(1, 0, 1, 100));
   assert(!awake_allowed(1, 0, 1, 20) && !awake_allowed(1, 0, 1, 0) && !awake_allowed(1, 0, 1, -1));
@@ -2382,6 +2468,7 @@ int main(void) {
   st.profile = P_MODERATE; st.act = ACT_CURVE; st.dark = 1;  // in DarkWake the curve drives
   assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"level\":3,\"curve_level\":3,\"target_rpm\":4000,\"reason\":\"curve\""));
 
+  test_first_step();
   test_profiles();
   test_manual();
   test_quiet();
@@ -2518,8 +2605,8 @@ static void logf_(const char *fmt, ...) {
   if (out == stdout) fflush(out); else if (out != stderr) fclose(out);
 }
 
-static volatile sig_atomic_t stop;
-static void on_signal(int sig) { (void)sig; stop = 1; }
+static volatile sig_atomic_t stop, stop_signal;
+static void on_signal(int sig) { stop_signal = sig; stop = 1; }
 
 // Replaces path entirely: written next to it (tmp) and then renamed, so a reader never finds a half file.
 // With sync it waits for the file and the folder (dir) to be on disk: for whatever must survive a crash right after.
@@ -2973,19 +3060,23 @@ static int battery_percent(void) {
 // lid still puts the Mac to sleep.
 static IOPMAssertionID awake_id;
 static int awake_held;
-static void awake_set(int want) {
+// avg: the average that asks for it (awake_step).
+static void awake_take(float avg) {
   static int failed;
-  if (want && !awake_held) {
-    int bad = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep, kIOPMAssertionLevelOn,
-                                          CFSTR("fancurve: chip is hot"), &awake_id) != kIOReturnSuccess;
-    if (bad && !failed) logf_("cannot keep the Mac awake (assertion refused)");
-    if (!bad) logf_("chip hot: keeping the Mac awake");
-    failed = bad; awake_held = !bad;
-  } else if (!want && awake_held) {
-    IOPMAssertionRelease(awake_id);
-    awake_held = 0;
-    logf_("no longer keeping the Mac awake");
-  }
+  if (awake_held) return;
+  int bad = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep, kIOPMAssertionLevelOn,
+                                        CFSTR("fancurve: chip is hot"), &awake_id) != kIOReturnSuccess;
+  if (bad && !failed) logf_("cannot keep the Mac awake (assertion refused)");
+  if (!bad) logf_("chip hot: keeping the Mac awake (average %.1f °C, %.0f °C or more for %d s)", avg, AWAKE_ON, AWAKE_AFTER);
+  failed = bad; awake_held = !bad;
+}
+// cooled: the average let it go (awake_step). Otherwise the line before says why: sleep, stop, the setting, the battery.
+static void awake_release(int cooled) {
+  if (!awake_held) return;
+  IOPMAssertionRelease(awake_id);
+  awake_held = 0;
+  if (cooled) logf_("no longer keeping the Mac awake (average under %.0f °C for %d s)", AWAKE_OFF, HOLD);
+  else logf_("no longer keeping the Mac awake");
 }
 
 // --- Shared state ------------------------------------------------------------------------------------------------
@@ -3481,7 +3572,7 @@ static void on_power(void *ref, io_service_t svc, uint32_t msg, void *arg) {
           : ftst_stuck && unheld ? "the Mac is going to sleep with Ftst at 1 and a fan NOT held at maximum: NOBODY drives it until wake"
           : ftst_stuck ? "the Mac is going to sleep: Ftst cannot be cleared, fans left in manual at maximum"
           : "the Mac is going to sleep: could NOT give all the fans back to Apple");
-    awake_set(0); awake = (Awake){0, 0};
+    awake_release(0); awake = (Awake){0};
     event(EV_SLEEP, 0);
     write_status("asleep");
     pthread_mutex_unlock(&smc_lock);
@@ -3522,10 +3613,15 @@ static int woke_up(void) {
 // With smc_lock. The active profile is the one of the current source: it changes with a command or by plugging and
 // unplugging the charger. The "profile" command calls it too, so the event comes out in command order and not after the
 // ones that arrived before the next cycle.
-static void follow_profile(void) {
+// moved: the power source has just changed. That gets its own line with the profile it brings, also when it is the
+// same one: on 7 Dec 2026 the log said "(charger)" at 10:30 and "(battery)" at 11:21 with nothing in between.
+static void follow_profile(int moved) {
   int prof = settings.profile[cur_battery];
+  const char *source = cur_battery ? "battery" : "charger", *from = cur_battery ? "charger" : "battery";
+  if (moved && prof == cur_profile) logf_("power source: %s -> %s, profile %s as before", from, source, PROFILE_ID[prof]);
   if (prof == cur_profile) return;
-  logf_("profile %s (%s)", PROFILE_ID[prof], cur_battery ? "battery" : "charger");
+  if (moved) logf_("power source: %s -> %s, profile %s (was %s)", from, source, PROFILE_ID[prof], PROFILE_ID[cur_profile]);
+  else logf_("profile %s (%s)", PROFILE_ID[prof], source);
   if (cur_profile >= 0) event(EV_PROFILE, prof);
   // The speed the curve has the fans at, when it is the curve that drives them: a new profile that asks for less
   // brings them down from there. Not in DarkWake for the Apple profile: the moderate curve runs it there.
@@ -3536,6 +3632,44 @@ static void follow_profile(void) {
 
 static int last_key = -1, dead, was_warming = 1;
 static double last_log, last_scan, last_cycle, last_fans;
+
+// One line when the process behind the heat is named or changes, and when it stops or resumes work: the cycle line
+// says only that there is one. left: the curve has nobody to name now (fans with Apple, DarkWake, restart), which
+// the lines around say. The name is the one of procs-1m.ring (proc_label): printable ASCII, 31 characters at most,
+// after a fixed start, so whoever names a process cannot write a line of this log. These lines stay on the Mac: the
+// app's problem report must not carry them (PROTOCOL.md, "The responsible process").
+static void resp_said(const Resp *r, int left) {
+  static int said;  // 0 nobody, 1 at work, 2 done, 3 exited (done first or not: its exit has a line either way)
+  static char who[PROCS_NAME];
+  int state = r->state == RESP_NONE ? 0 : r->state == RESP_BUSY ? 1 : r->state == RESP_IDLE ? 2 : 3;
+  char label[PROCS_NAME] = "";
+  if (state) proc_label(label, r->name, r->hint);
+  if (state == said && (!state || !strcmp(label, who))) return;
+  if (state == 1) logf_("behind the heat: %s, pid %d, %.0f %% CPU: the fans hold while it is at work", label, r->pid, r->cpu);
+  else if (state == 3) logf_("behind the heat: %s has exited: the fans no longer wait for it", label);
+  else if (state) logf_("behind the heat: %s, pid %d, is done (%.0f %% CPU): the fans no longer wait for it", label, r->pid, r->cpu);
+  else if (!left) logf_(said == 1 ? "behind the heat: nobody to name any more: %s was a short burst"
+                                  : "behind the heat: nobody to name any more: %s is done and nothing else is busy enough", who);
+  said = state; memcpy(who, label, sizeof who);
+}
+
+// The first step that did not come: the average asked to leave Apple's control on one reading and not on the next
+// (FIRST_READS). One line, then at most one every 10 minutes with the count: an average that sits on the threshold
+// crosses it again and again. curve: the curve is what would have started the fans (not manual, a call, the Apple profile).
+static void first_step_said(float t, int curve, double now) {
+  static Repeat spikes;
+  static int asked;
+  static float asked_t, asked_avg;
+  static char asked_key[5];
+  if (s.rising == 1 && !asked) { asked = 1; asked_t = t; asked_avg = s.avg; memcpy(asked_key, which, sizeof asked_key); }
+  if (s.rising == 1 || !asked) return;  // also while a failed reading leaves the question open
+  asked = 0;
+  if (s.level != 0 || warming(&s) || !curve || !repeat_hit(&spikes, now, 600)) return;
+  char more[48];
+  repeat_more(&spikes, now, more, sizeof more);
+  logf_("a reading of %.1f °C (%s) took the average to %.1f °C, the next one back to %.1f °C (first threshold %.0f °C): "
+        "fans not started%s", asked_t, asked_key, asked_avg, s.avg, s.c->thresh[0], more);
+}
 
 // One cycle: reads, decides, drives the fans, writes history, state and log. -1 if the SMC connection cannot be reopened.
 static int cycle(void) {
@@ -3564,9 +3698,10 @@ static int cycle(void) {
     event(EV_QUIET_OFF, 1); energy_due = 1;
   }
   // Source changed during quiet: automatic moves to the new one, and the one left behind resumes its mode.
-  if (quiet.active && was_battery >= 0 && cur_battery != was_battery) energy_due = 1;
+  int moved = was_battery >= 0 && cur_battery != was_battery;
+  if (quiet.active && moved) energy_due = 1;
   was_battery = cur_battery;
-  follow_profile();
+  follow_profile(moved);
   int prof = cur_profile;
   // The way down to Apple ends early, and the Apple profile is then what it always was, when the curve no longer
   // drives the fans (manual, maximum, a call) or none is ours (sleep, macOS took them or spins them faster: they
@@ -3580,18 +3715,21 @@ static int cycle(void) {
   // The processes before the step: when the one behind the heat is done, the fans start coming down in this cycle.
   int sampled = procs_sample();
   if (sampled) resp_sample(&resp, procs, nprocs);
-  s.mode = resp_mode(&resp, dark);
+  s.mode = resp_mode(&resp, dark); s.dark = dark;
   step(&s, t, now);
   const Curve *c = nfans ? running_curve(prof, dark, s.land) : NULL;  // without fans no curve is in charge
   // The curve went up: whoever uses the most CPU now is responsible. And while the fans are up with nobody named,
   // every sampling looks again: a build can start with the fans already there.
   int look = s.climbed || (sampled && resp.state == RESP_NONE);
   s.climbed = 0;
-  if (dark || s.level == 0 || warming(&s) || !procs || procs_dt <= 0) resp.state = RESP_NONE;
+  int left = dark || s.level == 0 || warming(&s) || !procs || procs_dt <= 0;
+  if (left) resp.state = RESP_NONE;
   else if (look) resp_pick(&resp, procs, nprocs);
+  resp_said(&resp, left);
   int ended = EV_NONE, act = decide(&manual, &s, c != NULL, dark, quiet.active, now, &ended);
   if (!nfans) act = ACT_APPLE;  // nothing to put at maximum
   int hush = quiet_rules(quiet.active, dark, act, c != NULL, manual.active);
+  first_step_said(t, c && act == ACT_APPLE && !hush, now);
   int maxc = act == ACT_MAX && s.emergency;
   if (ended == EV_MANUAL_OFF) { logf_("manual ended: time ran out"); event(EV_MANUAL_OFF, 0); }
   if (maxc && !was_maxc) event(EV_MAX_ON, 0);
@@ -3675,9 +3813,13 @@ static int cycle(void) {
   if (!ask_charge) charge_at = 0;
   else if (charge_at == 0 || now - charge_at >= 60) { charge = battery_percent(); charge_at = now; }
   int allowed = awake_allowed(settings.keep_awake, dark, source != 0, charge);
-  if (ask_charge && !allowed && !battery_low) logf_("battery at %d %%: not keeping the Mac awake on battery", charge);
+  if (ask_charge && !allowed && !battery_low) {
+    if (charge < 0) logf_("battery charge not readable: not keeping the Mac awake on battery");
+    else logf_("battery at %d %%: not keeping the Mac awake on battery", charge);
+  }
   battery_low = ask_charge && !allowed;
-  awake_set(awake_step(&awake, allowed, !warming(&s), s.avg, now));
+  if (awake_step(&awake, allowed, !warming(&s), s.avg, now)) awake_take(s.avg);
+  else awake_release(allowed);
 
   // History: one sample per cycle; until the average is ready, the one of the restart readings applies.
   float ac[FAN_MAX_COUNT];
@@ -3701,9 +3843,11 @@ static int cycle(void) {
   }
 
   int warmed = was_warming && !warming(&s);
-  int down = act == ACT_CURVE ? down_mode(&s) : DOWN_SLOW;  // who the fans wait for on the way down: a line when it changes
+  // Who the fans wait for on the way down. Its changes have their own line (resp_said); the one that has none is the
+  // chip that cooled under a process still at work, and that one makes a line here.
+  int down = act == ACT_CURVE ? down_mode(&s) : DOWN_SLOW;
   int landing = act == ACT_CURVE && s.land;
-  int key = down * 1000000 + dark * 100000 + hush * 50000 + landing * 20000 + act * 1000 + (act == ACT_CURVE ? s.level : act == ACT_MANUAL ? manual.percent : 0);
+  int key = (down == DOWN_COOL) * 1000000 + dark * 100000 + hush * 50000 + landing * 20000 + act * 1000 + (act == ACT_CURVE ? s.level : act == ACT_MANUAL ? manual.percent : 0);
   was_warming = warming(&s);
   if (key != last_key || changed || warmed || now - last_log >= 300) {  // on every change and in any case every 5 minutes
     char avg[32], reading[40], desc[64];
@@ -3721,7 +3865,7 @@ static int cycle(void) {
           !hush ? "" : manual.active ? " (quiet: manual suspended)" : " (quiet: curve suspended)",
           landing ? " (profile apple: coming down one level at a time before the fans go back to Apple)" : "",
           down == DOWN_HOLD ? " (the process behind the heat is still at work: holding)"
-          : down == DOWN_FAST ? " (the process behind the heat is done: coming down)"
+          : down == DOWN_FAST && s.low_since > 0 ? " (the process behind the heat is done: coming down)"
           : down == DOWN_COOL ? " (the process behind the heat is still at work, but the chip is cool: coming down)" : "");
     last_key = key; last_log = now;
   }
@@ -3961,7 +4105,7 @@ static const char *command(const Command *c) {
       logf_("profile for %s: %s", c->source ? "the battery" : "the charger", PROFILE_ID[c->profile]);
     }
     if (manual_off(&manual)) { logf_("manual off: a profile was chosen"); event(EV_MANUAL_OFF, 0); }
-    if (cur_profile >= 0) follow_profile();  // before the first cycle the source is not known yet: it takes care of that
+    if (cur_profile >= 0) follow_profile(0);  // before the first cycle the source is not known yet: it takes care of that
     break;
   }
   case CMD_MANUAL:
@@ -4011,7 +4155,7 @@ static const char *command(const Command *c) {
     if (c->seconds) {
       if (quiet_on(&quiet, c->seconds, mono(), wall())) {
         energy_yield[0] = energy_yield[1] = 0;  // a new call owns its source again
-        logf_("quiet for a call: fans to Apple and automatic power mode, until the app renews it");
+        logf_("quiet for a call: fans to Apple and automatic power mode, for %d s unless the app renews it", c->seconds);
         event(EV_QUIET_ON, 0); energy_due = 1;
       }
     } else if (quiet_off(&quiet)) {
@@ -4279,6 +4423,9 @@ int main(int argc, char **argv) {
   // power modes below go through pmset, which can take seconds, and whoever stops us may not wait.
   pthread_mutex_lock(&smc_lock);
   int ok = last_tries(!release_all());  // inside the time launchd gives (ExitTimeOut)
+  // Who asked: launchd and kill send 15, Ctrl-C 2, Ctrl-Z 18. Without sleep notifications the start line said why.
+  // Said only now: a log line is file work (it can rotate the file), and the fans come first.
+  if (stop_signal) logf_("stopping: signal %d", (int)stop_signal);
   for (int f = 0; f < nfans && !ok; f++)
     if (fan_mode(f) != 0) logf_("fan %d: could NOT put it back on automatic, now %s", f, mode_name(f));
   // Ftst left at 1: on exit the fans stay in manual at maximum, not on automatic where nobody drives them.
@@ -4286,7 +4433,7 @@ int main(int argc, char **argv) {
   for (int f = 0; f < nfans && ftst_stuck; f++)
     if (unheld >> f & 1) logf_("Ftst stayed at 1 and fan %d is NOT at maximum: NOBODY drives it. Reboot the Mac", f);
   logf_(ok ? "stopped: fans on automatic" : "stopped with errors: check with 'fans'");
-  awake_set(0);
+  awake_release(0);
   manual_off(&manual); cur_act = ACT_APPLE;
   // Fan handback is complete. Spend at most five more seconds on the active child and any call restore.
   int hushed = quiet_off(&quiet);

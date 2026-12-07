@@ -4,6 +4,8 @@
 # second start; then the SMCs of the other Macs (M4 laptop with Ftst, M1 with one fan, MacBook Air without
 # fans, missing mode key, manual refused, Ftst that does not return to 0, sensors that turn off), quiet
 # during calls with a daemon that dies halfway, the way down with and without a responsible process, on a cool chip and after a profile change ("descent"), the
+# first step out of Apple's control waiting for a second reading, with the lines for a power source that changes and
+# a process named and dropped ("first-step"), the Mac kept awake only after 30 s of heat ("awake-wait"), the
 # one-hour history carried over with a read and an allocation that fail ("ring") and with the daemon killed in the
 # middle ("ringkill", "ringkill2"), the power mode chosen by the user or changed by hand ("energy", then "energy2"
 # after the daemon died), the choice migrated from retired profiles across a stop and a restart, from the settings an older
@@ -34,7 +36,7 @@ cc -O1 -Wall -Wextra -Wno-unused-value -I"$F" -DRUN_DIR="\"$W/run\"" -DDB_DIR="\
 cc -O1 -w -I"$F" -DRUN_DIR="\"$W/o/run\"" -DDB_DIR="\"$W/o/db\"" -DSETTINGS_DIR="\"$W/o/set\"" \
    -DPMSET="\"$W/pmset-fake-o\"" -framework IOKit -o "$W/sim-other" "$F/sim/sim.c" || exit 1
 # quiet2, ringkill2, energy2, release2, choice2, term2 and term3 are the restart after the one before: they start from the folders that left.
-for M in m4 stuck lowtg ftst stuck2 restart m1 air nomode refuse m5x sensors pm-stall pm-timeout pm-stop quiet quiet2 descent ring ringkill ringkill2 energy energy2 release release2 choice choice2 migrate-0 migrate-1 migrate-2 migrate-3 m6 m6mini neo neofan fans10 stop10 term term2 term3 term-owned term-owned-restart no-power-notifications wake-start wake-unsure energy-crash day day-faults errcap errcap-link errcap-dir errcap-small errcap-fallback logcap logcap-fail peer cli cli5; do
+for M in m4 stuck lowtg ftst stuck2 restart m1 air nomode refuse m5x sensors pm-stall pm-timeout pm-stop quiet quiet2 descent first-step awake-wait ring ringkill ringkill2 energy energy2 release release2 choice choice2 migrate-0 migrate-1 migrate-2 migrate-3 m6 m6mini neo neofan fans10 stop10 term term2 term3 term-owned term-owned-restart no-power-notifications wake-start wake-unsure energy-crash day day-faults errcap errcap-link errcap-dir errcap-small errcap-fallback logcap logcap-fail peer cli cli5; do
   case $M in quiet2|ringkill2|energy2|release2|choice2|term2|term3|term-owned-restart) ;; *) rm -rf "$W/o" && mkdir -p "$W/o/run" "$W/o/db" "$W/o/set" || exit 1;; esac
   "$W/sim-other" $M; RC=$?
   cp "$W/o/run/fancurve.log" "$W/$M.log" 2>/dev/null

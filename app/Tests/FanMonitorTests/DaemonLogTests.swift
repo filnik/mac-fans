@@ -264,4 +264,33 @@ struct DaemonLogTests {
             #expect(DaemonLog.isKnown("06/12 09:00:01 history events.ring: \(step) failed (Permission denied), retrying every minute"), "\(step)")
         }
     }
+
+    /// (7 Dec) fancurve's new lines go in the report next to the old ones that older services still write; the lines that
+    /// name the process behind the heat never do.
+    @Test func `old and new daemon lines are known and the process behind the heat stays out`() {
+        let known = [
+            "06/12 09:00:01 chip hot: keeping the Mac awake",
+            "06/12 09:00:01 chip hot: keeping the Mac awake (average 71.2 °C, 68 °C or more for 30 s)",
+            "06/12 09:00:01 no longer keeping the Mac awake",
+            "06/12 09:00:01 no longer keeping the Mac awake (average under 64 °C for 180 s)",
+            "06/12 09:00:01 profile moderate (battery)",
+            "06/12 09:00:01 power source: charger -> battery, profile apple (was moderate)",
+            "06/12 09:00:01 power source: battery -> charger, profile moderate as before",
+            "06/12 09:00:01 a reading of 81.3 °C (Tp01) took the average to 68.4 °C, the next one back to 66.9 °C (first threshold 68 °C): fans not started (3 more times in the last 10 min)",
+            "06/12 09:00:01 stopping: signal 15",
+            "06/12 09:00:01 quiet for a call: fans to Apple and automatic power mode, until the app renews it",
+            "06/12 09:00:01 quiet for a call: fans to Apple and automatic power mode, for 150 s unless the app renews it",
+            "06/12 09:00:01 battery charge not readable: not keeping the Mac awake on battery",
+        ]
+        for line in known { #expect(DaemonLog.isKnown(line), "\(line)") }
+        let private_ = [
+            "06/12 09:00:01 behind the heat: java (Gradle daemon), pid 812, 612 % CPU: the fans hold while it is at work",
+            "06/12 09:00:01 behind the heat: java has exited: the fans no longer wait for it",
+            "06/12 09:00:01 behind the heat: java, pid 812, is done (3 % CPU): the fans no longer wait for it",
+            "06/12 09:00:01 behind the heat: nobody to name any more: java was a short burst",
+            "06/12 09:00:01 behind the heat: nobody to name any more: java is done and nothing else is busy enough",
+        ]
+        for line in private_ { #expect(!DaemonLog.isKnown(line), "\(line)") }
+        #expect(DaemonLog.reportable(private_) == ["(5 other lines omitted)"])
+    }
 }

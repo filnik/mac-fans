@@ -9,6 +9,9 @@ enum AppLog {
     static let subsystem = Bundle.main.bundleIdentifier ?? "dev.neednerd.fanmonitor"
     /// Core Audio: read failures and the microphone's unknown state (S02).
     static let audio = Logger(subsystem: subsystem, category: "audio")
+    /// Calls: the microphone in use and by which app (names from `CallApps`, a fixed list), the question, the answer
+    /// and quiet asked, renewed and ended, each with its reason. Never what the microphone hears: the app never opens it.
+    static let calls = Logger(subsystem: subsystem, category: "calls")
     /// The fan service: install, update, repair, remove, and the automatic update (S01).
     static let service = Logger(subsystem: subsystem, category: "service")
     /// Sparkle's checks, downloads and installs.

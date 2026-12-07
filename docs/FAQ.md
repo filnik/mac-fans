@@ -17,6 +17,7 @@ Each entry is titled by what you see. Back to the [documentation](README.md).
 - [How do I uninstall everything?](#how-do-i-uninstall-everything)
 - [Do my settings survive an update or a reinstall?](#do-my-settings-survive-an-update-or-a-reinstall)
 - [What does Fan Monitor send over the network?](#what-does-fan-monitor-send-over-the-network)
+- [Does Fan Monitor listen to my calls?](#does-fan-monitor-listen-to-my-calls)
 - [Why does it need a service that runs as root?](#why-does-it-need-a-service-that-runs-as-root)
 - [Does it work on an Intel Mac?](#does-it-work-on-an-intel-mac)
 - [Can it damage my Mac, or void the warranty?](#can-it-damage-my-mac-or-void-the-warranty)
@@ -49,8 +50,9 @@ to Applications, open it from there and press **Settings › About › Install�
 - **This build of Fan Monitor is not authorized to change settings.** Only the release from GitHub, or a build a
   source install names, may change the service's settings.
 
-**Solution:** an older service is updated by the app itself after an update, once no call is on and the fans aren't
-set by hand (**Update pending**); if that fails, **Settings › About › Repair**. For the others, install the release from
+**Solution:** an older service is updated by the app itself after an update, once no call is on, the fans aren't
+set by hand and the chip has cooled down, or after 15 minutes of heat (**Update pending**); if that fails,
+**Settings › About › Repair**. For the others, install the release from
 [GitHub Releases](https://github.com/filnik/mac-fans/releases/latest) and approve its service.
 
 ## The panel says "Waiting for approval"
@@ -185,6 +187,17 @@ The service makes no network connections. Temperatures, fan speeds and process n
 
 **Solution:** for no connection at all, choose not to check in the window Sparkle shows on the first launch, and
 keep **Settings › About › Updates › Automatic updates** off.
+
+## Does Fan Monitor listen to my calls?
+
+No. Fan Monitor only checks whether the microphone is in use, and by which browser or call app, from what macOS's
+Core Audio lists. It never opens the microphone, never records and never hears anything: macOS asks for no
+microphone permission and shows no orange dot for it. Its log keeps only the app's name and when the microphone was
+in use, on your Mac.
+
+**Solution:** to stop the questions during calls, **Settings › General › During calls › Quiet the fans › Off**. The
+app still checks whether the microphone is in use, so that the service update and the donation request wait for the
+end of a call.
 
 ## Why does it need a service that runs as root?
 

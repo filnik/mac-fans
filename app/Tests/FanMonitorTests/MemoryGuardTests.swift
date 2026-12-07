@@ -665,19 +665,44 @@ struct CommandScopeTests {
         #expect(stopped([system]).isEmpty)
     }
 
-    @Test func liveEligibilityAcceptsOurSleepCommandAndProtectsAWindowServerClient() throws {
+    /// A sleep command of ours, and what the guard reads of it, for the live eligibility tests.
+    private func withOurSleep(_ body: (GuardProcess) throws -> Void) throws {
         let sleep = Process()
         sleep.executableURL = URL(fileURLWithPath: "/bin/sleep")
         sleep.arguments = ["5"]
         try sleep.run()
         defer { if sleep.isRunning { sleep.terminate() }; sleep.waitUntilExit() }
         var sampler = GuardSampler()
-        let child = try #require(sampler.sample().first { $0.pid == sleep.processIdentifier })
-        #expect(GuardProtection.check(child) == .stoppable)
-        #expect(GuardProtection.check(child) { _ in .inconclusive } == .inconclusive)
-        #expect(GuardProtection.check(child) { _ in .client } == .protected)
+        try body(try #require(sampler.sample().first { $0.pid == sleep.processIdentifier }))
+    }
+
+    /// Runs everywhere: the live checks of a real process, with the WindowServer answer given.
+    @Test func liveEligibilityFollowsTheWindowServerAnswerForOurSleepCommand() throws {
+        try withOurSleep { child in
+            #expect(GuardProtection.check(child) { _ in .headless } == .stoppable)
+            #expect(GuardProtection.check(child) { _ in .inconclusive } == .inconclusive)
+            #expect(GuardProtection.check(child) { _ in .client } == .protected)
+        }
+    }
+
+    /// The premise of the vmmap test: vmmap reads this test process at all. A CI runner may refuse it, which the
+    /// guard takes as no answer and stops nothing (aGUICheckWithoutAnAnswerStopsNothingAndIsAskedAgainFurtherApart).
+    static let vmmapAnswers = WindowServerClient.probe(getpid(), limit: 10) != .inconclusive
+
+    /// vmmap's real answer, with a limit that only bounds a hang: a loaded Mac makes vmmap slow, not wrong.
+    @Test(.enabled(if: CommandScopeTests.vmmapAnswers, "vmmap cannot read processes here"))
+    func liveEligibilityAcceptsOurSleepCommand() throws {
+        try withOurSleep { child in
+            #expect(WindowServerClient.probe(child.pid, limit: 10) == .headless)
+            #expect(GuardProtection.check(child) { WindowServerClient.probe($0, limit: 10) } == .stoppable)
+        }
+    }
+
+    /// The premise: a GUI login session, where CoreGraphics connects this process to WindowServer.
+    @Test(.enabled(if: CommandScopeTests.vmmapAnswers && CGSessionCopyCurrentDictionary() != nil, "no GUI session or no vmmap here"))
+    func liveProbeFindsAWindowServerClient() {
         _ = CGMainDisplayID()
-        #expect(WindowServerClient.probe(getpid()) == .client)
+        #expect(WindowServerClient.probe(getpid(), limit: 10) == .client)
     }
 
     @Test func aGUICheckWithoutAnAnswerStopsNothingAndIsAskedAgainFurtherApart() throws {
@@ -705,7 +730,8 @@ struct CommandScopeTests {
         #expect(chmod(tool, 0o755) == 0)
         let start = ContinuousClock.now
         #expect(WindowServerClient.probe(getpid(), tool: tool, limit: 0.2) == .inconclusive)
-        #expect(ContinuousClock.now - start < .seconds(2))
+        // The tool sleeps 5 s: under 4 s means it was not waited for, however slow the machine.
+        #expect(ContinuousClock.now - start < .seconds(4))
         #expect(WindowServerClient.probe(getpid(), tool: "/usr/bin/false") == .inconclusive)
         #expect(WindowServerClient.probe(getpid(), tool: tool + ".missing") == .inconclusive)
     }

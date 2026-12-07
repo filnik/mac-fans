@@ -20,7 +20,20 @@ Curves (average temperature → rpm; `-1` = each fan's maximum):
 | `moderate` | ~30 s (sample weight 1/6 every 5 s) | 68 75 82 88 94 | Apple 2500 3200 4000 4800 max | one level at a time, see below |
 | `aggressive` | ~15 s (sample weight 1/3 every 5 s) | 62 68 74 80 86 | Apple 2800 3500 4300 5000 max | one level at a time, see below |
 
-- Going up is immediate, to the level the average calls for.
+- Going up is immediate, to the level the average calls for, except for the first step.
+- **The first step needs two readings** (since 7 Dec). Leaving Apple's control, from level 0 to any level, needs
+  the average to call for it on two readings in a row; the second one goes straight to the level it calls for. A
+  short average follows one hot reading too closely: with `aggressive`, in 15 hours, 11 of 23 fan starts came from
+  one or two hot readings (average 63.5 °C after a reading of 86.1 °C, the next one 57.7 °C), each with 100-170 s
+  at 2800 rpm. It costs one reading (5 s), and only there:
+  - from level 1 up, max cooling, failed sensors, the level a restart takes from its five readings and the one a
+    profile change takes from the average react as before;
+  - in Power Nap (`dark`) nothing waits: that is where macOS leaves the fans still;
+  - a failed reading between the two does not start the count over.
+
+  The status does not show the wait: `level` is 0 for one more reading. When the second reading does not call for
+  it, the log says `a reading of 86.1 °C (TVD0) took the average to 63.5 °C, the next one back to 61.6 °C (first
+  threshold 62 °C): fans not started`, at most once every 10 minutes, with the count of the others.
 - Coming down is one level at a time, never a jump (it used to be one wait and then straight to the level asked
   for, from max to Apple in one step). A request to come down starts when the average is at least 4 °C
   (`hysteresis`) below the current level's threshold, and is cancelled if the average rises above threshold − 4 °C.
@@ -57,6 +70,14 @@ Curves (average temperature → rpm; `-1` = each fan's maximum):
   - A new climb with another name busier than 150 % names that one; with none, the one from before stays while it
     is still at work.
   - Nobody is named in Power Nap, with the fans at Apple's level, or before the second sampling.
+  - The log names it on lines of its own, when it is chosen or changes and when it stops or resumes work:
+    `behind the heat: java (Gradle daemon), pid 4242, 812 % CPU: the fans hold while it is at work`, then `… is
+    done (3 % CPU): the fans no longer wait for it`, `… has exited: …` (also after `is done`), or `behind the heat: nobody to name any
+    more: …` after a burst or a new climb with nobody busy enough. The name is written as in `procs-1m.ring`:
+    printable ASCII, at most 31 characters. The cycle line keeps saying only that there is one (`(the process
+    behind the heat is still at work: holding)`), and says `(… is done: coming down)` only while the average
+    asks for a lower level. Like the rings, the `behind the heat` lines stay on the Mac: Report a Problem must
+    not carry them.
   - Max cooling, failed sensors, quiet and manual do not look at any of this.
 
 - `moderate` and `aggressive` keep every safety rule: never below Apple, max cooling (internally "emergency": ≥105 °C
@@ -74,7 +95,8 @@ Curves (average temperature → rpm; `-1` = each fan's maximum):
 - One profile for the power adapter (`ac`) and one for the battery (`battery`); the default is `moderate` for both,
   so the curve also runs on battery unless the user picks an Apple profile. The active one follows the
   current power source (IOPSGetProvidingPowerSourceType), checked every cycle; a source that cannot be read counts
-  as the power adapter here.
+  as the power adapter here. A change of source is logged with the profile it brings, also when that is the same
+  one: `power source: charger -> battery, profile aggressive as before`, or `… profile moderate (was aggressive)`.
 - **A change of profile comes down one level at a time too**, by a `profile` command or with the power source
   (since 7 Dec; the new curve's level used to apply at once: from 5000 rpm with `aggressive` to Apple in one step,
   on a chip at 58 °C that `moderate` leaves to Apple). When the curve is driving the fans, the new curve starts
@@ -221,6 +243,8 @@ fallback and retries. Only then may it spend up to five seconds finishing energy
 the modes and restores the user's choice or the saved mode. A child still active at the stop deadline is
 killed. Unconfirmed work survives for restart or uninstall. The app's Remove waits for fan handback first,
 then checks the settings for unfinished energy work. A crash or power loss leaves the same durable settings.
+Once the fans are handed back, and not before (a log line is file work), the log says who asked, `stopping:
+signal 15` (15 from launchd or `kill`, 2 Ctrl-C, 18 Ctrl-Z), and then `stopped: fans on automatic`.
 
 If sleep notification registration fails at startup, the daemon runs its normal fan handback and exits with an
 error so launchd can retry. It enters the control loop only after registration succeeds.
@@ -296,8 +320,12 @@ The daemon finds out what the SMC of this Mac offers; it never writes a key it h
 
 ## Keep the Mac awake while hot
 
-Setting `keep_awake`, on by default. While the average is ≥ 68 °C, fancurve holds an `IOPMAssertion` of type
-`PreventUserIdleSystemSleep` named "fancurve: chip is hot". It releases it when the average stays below 64 °C for 3
+Setting `keep_awake`, on by default. Once the average has been ≥ 68 °C for 30 s in a row, fancurve holds an
+`IOPMAssertion` of type `PreventUserIdleSystemSleep` named "fancurve: chip is hot". (Since 7 Dec; it used to take
+it at the first such reading, and a spike of one reading then kept the Mac awake for the 3-minute minimum: 6 of
+the 11 times it was taken in 15 hours.) The 30 s also count while it may not be taken (setting off, battery low,
+Power Nap), so when that ends on a chip that has been hot all along nothing waits; a restart of the average (wake,
+a gap in readings) starts them over. It releases it when the average stays below 64 °C for 3
 minutes or when the setting is turned off. The display still sleeps. Applies with every profile. It is released
 before the Mac sleeps and is not taken during a DarkWake (Power Nap), only after a full wake: a Mac closed while hot
 must be able to go back to sleep.
@@ -417,7 +445,7 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
   process; when it has exited, of another with its name if there is one, else its last `pid`. It is there the whole
   time the fans are up, not only while a drop is pending. `name` is a process name like those of `procs`: whatever
   the app does with those before showing or sending them (Report a Problem) applies to this one too. The daemon's
-  log never names the process.
+  log names it as well, on its `behind the heat` lines (see Profiles): the same applies to those.
 - `energy_override.<source>` is null, or a call on the source in use with `by: "quiet"`, the mode `after`
   the call, `released` (an external change released the source), and an optional user `choice`.
 - `energy_mode_pending` is optional for older clients and daemons. For each of `ac` and `battery` it

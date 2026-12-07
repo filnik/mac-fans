@@ -5,7 +5,8 @@
 //   line   one request, as the bytes a client sends: whole, in pieces, from root, from the app and from a stranger
 //   sock   a script of many clients: connect, send, answer the challenge, stall, close, exec, time passing, the
 //          signature check answering early, late or never (format: t_sock below)
-//   procs  process names, paths and arguments, which any user chooses: java_hint, claude_name, the JSON, the ring record
+//   procs  process names, paths and arguments, which any user chooses: java_hint, claude_name, the JSON, the ring record,
+//          the log lines that name the process behind the heat
 //   text   the settings file and pmset's output
 //   ring   a history file found on disk: ring_open, ring_grow, events_last
 // Every new socket command gets a corpus entry in line/ and its canonical form in canonical() below.
@@ -670,7 +671,9 @@ static void t_procs(const uint8_t *d, size_t n) {
   for (int round = 0; round < 4; round++) {
     int m = count - round > 0 ? count - round : 0;
     resp_pick(&r, table, m);
+    resp_said(&r, 0);  // the log names it, from the same label as the ring's
     resp_sample(&r, table, m);
+    resp_said(&r, 0);
     if (strlen(r.name) > 32) fz_fail("a responsible process name of %zu bytes", strlen(r.name));
   }
   // What goes to disk and to every user: the ring record, the "procs" reply, the status file.

@@ -49,7 +49,9 @@ A new version of the app usually brings a new `fancurve`, and updating the app u
 update to press. Once per launch the updated app stops the old service and starts the one inside it; macOS has the
 fans in between. It does this whether **Automatic updates** is on or off, since you installed the app and the
 service is part of it, and it waits while the microphone is in use or a call is quiet, and while the fans are set by
-hand, so neither is cut short. Meanwhile the section says **Update pending**.
+hand, so neither is cut short. It also waits while the chip is hot or the service runs the fans above Apple's own
+speed, so that macOS doesn't have them during a build or a render, for 15 minutes at most: then it updates anyway.
+Meanwhile the section says **Update pending**.
 
 Right after the old service goes, macOS may refuse the new one for a few seconds: the app tries again for about
 10 seconds. If the update still fails, the section says why and offers **Repair**, which does the same step again.

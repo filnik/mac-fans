@@ -47,10 +47,11 @@ you chose for Fan Monitor in System Settings › Notifications: **Persistent** k
 **Settings › General › Sleep › Keep the Mac awake while it's hot**, on by default.
 
 A Mac that goes to idle sleep in the middle of a long build wakes for Power Nap, where macOS keeps the fans quiet,
-and overheats. So while the average temperature is 68 °C or more, `fancurve` keeps the Mac from going to idle sleep;
-Overview says **Keeping the Mac awake while it's hot**. The display still sleeps, and closing the lid still puts the
-Mac to sleep. It lets go once the temperature has been below 64 °C for 3 minutes, or when you turn the setting off.
-It applies with every profile.
+and overheats. So once the average temperature has been 68 °C or more for 30 seconds, `fancurve` keeps the Mac from
+going to idle sleep; Overview says **Keeping the Mac awake while it's hot**. A shorter spike doesn't count: it used
+to keep the Mac awake for 3 minutes. The display still sleeps, and closing the lid still puts the Mac to sleep. It
+lets go once the temperature has been below 64 °C for 3 minutes, or when you turn the setting off. It applies with
+every profile.
 
 On battery it works only while the charge is above 20%. At 20% or less, or when the charge can't be read, it pauses
 and the panel says why.

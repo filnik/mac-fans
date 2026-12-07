@@ -88,11 +88,130 @@ struct AppUpdatesTests {
 
     @MainActor @Test func `the store remembers when it sent manual and no other command`() {
         let store = MonitorStore(sample: { _ in SMCSample() }, detector: SilentDetector(), client: DaemonClient(path: "/dev/null"),
-                                 loadStatus: { _ in nil })
+                                 loadStatus: { _, _ in nil })
         store.actions.backToProfile()
         store.actions.setKeepAwake(true)
         #expect(store.manualSent == nil)
         store.actions.setManual(40, .choice(.untilSwitchBack))
         #expect(abs(store.manualSent?.timeIntervalSinceNow ?? 60) < 5)
+    }
+
+    @Test func `a hot chip holds the automatic update back for 15 min at most`() throws {
+        let app = AppVersion(version: "1.1", build: 4), now = Samples.now
+        var service = try #require(Samples.status(Samples.v2())?.v2)
+        service.service = .init(version: "1.0", build: 9)
+        func wait(hotFor minutes: Double?) -> ServiceUpdateWait? {
+            service.serviceUpdateWait(callIdle: true, app: app, hotSince: minutes.map { now.addingTimeInterval(-$0 * 60) }, now: now)
+        }
+        #expect(wait(hotFor: nil) == nil)
+        #expect(wait(hotFor: 0) == .heat && wait(hotFor: 14.9) == .heat)
+        #expect(wait(hotFor: 15) == nil && wait(hotFor: 120) == nil)
+        // A clock set back does not hold it for hours, and the other waits come first.
+        #expect(wait(hotFor: -120) == nil && wait(hotFor: -1) == .heat)
+        service.manual.active = true
+        #expect(wait(hotFor: 1) == .manual)
+        service.manual.active = false
+        service.service = .init(version: "1.1", build: 4)
+        #expect(wait(hotFor: 1) == .notOlder)
+    }
+
+    @Test func `the heat hold starts at the first hot status and ends at the first cool one`() {
+        var hold = HeatHold()
+        let start = Samples.now
+        #expect(hold.update(hot: false, now: start) == nil)
+        #expect(hold.update(hot: true, now: start) == start)
+        #expect(hold.update(hot: true, now: start + 600) == start)
+        #expect(hold.update(hot: false, now: start + 601) == nil)
+        #expect(hold.update(hot: true, now: start + 700) == start + 700)
+    }
+
+    @Test func `fans above Apple or a hot average hold the update and a cool chip on Apple does not`() {
+        let cool: [String: Any] = ["average": 55.0, "reading": 75.0, "level": 0, "curve_level": 0, "target_rpm": 0]
+        #expect(Samples.status(Samples.v2(cool))?.heatHoldsServiceUpdate == false)
+        // The 10:30 update of 7 Dec: a build, the fans at 4,300 rpm and the chip near 83 °C.
+        #expect(Samples.status(Samples.v2(["average": 83.0, "level": 3]))?.heatHoldsServiceUpdate == true)
+        #expect(Samples.status(Samples.v2(cool.merging(["level": 1]) { $1 }))?.heatHoldsServiceUpdate == true)
+        #expect(Samples.status(Samples.v2(cool.merging(["average": 68.0]) { $1 }))?.heatHoldsServiceUpdate == true)
+        #expect(Samples.status(Samples.v2(cool.merging(["reason": "emergency"]) { $1 }))?.heatHoldsServiceUpdate == true)
+        let warming = cool.merging(["average": NSNull(), "reading": 70.0, "warming": true]) { $1 }
+        #expect(Samples.status(Samples.v2(warming))?.heatHoldsServiceUpdate == true)
+    }
+
+    /// An older service, cool or hot, and the decision's inputs around it.
+    private static let app = AppVersion(version: "1.1", build: 4)
+    private static var cool: [String: Any] {
+        ["average": 55.0, "reading": 60.0, "level": 0, "curve_level": 0, "service": ["version": "1.0", "build": 9]]
+    }
+    private func inputs(_ changes: [String: Any] = [:], fromBeforeWake: Bool = false, callIdle: Bool = true) -> ServiceUpdateDecision.Inputs {
+        ServiceUpdateDecision.Inputs(
+            link: .needsUpdate, status: Samples.status(Samples.v2(Self.cool.merging(changes) { $1 })), fromBeforeWake: fromBeforeWake,
+            callIdle: callIdle, app: Self.app)
+    }
+
+    @Test func `the update decision starts on a cool idle older service and says why it waits otherwise`() {
+        var decision = ServiceUpdateDecision()
+        let now = Samples.now
+        let first = decision.step(inputs(), now: now)
+        #expect(first.line == nil && first.start)
+        let hot = decision.step(inputs(["average": 83.0, "level": 3]), now: now)
+        #expect(hot.line == "automatic service update waits: the fans are above Apple's speed or the chip is hot, up to 15 min (level 3, average 83.0 °C)")
+        #expect(!hot.start)
+        // Said once while it lasts; after the cap it goes ahead, and says so once.
+        let again = decision.step(inputs(["average": 84.0, "level": 3]), now: now + 60)
+        #expect(again.line == nil && !again.start)
+        let after = decision.step(inputs(["average": 84.0, "level": 3]), now: now + StatusV2.heatCap)
+        #expect(after.line == "automatic service update goes ahead: still hot after 15 min of waiting" && after.start)
+    }
+
+    @Test func `nothing is decided on the status from before the sleep and the wake starts the heat hold again`() {
+        var decision = ServiceUpdateDecision()
+        let now = Samples.now, hot: [String: Any] = ["average": 83.0, "level": 3]
+        let stale = decision.step(inputs(fromBeforeWake: true), now: now)
+        #expect(stale.line == nil && !stale.start)
+        _ = decision.step(inputs(hot), now: now)
+        #expect(decision.heat.since == now)
+        decision.wake()
+        #expect(decision.heat.since == nil)
+        // Hot again after a night asleep: the 15 minutes count from the wake, not from before the sleep.
+        let morning = decision.step(inputs(hot), now: now + 8 * 3600)
+        #expect(!morning.start)
+        #expect(decision.heat.since == now + 8 * 3600)
+        let allowed = decision.allows(nil, callIdle: true, manualSent: nil, app: Self.app, now: now + 8 * 3600)
+        #expect(!allowed)
+    }
+
+    @Test func `the update decision text names the link and each wait`() {
+        func text(_ link: DaemonLink, _ wait: ServiceUpdateWait? = nil, hot: Bool = false, readable: Bool = true, inCall: Bool = false) -> String {
+            ServiceUpdateDecision.text(link: link, wait: wait, hotSince: hot ? Samples.now : nil, microphoneReadable: readable, inCall: inCall)
+        }
+        #expect(text(.ready) == "not needed: the service is up to date")
+        #expect(text(.notRunning) == "not possible: the service is not running")
+        #expect(text(.outdated) == "not possible: the service predates status version 2, Repair updates it")
+        #expect(text(.needsUpdate) == "" && text(.needsUpdate, hot: true) == "goes ahead: still hot after 15 min of waiting")
+        #expect(text(.needsUpdate, .call, readable: false) == "waits: the microphone could not be read")
+        #expect(text(.needsUpdate, .call, inCall: true) == "waits: a call, the microphone is in use")
+        #expect(text(.needsUpdate, .call) == "waits: a call, ending once the microphone has been free for 15 s")
+        #expect(text(.needsUpdate, .quiet) == "waits: quiet is on" && text(.needsUpdate, .noStatus) == "waits: no status from the service")
+    }
+
+    @Test func `no decision is logged before the first microphone reading`() {
+        var decision = ServiceUpdateDecision()
+        var first = inputs(callIdle: false)
+        first.microphoneRead = false
+        let said = decision.step(first, now: Samples.now)
+        #expect(said.line == nil && !said.start)
+    }
+
+    @Test func `the automatic update stays quiet while an update is at work and says why it skips otherwise`() {
+        func gate(activity: ServiceModel.Activity? = nil, attempted: Bool = false, embedded: Bool = true) -> ServiceController.AutomaticGate {
+            ServiceController.automaticGate(
+                embedded: embedded, activity: activity, attempted: attempted, state: .enabled, canInstall: true, legacy: false)
+        }
+        #expect(gate() == .go)
+        // 7 Dec 11:21: "skipped: already tried since the app started" was logged during the update itself.
+        #expect(gate(activity: .updating, attempted: true) == .quiet)
+        #expect(gate(activity: .removing) == .skip("another step on the service is at work (removing)"))
+        #expect(gate(attempted: true) == .skip("it ran once since the app started and did not bring the new service; Repair tries again"))
+        #expect(gate(embedded: false) == .skip("the service is not in the bundle"))
     }
 }

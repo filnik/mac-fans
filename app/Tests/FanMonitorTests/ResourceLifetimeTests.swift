@@ -58,8 +58,9 @@ final class SilentDetector: CallDetecting {
 
 @MainActor
 struct ResourceLifetimeTests {
+    /// The deadline only bounds a hang: a loaded CI runner took 2.7 s for what takes milliseconds here.
     private func waitUntil(_ condition: () async -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(20)
         while !(await condition()) {
             try #require(ContinuousClock.now < deadline, "timed out waiting for fixture")
             try await Task.sleep(for: .milliseconds(1))
@@ -142,7 +143,7 @@ struct ResourceLifetimeTests {
         let samples = WaitingRings()
         let store = MonitorStore(sample: { _ in _ = await samples.short(in: URL(fileURLWithPath: "/")); return SMCSample() },
                                  detector: SilentDetector(), client: DaemonClient(path: "/dev/null"),
-                                 loadStatus: { _ in nil })
+                                 loadStatus: { _, _ in nil })
         store.start()
         try await waitUntil { await samples.shortReads > 0 }
         for i in 0..<40 {
@@ -160,7 +161,7 @@ struct ResourceLifetimeTests {
         await worker?.apply(GuardSettings(warnAll: true), revision: 1)
         try await Task.sleep(for: .milliseconds(50))
         worker = nil
-        #expect(observed.value == nil)
+        try await waitUntil { observed.value == nil }
         await observed.value?.apply(GuardSettings(), revision: 2)
     }
 
@@ -172,29 +173,30 @@ struct ResourceLifetimeTests {
         try await waitUntil { (probe.value?.outstanding ?? 0) > 0 }
         controller = nil
         token = nil
-        try await Task.sleep(for: .milliseconds(30))
-        #expect(probe.value == nil)
+        try await waitUntil { probe.value == nil }
     }
 
     @Test func sleepingMonitorReleasesStore() async throws {
         var store: MonitorStore? = MonitorStore(sample: { _ in SMCSample() }, detector: SilentDetector(),
-                                                loadStatus: { _ in nil })
+                                                loadStatus: { _, _ in nil })
         let observed = WeakReference(store)
         store?.start()
         try await waitUntil { store?.history.samples.isEmpty == false }
         store = nil
-        try await Task.sleep(for: .milliseconds(30))
-        #expect(observed.value == nil)
+        try await waitUntil { observed.value == nil }
     }
 
     @Test func slowRingReadsCoalesce() async throws {
         let rings = WaitingRings()
         let store = MonitorStore(sample: { _ in SMCSample() }, detector: SilentDetector(), rings: rings,
-                                 client: DaemonClient(path: "/dev/null"), loadStatus: { _ in nil })
+                                 client: DaemonClient(path: "/dev/null"), loadStatus: { _, _ in nil })
         store.setPanelOpen(true)
         for i in 1...40 {
             await store.tick(now: Date.now.addingTimeInterval(Double(i * 61)))
         }
+        // Both reads start whatever the speed; the pause gives a second read, if coalescing broke, time to show.
+        try await waitUntil { await rings.shortReads >= 1 }
+        try await waitUntil { await rings.longReads >= 1 }
         try await Task.sleep(for: .milliseconds(30))
         #expect(await rings.shortReads == 1)
         #expect(await rings.longReads == 1)

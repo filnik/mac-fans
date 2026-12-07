@@ -42,6 +42,17 @@
 enum { SPEED = 20 };
 static volatile float sim_temp = 50;
 static volatile int sim_fail, sim_battery, sim_assertions, sim_smc_writes;
+// Set before a stop: the fan writes from then on, and how many came after the log said who stopped the daemon.
+static volatile int sim_stop_watch, sim_stop_writes, sim_stop_late;
+static int stop_said(void) {
+  char tail[2048] = "";
+  FILE *f = fopen(RUN_DIR "/fancurve.log", "r");
+  if (!f) return 0;
+  if (fseek(f, -(long)(sizeof tail - 1), SEEK_END)) rewind(f);
+  tail[fread(tail, 1, sizeof tail - 1, f)] = 0;
+  fclose(f);
+  return strstr(tail, "stopping: signal") != NULL;
+}
 static volatile long sim_smc_calls;  // every call to the SMC (what IOKit would get)
 static volatile int sim_fans = -1;   // >= 0: FNum says so, and the keys of the fans from there on do not exist
 // The other Macs (sim/run.sh tries them one at a time): which fake SMC, and its faults.
@@ -499,6 +510,7 @@ static int sim_smc(const void *vin, void *vout) {
   }
   if (in->data8 == SMC_WRITE) {
     sim_smc_writes++;
+    if (sim_stop_watch && fan) { sim_stop_writes++; sim_stop_late += stop_said(); }
     if (sim_stop_at_write && fan) {
       sim_stop_at_write = 0; stop = 1;
       pthread_mutex_lock(&vt_lock); sim_stop_at = vt_now; pthread_mutex_unlock(&vt_lock);
@@ -1060,6 +1072,8 @@ static void test_quiet(void) {
   CHECK(has("\"quiet\":{\"active\":true,\"until\":18") && has("\"type\":\"quiet_on\"") && has("\"profile\":\"aggressive\""));
   CHECK(strstr(settings_file(), "profile_ac=aggressive\n") && strstr(status, "saved_powermode_ac=2\n"));
   CHECK(strstr(read_file(RUN_DIR "/pm_log"), "-c powermode 0 saved:saved_powermode_ac=2 ") && read_file(RUN_DIR "/pm_ac")[0] == '0');
+  // (the line said "until the app renews it", the opposite of what happens)
+  CHECK(logged("quiet for a call: fans to Apple and automatic power mode, for 150 s unless the app renews it") == 1);
   CHECK(logged("quiet for a call") == 1 && logged("(quiet: curve suspended)") == 1);
   // 3. renewed every 100 s: after 300 s it is still there (it would last 150), without restarting and without extra cycles
   for (int i = 0; i < 3; i++) { wait_s(100); CHECK(!strcmp(ask("quiet 150"), "ok\n")); }
@@ -1641,9 +1655,14 @@ static void term(pthread_t th) { kill(getpid(), SIGTERM); pthread_join(th, NULL)
 static void test_term(pthread_t th) {
   wait_s(12);
   CHECK(!strcmp(ask("energy-mode all 2"), "ok pending\n")); wait_s(4);
-  size_t writes = pm_sets(); term(th);
+  CHECK(md(0) == 1 && md(1) == 1);  // at 90 °C the curve drives the fans: the stop has something to hand back
+  size_t writes = pm_sets(); sim_stop_watch = 1; term(th);
   CHECK(pm_is('2', '2') && keys_are("-1", "-1", "2", "2") && writes == pm_sets());
   CHECK(has("\"state\":\"stopped\"") && md(0) == 0 && md(1) == 0);
+  CHECK(logged("stopping: signal 15") == 1 && logged("stopped: fans on automatic") == 1);  // the stop says who asked
+  // ...after the fans are back with Apple: no fan write comes after that line (it was written first, file work
+  // ahead of the handback)
+  CHECK(sim_stop_writes >= 2 && sim_stop_late == 0);
 }
 static void test_term2(pthread_t th) {
   wait_s(12);
@@ -1754,7 +1773,9 @@ static void test_descent(pthread_t th) {
   // 1. a build heats the chip: maximum, and the state names the process that was using the most CPU when the curve climbed
   sim_proc(0, "sim-build", 6); sim_proc(1, "sim-helper", 0.3); sim_temp = 95; wait_s(40);
   CHECK(md(0) == 1 && tg(0) == 5700 && tg(1) == 6100 && has(BUSY) && has("\"busy_cpu\":150"));
-  CHECK(logged("still at work: holding") >= 1 && !logged("sim-build"));  // the log says why, never who
+  // The log said why and never who: it now names the process, pid and CPU, once, when it is chosen.
+  CHECK(logged("still at work: holding") >= 1);
+  CHECK(logged("behind the heat: sim-build, pid 900000, 600 % CPU: the fans hold while it is at work") == 1);
   // 2. a cooler phase of the build, the process still at work: the fans hold. 3 minutes later one level goes, only one.
   // (At 60 °C: it was 50, where the chip is now cool enough to let go of the hold, point 11c. Aggressive's first
   // threshold less the hysteresis is 58 °C: above it the hold is what it was.)
@@ -1767,6 +1788,7 @@ static void test_descent(pthread_t th) {
   // to 50 °C here, as it had at point 2 before: at 60 the fans would stay on aggressive's first step.)
   sim_proc(0, "sim-build", 0.02); sim_temp = 50; wait_s(17);
   CHECK(tg(0) == 4300 && has(DONE) && logged("is done: coming down") == 1);
+  CHECK(logged("behind the heat: sim-build, pid 900000, is done (2 % CPU): the fans no longer wait for it") == 1);
   wait_s(20); CHECK(tg(0) == 3500);
   wait_s(20); CHECK(tg(0) == 2800 && tg(1) == 2800 && has("\"down_to_rpm\":0,\"down_hold\":90,") && has(DONE));
   wait_s(80); CHECK(md(0) == 1 && tg(0) == 2800);
@@ -1777,12 +1799,16 @@ static void test_descent(pthread_t th) {
   CHECK(tg(0) == 5700 && has(BUSY));
   sim_proc(0, "sim-build", -1); wait_s(60);
   CHECK(tg(0) == 5700 && has(DONE) && has("\"down_in\":null"));
+  // its own line says it exited; the cycle line no longer says "coming down" at a maximum the average still asks for
+  CHECK(logged("behind the heat: sim-build has exited: the fans no longer wait for it") == 1);
+  CHECK(!logged("maximum (heavy load), rpm 5700/6100 (the process behind the heat is done: coming down)"));
   sim_temp = 50; wait_s(12);
   CHECK(tg(0) == 5000);
   wait_s(20); CHECK(tg(0) == 4300);
   // 5. the heat comes back halfway down: up at once, as always. Nobody is busy now: nobody to name
   sim_temp = 95; wait_s(30);
   CHECK(tg(0) == 5700 && has(NOBODY));
+  CHECK(logged("behind the heat: nobody to name any more: sim-build is done and nothing else is busy enough") == 1);
   // 6. and with nobody to name the way down is the slower one: 1 minute at maximum as before, then a level every 30 s
   sim_temp = 50; wait_s(50);
   CHECK(tg(0) == 5700 && has("\"down_to_rpm\":5000,\"down_hold\":60,") && has(NOBODY));
@@ -1922,6 +1948,8 @@ static void test_descent(pthread_t th) {
   CHECK(sim_assertions == 1 && has("\"keep_awake_blocked\":null"));
   sim_charge = -1; wait_s(65);  // a charge that cannot be read is not above 20 %
   CHECK(sim_assertions == 0 && has("\"keep_awake_blocked\":\"battery_low\""));
+  // (it said "battery at -1 %")
+  CHECK(logged("battery charge not readable: not keeping the Mac awake on battery") == 1 && !logged("battery at -1"));
   sim_battery = 0; wait_s(7);   // on the charger the battery does not matter
   CHECK(sim_assertions == 1 && has("\"keep_awake_blocked\":null"));
   sim_charge = 10; sim_battery = 1; wait_s(7);  // unplugged at 10 %: read at once, not a minute later
@@ -1967,6 +1995,113 @@ static void test_descent(pthread_t th) {
       if (ev_type_arg(b, i) == 6 * 256) { plain += ev_type_arg(b, i + 1) == 7 * 256; never += ev_type_arg(b, i + 1) == 7 * 256 + 1; }
     CHECK(plain == 1 && never == 1);
   }
+}
+
+// Waits, a second at a time, for the cycle that takes this reading: the next one comes 5 s after it.
+static void until_reading(const char *reading) {
+  for (int i = 0; i < 8 && !has(reading); i++) wait_s(1);
+}
+
+// The first step out of Apple's control waits for a second reading in a row (FIRST_READS); the rest reacts as it
+// did. Aggressive profile on both sources, as in the history this comes from (6-7 Dec 2026). Then the lines the log
+// did not have: a power source that changes, a process named and dropped, who stopped the daemon.
+static void test_first_step(pthread_t th) {
+  wait_s(12);
+  CHECK(!strcmp(ask("profile ac aggressive"), "ok\n") && !strcmp(ask("profile battery aggressive"), "ok\n"));
+  wait_s(60);
+  // 1. one hot reading: the average goes from 50 to 63.3 °C, over the first threshold (62), and the next reading
+  // takes it back. The fans used to start there, for 90 s at least: now nothing is written, and the log says why
+  sim_temp = 90; until_reading("\"reading\":90.0"); sim_temp = 50;
+  CHECK(md(0) == 0 && md(1) == 0 && has("\"level\":0") && has("\"average\":63.3"));
+  wait_s(7);
+  CHECK(md(0) == 0 && sim_smc_writes == 0 && has("\"level\":0"));
+  CHECK(logged("a reading of 90.0 °C (Tp01) took the average to 63.3 °C, the next one back to 58.9 °C (first threshold 62 °C): fans not started") == 1);
+  // again two minutes later: nothing still, and no second line within 10 minutes
+  wait_s(120);
+  sim_temp = 90; until_reading("\"reading\":90.0"); sim_temp = 50; wait_s(180);
+  CHECK(md(0) == 0 && sim_smc_writes == 0 && logged("fans not started") == 1);
+  // 2. two readings in a row: at 66 °C the average passes 62 on the fourth reading (62.8) and the fans start on the
+  // fifth (63.9). They used to start on the fourth
+  sim_temp = 66; wait_s(40);
+  CHECK(md(0) == 1 && tg(0) == 2800 && tg(1) == 2800 && logged("average 63.9 °C, reading 66.0 °C (Tp01) -> 2800 rpm") == 1);
+  CHECK(!logged("average 62.8 °C, reading 66.0 °C (Tp01) -> 2800 rpm"));
+  sim_temp = 50; wait_s(200);
+  CHECK(md(0) == 0 && has("\"level\":0"));
+  // 3. a big jump: 95 °C takes the average to 65 and then to 75 °C. Nothing on the first reading, and the second
+  // goes straight to its own level, 4300 rpm, not through 2800 (it used to be 2800, then 4300)
+  int low = logged("-> 2800 rpm");
+  sim_temp = 95; until_reading("\"reading\":95.0");
+  CHECK(md(0) == 0 && has("\"level\":0") && has("\"average\":65.0"));
+  wait_s(6);
+  CHECK(tg(0) == 4300 && tg(1) == 4300 && logged("average 75.0 °C, reading 95.0 °C (Tp01) -> 4300 rpm") == 1 && logged("-> 2800 rpm") == low);
+  // 4. from the first level up nothing waits: the next reading (81.7 °C) is 5000 rpm
+  wait_s(5);
+  CHECK(tg(0) == 5000 && tg(1) == 5000);
+  sim_temp = 50; wait_s(420);
+  CHECK(md(0) == 0 && has("\"level\":0"));
+  // 5. Power Nap: nothing waits there either, the first reading over the threshold starts the fans as it always did
+  on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+  sim_slept += 120; wait_s(12);
+  CHECK(has("\"dark\":true") && md(0) == 0);
+  sim_temp = 90; until_reading("\"reading\":90.0");
+  CHECK(md(0) == 1 && tg(0) == 2800 && tg(1) == 2800);
+  on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+  sim_temp = 50; wait_s(200);
+  CHECK(md(0) == 0 && has("\"dark\":false"));
+  // 6. the power source changes: one line with the profile it brings, also when that is the same one (on 7 Dec 2026
+  // the log said nothing between "(charger)" at 10:30 and "(battery)" at 11:21)
+  sim_battery = 1; wait_s(7);
+  CHECK(has("\"power_source\":\"battery\"") && logged("power source: charger -> battery, profile aggressive as before") == 1);
+  CHECK(!strcmp(ask("profile ac moderate"), "ok\n"));
+  sim_battery = 0; wait_s(7);
+  CHECK(logged("power source: battery -> charger, profile moderate (was aggressive)") == 1);
+  CHECK(logged("profile moderate (charger)") == 1);  // the one of the start: the source's line stands for it here
+  // 7. a process at work for 4 s while the fans are up was a burst: named, then nobody
+  sim_proc(0, "sim-burst", 0.02); sim_temp = 80; wait_s(60);
+  CHECK(tg(0) == 3200 && !logged("behind the heat"));
+  sim_proc(0, "sim-burst", 4); wait_s(4); sim_proc(0, "sim-burst", 0.02); wait_s(20);
+  CHECK(logged("behind the heat: sim-burst, pid 900000, ") == 1 && logged("% CPU: the fans hold while it is at work") == 1);
+  CHECK(logged("behind the heat: nobody to name any more: sim-burst was a short burst") == 1);
+  // 8. a process that is done and then exits has both lines, once each (its exit after "is done" had none)
+  sim_proc(0, "sim-job", 4); wait_s(30);
+  CHECK(logged("behind the heat: sim-job, pid 900000, 400 % CPU: the fans hold while it is at work") == 1);
+  sim_proc(0, "sim-job", 0.02); wait_s(20);
+  CHECK(logged("behind the heat: sim-job, pid 900000, is done (2 % CPU): the fans no longer wait for it") == 1 && !logged("has exited"));
+  sim_proc(0, "sim-job", -1); wait_s(12);
+  CHECK(tg(0) == 3200 && logged("behind the heat: sim-job has exited: the fans no longer wait for it") == 1);
+  wait_s(20);
+  CHECK(logged("has exited") == 1 && logged("sim-job, pid 900000, is done") == 1);
+  term(th);
+  CHECK(md(0) == 0 && md(1) == 0 && logged("stopping: signal 15") == 1);
+}
+
+// Keeping the Mac awake waits for the average to have been at 68 °C or more for 30 s in a row; it lets go as before.
+// Aggressive profile (6-7 Dec 2026: taken 11 times, 6 of them for a spike of 5 to 25 s and then held 3 minutes).
+static void test_awake_wait(pthread_t th) {
+  wait_s(12);
+  CHECK(!strcmp(ask("profile ac aggressive"), "ok\n"));
+  wait_s(30);
+  // 1. a spike: the average is at 68 °C or more for five readings, 20 s (75, 81.7, 86.1, 89.1, then 76 on the way
+  // back). The assertion used to be taken at the first of them: now it is not taken, and the fans run all the same
+  sim_temp = 95; until_reading("\"reading\":95.0"); wait_s(22);
+  CHECK(sim_assertions == 0 && tg(0) == 5700 && tg(1) == 6100 && has("\"keep_awake\":{\"enabled\":true,\"active\":false}"));
+  sim_temp = 50; wait_s(60);
+  CHECK(sim_assertions == 0 && !logged("keeping the Mac awake"));
+  wait_s(400);
+  CHECK(md(0) == 0 && has("\"level\":0"));
+  // 2. heat that stays: taken once the average has been there 30 s (seven readings), with the values in the line
+  sim_temp = 95; until_reading("\"reading\":95.0"); wait_s(32);
+  CHECK(sim_assertions == 0);  // 25 s
+  wait_s(5);
+  CHECK(sim_assertions == 1 && has("\"keep_awake\":{\"enabled\":true,\"active\":true}"));
+  CHECK(logged("chip hot: keeping the Mac awake (average 93.2 °C, 68 °C or more for 30 s)") == 1);
+  // 3. it lets go as before, after 3 minutes under 64 °C, and the line says so
+  sim_temp = 50; wait_s(170);
+  CHECK(sim_assertions == 1);
+  wait_s(40);
+  CHECK(sim_assertions == 0 && logged("no longer keeping the Mac awake (average under 64 °C for 180 s)") == 1);
+  term(th);
+  CHECK(md(0) == 0 && md(1) == 0 && sim_assertions == 0);
 }
 
 // --- The Ftst review (F01 to F18) and the review of 5 Dec -----------------------------------------------------------
@@ -2390,12 +2525,16 @@ static void test_wake_start(pthread_t th, int unsure) {
   wait_s(1.5);
   if (!unsure) sim_caps = 15;  // the property catches up with the notification
   wait_s(5.5);
-  CHECK(has("\"dark\":false") && has("\"reason\":\"apple\"") && md(0) == 0 && md(1) == 0 && sim_assertions == 1);
+  // Keeping the Mac awake came with the full wake. It now waits for the average to have been hot for 30 s in a row,
+  // the seconds in the DarkWake included: 15 so far.
+  CHECK(has("\"dark\":false") && has("\"reason\":\"apple\"") && md(0) == 0 && md(1) == 0 && sim_assertions == 0);
+  wait_s(25);
+  CHECK(sim_assertions == 1 && logged("chip hot: keeping the Mac awake (average ") == 1);
   if (unsure) CHECK(logged("Power Nap rules end: a command from the app (System Capabilities not readable)") == 1);
   else CHECK(logged("full wake (control had already resumed): System Capabilities 9, graphics off at the notification") == 1 &&
              logged("System Capabilities 15, graphics on, 1.") == 1 && logged("s after the full-wake notification") == 1 &&
              logged("after the start") == 0);
-  wait_s(110);  // unsure: the watch from the start ends at two minutes, once; it ended at the full wake otherwise
+  wait_s(85);  // unsure: the watch from the start ends at two minutes, once; it ended at the full wake otherwise
   CHECK(logged("System Capabilities") == 3 && (!unsure || logged("System Capabilities still not readable 120 s after the start") == 1));
   term(th);
   CHECK(md(0) == 0 && md(1) == 0 && sim_assertions == 0);
@@ -2583,6 +2722,7 @@ int main(int argc, char **argv) {
   if (machine && !strcmp(machine, "energy-crash")) energy_crash_fixture();
   if (machine && !strncmp(machine, "logcap", 6)) logcap_fixture(!strcmp(machine, "logcap-fail"));
   if (machine && !strcmp(machine, "m5x")) sim_fans = 1;
+  if (machine && !strcmp(machine, "term")) sim_temp = 90;  // fans on the curve: the stop has them to hand back
   if (machine && !strcmp(machine, "restart")) {  // what a daemon stopped with Ftst stuck leaves behind
     key_named("Ftst")->b[0] = 1; key_named("F0Md")->b[0] = key_named("F1Md")->b[0] = 1;
     setf("F0Tg", 5700); setf("F1Tg", 6100); sim_ftst_stuck = 1; sim_temp = 77;
@@ -2629,6 +2769,8 @@ int main(int argc, char **argv) {
     else if (!strcmp(machine, "quiet")) test_quiet();
     else if (!strcmp(machine, "quiet2")) test_quiet2(th);
     else if (!strcmp(machine, "descent")) test_descent(th);
+    else if (!strcmp(machine, "first-step")) test_first_step(th);
+    else if (!strcmp(machine, "awake-wait")) test_awake_wait(th);
     else if (!strcmp(machine, "ring")) test_ring(th);
     else if (!strcmp(machine, "ringkill")) test_ringkill();
     else if (!strcmp(machine, "ringkill2")) test_ringkill2(th);
@@ -2819,7 +2961,11 @@ int main(int argc, char **argv) {
   CHECK(sim_assertions == 0 && has("\"keep_awake\":{\"enabled\":true,\"active\":false}"));
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
   wait_s(7);
-  CHECK(sim_assertions == 1 && has("\"active\":true}") && has("\"dark\":false") && fabsf(tg(0) - 2550) < 1 && has("\"reason\":\"manual\""));
+  // Keeping the Mac awake came back with the full wake; now once the average has been hot for 30 s in a row, and it
+  // has been for 14 (7 of them in the DarkWake, where the 30 s count but nothing is taken).
+  CHECK(sim_assertions == 0 && has("\"dark\":false") && fabsf(tg(0) - 2550) < 1 && has("\"reason\":\"manual\""));
+  wait_s(20);
+  CHECK(sim_assertions == 1 && has("\"active\":true}") && fabsf(tg(0) - 2550) < 1 && has("\"reason\":\"manual\""));
   CHECK(logged("start: System Capabilities 15, graphics on: full wake rules") == 1 && logged("full wake (control had already resumed): System Capabilities 15, graphics on at the notification") == 1);
   // the same with a cold chip and manual at 100 %: in DarkWake the fans stay with Apple
   sim_temp = 50; CHECK(!strcmp(ask("manual 100 0"), "ok\n"));
@@ -2839,9 +2985,9 @@ int main(int argc, char **argv) {
   sim_slept += 600; wait_s(12);
   CHECK(has("\"manual\":{\"active\":false") && has("\"state\":\"running\"") && tg(0) == 5700);
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
-  wait_s(7);
+  wait_s(27);  // it was 7: the Mac is kept awake again once the average has been hot for 30 s in a row
 
-  // 12. "keep awake" setting
+  // 12. "keep awake" setting. Turned back on with a chip hot all along, it is taken at once: the 30 s have passed
   CHECK(sim_assertions == 1 && !strcmp(ask("keep-awake off"), "ok\n"));
   wait_s(2);
   CHECK(sim_assertions == 0 && has("\"keep_awake\":{\"enabled\":false,\"active\":false}"));

@@ -1,3 +1,4 @@
+import CoreAudio
 import Foundation
 import Testing
 @testable import FanMonitor
@@ -286,7 +287,7 @@ struct CallControllerTests {
     @Test func `a microphone that cannot be read holds the automatic service update back`() throws {
         let detector = FakeDetector()
         let store = MonitorStore(sample: { _ in SMCSample() }, detector: detector, client: DaemonClient(path: "/dev/null"),
-                                 loadStatus: { _ in nil })
+                                 loadStatus: { _, _ in nil })
         var service = try #require(Samples.status(Samples.v2())?.v2)
         service.service = .init(version: "1.0", build: 9)
         func updates() -> Bool {
@@ -341,7 +342,7 @@ struct MicrophoneWatcherTests {
         let watcher = MicrophoneWatcher(listeners: .init(
             install: { id, _, _, _ in id == 7 && !listened ? nil : {} }, processes: { _ in [7] }, bundle: { _ in bundle }, flag: { _, _ in flag }))
         watcher.start { readings.add($0) }
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(20)
         while readings.last == nil {
             try #require(ContinuousClock.now < deadline, "no reading from the watcher")
             try await Task.sleep(for: .milliseconds(1))
@@ -370,11 +371,51 @@ struct MicrophoneWatcherTests {
         _ = await watcher.counts()
         fails.add(.unknown)
         watcher.refresh()
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(20)
         while readings.last != .unknown {
             try #require(ContinuousClock.now < deadline, "the failed list was not reported: \(String(describing: readings.last))")
             try await Task.sleep(for: .milliseconds(1))
         }
+    }
+}
+
+/// (7 Dec) Core Audio said "AudioObjectRemovePropertyListenerBlock: no object with given ID 152": the watcher removed the
+/// listener of a process that had already left.
+struct MicrophoneListenerTests {
+    private final class Ledger: @unchecked Sendable {
+        private let lock = NSLock()
+        private var listed: [AudioObjectID] = [7, 8]
+        private var installed: [AudioObjectID] = [], removed: [AudioObjectID] = []
+        var processes: [AudioObjectID] { lock.withLock { listed } }
+        func list(_ ids: [AudioObjectID]) { lock.withLock { listed = ids } }
+        func install(_ id: AudioObjectID) -> MicrophoneListeners.Cancellation {
+            lock.withLock { installed.append(id) }
+            return { [self] in lock.withLock { removed.append(id) } }
+        }
+        var state: (installed: [AudioObjectID], removed: [AudioObjectID]) { lock.withLock { (installed, removed) } }
+    }
+
+    @MainActor @Test func `a process that left is not asked to remove its listener and one still there is at the end`() async throws {
+        let ledger = Ledger()
+        var watcher: MicrophoneWatcher? = MicrophoneWatcher(listeners: .init(
+            install: { id, _, _, _ in id == AudioObjectID(kAudioObjectSystemObject) ? {} : ledger.install(id) },
+            processes: { _ in ledger.processes }, bundle: { _ in "us.zoom.xos" }, flag: { _, _ in false }))
+        watcher?.start { _ in }
+        #expect(await watcher?.counts().watched == 2)
+        ledger.list([8])
+        watcher?.refresh()
+        let deadline = ContinuousClock.now + .seconds(20)
+        while await watcher?.counts().watched != 1 {
+            try #require(ContinuousClock.now < deadline, "the process that left is still watched")
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(ledger.state.installed.sorted() == [7, 8] && ledger.state.removed.isEmpty)
+        watcher = nil
+        while ledger.state.removed.isEmpty {
+            try #require(ContinuousClock.now < deadline, "the listener of the process still there was left behind")
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(ledger.state.removed == [8])
     }
 }
 
@@ -388,6 +429,8 @@ struct CallAppsTests {
         #expect(CallApps.name(forBundle: "com.tinyspeck.slackmacgap.helper") == "Slack")
         #expect(CallApps.name(forBundle: "com.microsoft.teams2") == "Microsoft Teams")
         #expect(CallApps.name(forBundle: "com.apple.avconferenced") == "FaceTime")
+        // The log names the list's identifier, never a web app's own.
+        #expect(CallApps.entry(forBundle: "com.google.Chrome.app.kjgfgldnnfoeklkmfkjfagphfepbbdan")?.bundle == "com.google.Chrome")
     }
 
     @Test func `other apps that record are not calls`() {

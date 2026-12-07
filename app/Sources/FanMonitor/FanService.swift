@@ -283,7 +283,7 @@ struct ServiceModel: Sendable, Equatable {
                 // One update: the app's. The new app puts its fancurve in by itself (FanMonitorApp.updateOlderService);
                 // a button appears only when that failed, and it is Repair, the same step again (6/12).
                 model.title = String(localized: "Update pending", comment: "The fan service: the updated app will update it by itself")
-                model.note = String(localized: "Fan Monitor updates fancurve by itself once no call is on and the fans aren’t set by hand. macOS has the fans for a moment in between.")
+                model.note = String(localized: "Fan Monitor updates the fan service by itself once no call is on, the fans aren’t set by hand and the chip has cooled down, or after 15 minutes of heat. macOS has the fans for a few seconds in between.")
                 model.buttons = problem == nil ? [remove] : [Button(title: String(localized: "Repair", comment: "Button: register the fan service again"), action: .repair, primary: true), remove]
                 model.needsSetup = problem != nil
             } else if running {
@@ -388,19 +388,37 @@ final class ServiceController {
     @ObservationIgnored private var attemptedAutomaticUpdate = false
     @ObservationIgnored private var automaticSkip = LogChanges<String>()
 
+    /// Whether the automatic update may begin: `go`, `quiet` while an update is already at work (this one, or one the
+    /// user started: nothing to say until it ends), or skipped with the reason for the log.
+    enum AutomaticGate: Sendable, Equatable { case go, quiet, skip(String) }
+
+    nonisolated static func automaticGate(
+        embedded: Bool, activity: ServiceModel.Activity?, attempted: Bool, state: ServiceState, canInstall: Bool, legacy: Bool
+    ) -> AutomaticGate {
+        if activity == .updating { return .quiet }
+        let skip = !embedded ? "the service is not in the bundle"
+            : activity.map { "another step on the service is at work (\($0))" }
+            ?? (attempted ? "it ran once since the app started and did not bring the new service; Repair tries again"
+            : !(state == .unavailable || state == .enabled) ? "service \(state)"
+            : !canInstall ? "the app is not in Applications" : legacy ? "a legacy service is installed" : nil)
+        return skip.map(AutomaticGate.skip) ?? .go
+    }
+
     func updateAutomatically(when safe: @escaping @MainActor @Sendable () -> Bool) {
-        let skip = !embedded ? "the service is not in the bundle" : attemptedAutomaticUpdate ? "already tried since the app started"
-            : activity != nil ? "busy: \(activity.map { "\($0)" } ?? "")" : !(state == .unavailable || state == .enabled) ? "service \(state)"
-            : !FanService.canInstall() ? "the app is not in Applications" : FanService.isLegacy() ? "a legacy service is installed" : nil
-        if let skip {
+        switch Self.automaticGate(
+            embedded: embedded, activity: activity, attempted: attemptedAutomaticUpdate, state: state,
+            canInstall: FanService.canInstall(), legacy: FanService.isLegacy()) {
+        case .quiet: return
+        case .skip(let skip):
             if automaticSkip.changed(skip) { AppLog.service.notice("automatic service update skipped: \(skip, privacy: .public)") }
             return
+        case .go: break
         }
         automaticSkip = LogChanges()
         activity = .updating
         AppLog.service.notice("automatic service update: begins")
         Task {
-            await reinstall(step: "automatic update") {
+            await reinstall(step: "automatic service update") {
                 // Check the fresh fan and microphone state again after the asynchronous registration lookup.
                 guard safe() else {
                     AppLog.service.notice("automatic service update: no longer safe after the status lookup, waits")
@@ -605,6 +623,18 @@ enum ServiceLog {
     }
 
     static func handback(_ last: FanHandback.Reading) {
-        AppLog.service.notice("fans back to macOS: \(last.handedBack ? "confirmed" : "NOT confirmed", privacy: .public), Ftst \(last.ftst, privacy: .public), modes \(last.modes.map(String.init).joined(separator: " "), privacy: .public)")
+        AppLog.service.notice("fans back to macOS: \(handback(text: last), privacy: .public)")
+    }
+
+    /// "confirmed (modes 0 0, no Ftst on this Mac)": each fan's mode, 0 automatic and 1 manual, and the unlock key.
+    static func handback(text last: FanHandback.Reading) -> String {
+        guard last.readable else { return "NOT confirmed (the SMC could not be read)" }
+        let ftst = switch last.ftst {
+        case -1: "no Ftst on this Mac"
+        case -2: "Ftst not readable"
+        default: "Ftst \(last.ftst)"
+        }
+        let modes = last.modes.isEmpty ? "no fans" : "modes " + last.modes.map(String.init).joined(separator: " ")
+        return (last.handedBack ? "confirmed" : "NOT confirmed") + " (\(modes), \(ftst))"
     }
 }

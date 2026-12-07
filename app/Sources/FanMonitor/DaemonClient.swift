@@ -256,6 +256,55 @@ enum ClientLog {
         }
     }
 
+    /// A command that failed for another reason than a timeout: its first word and why.
+    struct CommandFailure: Hashable, Sendable {
+        var verb: String
+        var why: String
+    }
+
+    private static let failures = OSAllocatedUnfairLock(initialState: FailureRun<CommandFailure>(every: 600))
+
+    /// nil for a timeout, which `send` logs already.
+    static func failure(_ request: String, _ error: any Error) -> CommandFailure? {
+        let why: String
+        switch error as? DaemonClient.Failure {
+        case .notDelivered?, .lateReply?: return nil
+        case .refused(let reason)?: why = "refused (\(code(reason)))"
+        case .badReply?: why = "a reply that could not be read"
+        case .unavailable?: why = "nobody listening on the socket"
+        case nil: why = "error \(LogCode(error))"
+        }
+        return CommandFailure(verb: verb(request), why: why)
+    }
+
+    /// Refused, unreadable or nobody listening: the first of each command and reason, then a count every ten minutes
+    /// (a dead service during a call would otherwise say it at every renewal), and the totals at the next command that
+    /// goes through. Returns what it said.
+    @discardableResult
+    static func failed(_ request: String, _ error: any Error, now: Double = ProcessInfo.processInfo.systemUptime) -> FailureRun<CommandFailure>.Say? {
+        guard let failure = failure(request, error) else { return nil }
+        let say = failures.withLock { $0.failed(failure, now: now) }
+        switch say {
+        case .first:
+            AppLog.daemon.error("\(failure.verb, privacy: .public) failed: \(failure.why, privacy: .public)")
+        case .reminder(let count, let seconds):
+            AppLog.daemon.error("commands still failing: \(count, privacy: .public) more in \(Int(seconds / 60), privacy: .public) min, the last \(failure.verb, privacy: .public): \(failure.why, privacy: .public)")
+        case .quiet: break
+        }
+        return say
+    }
+
+    /// A command went through: ends a run of failed ones with its totals.
+    static func commandWent(now: Double = ProcessInfo.processInfo.systemUptime) {
+        guard let summary = failures.withLock({ $0.succeeded(now: now) }) else { return }
+        AppLog.daemon.notice("commands go through again after \(summary.total, privacy: .public) failures in \(Int(summary.seconds), privacy: .public) s")
+    }
+
+    /// fancurve refuses with short English codes (PROTOCOL.md); anything else is not logged as it came.
+    static func code(_ reason: String) -> String {
+        reason.count <= 40 && reason.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || " -_".contains($0)) }) ? reason : "other"
+    }
+
     static func answered(now: Double = ProcessInfo.processInfo.systemUptime) {
         guard let summary = run.withLock({ $0.succeeded(now: now) }) else { return }
         let late = summary.kinds.filter(\.key.late).values.reduce(0, +)

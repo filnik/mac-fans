@@ -141,8 +141,10 @@ final class CallController {
     private(set) var machine = CallQuiet()
     /// Unknown until the detector's first reading.
     private(set) var reading = MicrophoneReading.unknown
+    /// The detector has given its first reading.
+    private(set) var firstReading = false
     var setting: CallSetting {
-        didSet { if setting != oldValue { step() } }
+        didSet { if setting != oldValue { step(.setting) } }
     }
     /// Called after every step that could have changed what the panel shows.
     var onChange: (() -> Void)?
@@ -171,8 +173,9 @@ final class CallController {
         guard !started else { return }
         started = true
         detector.start { [weak self] reading in
+            self?.firstReading = true
             self?.reading = reading
-            self?.step()
+            self?.step(.microphone)
         }
     }
 
@@ -183,25 +186,94 @@ final class CallController {
             refreshedAt = clock()
             detector.refresh()
         }
-        step()
+        step(.clock)
     }
 
-    func answer(quiet: Bool) { run(machine.answer(quiet: quiet, now: clock())) }
-    func endNow() { run(machine.endNow()) }
+    func answer(quiet: Bool) {
+        let now = clock()
+        run(.answer(quiet: quiet)) { $0.answer(quiet: quiet, now: now) }
+    }
+
+    func endNow() { run(.endNow) { $0.endNow() } }
 
     /// The question over the panel, while it is open.
     var card: CallCard? { machine.phase == .asking ? CallCard(app: machine.app) : nil }
 
-    private func step() {
+    private func step(_ cause: CallLog.Cause) {
         var use: MicrophoneUse?
         if case .use(let found) = reading { use = found }
-        run(machine.step(use: use, unknown: reading == .unknown, setting: setting, available: available, now: clock()))
+        let (unknown, setting, available, now) = (reading == .unknown, setting, available, clock())
+        run(cause, use: use) { $0.step(use: use, unknown: unknown, setting: setting, available: available, now: now) }
     }
 
-    private func run(_ effects: [CallQuiet.Effect]) {
+    private func run(_ cause: CallLog.Cause, use: MicrophoneUse? = nil, _ change: (inout CallQuiet) -> [CallQuiet.Effect]) {
         let before = machine.phase
+        let effects = change(&machine)
+        for line in CallLog.lines(effects, from: before, to: machine.phase, cause: cause, setting: setting, use: use) {
+            if line.routine {
+                AppLog.calls.info("\(line.text, privacy: .public)")
+            } else {
+                AppLog.calls.notice("\(line.text, privacy: .public)")
+            }
+        }
         effects.forEach(perform)
         if !effects.isEmpty || machine.phase != before { onChange?() }
+    }
+}
+
+/// The calls category of the log: what the app did about a call, and why. App names come from `CallApps`, a fixed
+/// list; nothing else about the call is logged.
+enum CallLog {
+    /// What made the controller step: a new microphone reading, its clock, a change of During calls, an answer, End Now.
+    enum Cause: Sendable, Equatable { case microphone, clock, setting, answer(quiet: Bool), endNow }
+
+    struct Line: Sendable, Equatable {
+        var text: String
+        /// A renewal, once a minute through a call: at the info level, which macOS keeps only for a short while.
+        var routine = false
+    }
+
+    static let over = "the microphone has been free for \(Int(CallQuiet.grace)) s"
+
+    static func lines(
+        _ effects: [CallQuiet.Effect], from before: CallQuiet.Phase, to after: CallQuiet.Phase, cause: Cause,
+        setting: CallSetting, use: MicrophoneUse? = nil
+    ) -> [Line] {
+        let why = switch cause {
+        case .endNow: "End Now"
+        case .setting: "During calls set to \(setting.rawValue.capitalized)"
+        case .answer(let quiet): quiet ? "Quiet Fans answered" : "Not Now answered"
+        case .microphone, .clock: over
+        }
+        var lines: [Line] = []
+        for effect in effects {
+            switch effect {
+            case .ask(let app):
+                lines.append(Line(text: "call: \(app ?? "an app") is using the microphone: asking whether to quiet the fans"))
+            case .withdraw:
+                if case .answer = cause { break }
+                lines.append(Line(text: "question withdrawn: \(why)"))
+            case .send(let command) where command == DaemonClient.quietOff:
+                lines.append(Line(text: "quiet ended: \(why)"))
+            case .send where before == .quiet:
+                lines.append(Line(text: "quiet renewed for \(CallQuiet.lease) s", routine: true))
+            case .send:
+                let reason = cause == .answer(quiet: true) ? "Quiet Fans answered" : "During calls is Always"
+                lines.append(Line(text: "quiet asked for \(CallQuiet.lease) s: \(reason)"))
+            }
+        }
+        if cause == .answer(quiet: false), after == .declined {
+            lines.append(Line(text: "answer: Not Now, the fans stay as they are for this call"))
+        }
+        if before == .declined, after == .idle { lines.append(Line(text: "call over: \(over)")) }
+        // With During calls on, only a service that cannot take `quiet` leaves a new call without a question.
+        if cause == .microphone, before == .idle, after == .idle, effects.isEmpty, let use {
+            let app = use.app ?? "an app"
+            lines.append(Line(text: setting == .off
+                ? "call: \(app) is using the microphone: nothing to do, During calls is Off"
+                : "call: \(app) is using the microphone: nothing to do, the fan service is not running or cannot quiet the fans"))
+        }
+        return lines
     }
 }
 
@@ -245,7 +317,10 @@ enum CallApps {
         ("net.whatsapp.WhatsApp", "WhatsApp"),
     ]
 
-    static func name(forBundle bundle: String) -> String? {
-        known.first { bundle == $0.bundle || bundle.hasPrefix($0.bundle + ".") }?.name
+    static func name(forBundle bundle: String) -> String? { entry(forBundle: bundle)?.name }
+
+    /// The entry `bundle` matches: its identifier in this list, never the whole one Core Audio gave (a web app's id).
+    static func entry(forBundle bundle: String) -> (bundle: String, name: String)? {
+        known.first { bundle == $0.bundle || bundle.hasPrefix($0.bundle + ".") }
     }
 }

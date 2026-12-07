@@ -78,7 +78,7 @@ struct SettingsView: View {
                 .accessibilityAddTraits(.isToggle)
             }
         } note: {
-            let note = String(localized: "While the chip is hot, 68 °C or more on average, the Mac doesn’t go to sleep on its own, so the fans can keep cooling it. A Mac that goes to sleep hot can end up waking and sleeping over and over. The screen still turns off, and the Mac sleeps as usual once it has cooled down. On battery, only above 20% charge.")
+            let note = String(localized: "While the chip is hot, 68 °C or more on average for half a minute, the Mac doesn’t go to sleep on its own, so the fans can keep cooling it. A Mac that goes to sleep hot can end up waking and sleeping over and over. The screen still turns off, and the Mac sleeps as usual once it has cooled down. On battery, only above 20% charge.")
             return model.keepAwake && model.keepAwakeBatteryLow ? String(localized: "Paused: the battery is at 20% or less.") + " " + note : note
         }
     }

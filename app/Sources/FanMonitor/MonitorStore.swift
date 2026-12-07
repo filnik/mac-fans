@@ -16,12 +16,22 @@ final class MonitorStore {
 
     @ObservationIgnored private let sample: @Sendable (Bool) async -> SMCSample
     @ObservationIgnored private let client: DaemonClient
-    @ObservationIgnored private let loadStatus: (Date) -> FancurveStatus?
+    /// The status file at `now`; the second date is the last wake, while a file from before it may still count.
+    @ObservationIgnored private let loadStatus: (Date, Date?) -> FancurveStatus?
     @ObservationIgnored private let rings: any MonitorRings
     @ObservationIgnored private let detector: any CallDetecting
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var panelOpen = false
     @ObservationIgnored private var ticking = false
+    /// A wake asked for a read while one was in flight: the loop reads again at once.
+    @ObservationIgnored private var tickAgain = false
+    /// The last wake, when fancurve was running before it: its status file may still be the one from before the sleep.
+    @ObservationIgnored private var wokeAt: Date?
+    /// Whether fancurve was running when the Mac went to sleep: a tick between the wake and `didWake` may already have
+    /// read the old file as stale.
+    @ObservationIgnored private var runningAtSleep: Bool?
+    /// The status is the one from before the sleep, let through by the wake's grace: shown, but nothing is decided on it.
+    @ObservationIgnored private(set) var statusFromBeforeWake = false
     @ObservationIgnored private var smc = SMCSample()
     @ObservationIgnored private var lastSample = Date.distantPast
     @ObservationIgnored private var curve = Curve.standard
@@ -58,7 +68,7 @@ final class MonitorStore {
     init(sample: @escaping @Sendable (Bool) async -> SMCSample = MonitorStore.readSMC,
          detector: any CallDetecting = MicrophoneWatcher(), rings: any MonitorRings = RingReader(),
          client: DaemonClient = DaemonClient(), defaults: UserDefaults = .standard,
-         loadStatus: @escaping (Date) -> FancurveStatus? = FancurveStatus.load(now:)) {
+         loadStatus: @escaping (Date, Date?) -> FancurveStatus? = { FancurveStatus.load(now: $0, wokeAt: $1) }) {
         self.defaults = defaults
         notifier = EventNotifier(notified: defaults.object(forKey: EventNotifier.defaultsKey) as? Int)
         self.client = client
@@ -91,6 +101,9 @@ final class MonitorStore {
     /// The microphone is in use, whatever "During calls" says. One that could not be read counts as in use.
     var inCall: Bool { calls.reading != .free }
     var hasMicrophoneReading: Bool { calls.reading != .unknown }
+    /// The detector has given its first reading: before it, `unknown` only means "not read yet".
+    var microphoneRead: Bool { calls.firstReading }
+    var currentStatus: FancurveStatus? { status }
 
     var callIdle: Bool { calls.reading == .free && calls.machine.phase == .idle }
     var serviceStatus: StatusV2? { status?.v2 }
@@ -110,7 +123,12 @@ final class MonitorStore {
     private func perform(_ effect: CallQuiet.Effect) {
         switch effect {
         // With a Focus on, the badge and the card in the panel ask; no notification.
-        case .ask(let app): if !UserBusy.focusOn() { CallNotice.post(app: app) }
+        case .ask(let app):
+            if UserBusy.focusOn() {
+                AppLog.calls.notice("no notification: a Focus is on, the menu bar badge and the panel ask")
+            } else {
+                CallNotice.post(app: app)
+            }
         case .withdraw: CallNotice.withdraw()
         case .send(let command): send(command)
         }
@@ -129,7 +147,8 @@ final class MonitorStore {
                 await self?.tick()
                 self?.ticking = false
                 guard let open = self?.panelOpen else { return }
-                if open != wasOpen {
+                if open != wasOpen || self?.tickAgain == true {
+                    self?.tickAgain = false
                     self?.lastSample = .distantPast
                     continue
                 }
@@ -138,6 +157,17 @@ final class MonitorStore {
         }
     }
 
+    /// The Mac woke: read the status at once. Until fancurve's first cycle the file is the one from before the sleep,
+    /// which counts as fancurve waking for `FancurveStatus.wakeGrace`, not as fancurve stopped.
+    func didWake(now: Date = .now) {
+        wokeAt = runningAtSleep ?? (status != nil) ? now : nil
+        runningAtSleep = nil
+        lastSample = .distantPast
+        if ticking { tickAgain = true } else if loop != nil { start() }
+    }
+
+    func willSleep() { runningAtSleep = status != nil }
+
     func setPanelOpen(_ open: Bool) {
         guard open != panelOpen else { return }
         panelOpen = open
@@ -145,8 +175,8 @@ final class MonitorStore {
     }
 
     func tick(now: Date = .now) async {
-        let status = loadStatus(now)
-        self.status = status
+        let status = loadStatus(now, wokeAt)
+        take(status, now: now)
         if let curve = status?.curve { self.curve = curve }
         notify(status)
         calls.tick(available: status?.v2?.quiet != nil)
@@ -166,6 +196,12 @@ final class MonitorStore {
         }
         if panelOpen { refreshData(now) }
         publish(now)
+    }
+
+    private func take(_ status: FancurveStatus?, now: Date) {
+        self.status = status
+        // Only the wake's grace lets a stale file through.
+        statusFromBeforeWake = status.map { abs(now.timeIntervalSince1970 - $0.updated) > FancurveStatus.staleAfter } ?? false
     }
 
     private func publish(_ now: Date) {
@@ -229,13 +265,15 @@ final class MonitorStore {
             do {
                 let before = status?.updated
                 try await client.command(request)
+                ClientLog.commandWent()
                 let deadline = ContinuousClock.now + Self.confirmLimit
                 repeat {
                     try? await Task.sleep(for: .milliseconds(300))
-                    status = loadStatus(.now)
+                    take(loadStatus(.now, wokeAt), now: .now)
                     publish(.now)
                 } while status?.updated == before && ContinuousClock.now < deadline
             } catch {
+                ClientLog.failed(request, error)
                 show(error)
             }
         }

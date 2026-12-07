@@ -55,7 +55,11 @@ the fan's own range ([compatibility](compatibility.md)).
 
 ### Going up and coming down
 
-The fans go up at once, to the level the average calls for. They come down one level at a time, never from full speed
+The fans go up at once, to the level the average calls for. Only the first step, from Apple's control to the curve,
+waits for a second reading in a row that calls for it (5 seconds), so one hot reading doesn't start the fans for a
+minute and a half; the second reading takes them straight to its level. In Power Nap that step doesn't wait either.
+
+They come down one level at a time, never from full speed
 to off in one step, once the temperature has been at least 4 °C below the level's threshold for a while and the
 current reading allows the lower level too. How long that while is depends on who made the heat:
 

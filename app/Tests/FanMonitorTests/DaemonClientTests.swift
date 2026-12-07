@@ -25,7 +25,12 @@ final class FakeDaemon: @unchecked Sendable {
         let bound = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
-        guard bound == 0, listen(listener, 8) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        guard bound == 0, listen(listener, 8) == 0 else {
+            let failure = POSIXError(.init(rawValue: errno) ?? .EIO)
+            close(listener)
+            if bound == 0 { unlink(path) }
+            throw failure
+        }
         // The thread owns the listener and closes it itself once stopped: closed from deinit while the thread still
         // waits in accept, its number could go to the next test's listener, and this thread would take that test's
         // first connection.
@@ -62,9 +67,11 @@ final class FakeDaemon: @unchecked Sendable {
         }
     }
 
+    /// The socket file goes now, not when the thread gets to it: the test process may end first.
     deinit {
         stop.set()
         FakeDaemon.knock(path)  // wakes the accept, so the thread sees the flag
+        unlink(path)
     }
 
     private static func knock(_ path: String) {
@@ -164,7 +171,7 @@ struct DaemonClientTests {
 
 /// One connection on a private socket, served by `serve` on its own thread; nil never accepts it.
 private final class SlowPeer: @unchecked Sendable {
-    let path = NSTemporaryDirectory() + "fc-\(UUID().uuidString.prefix(8)).sock"
+    let path: String
     private let listener: Int32
     private let done = DispatchSemaphore(value: 0)
     private let lock = NSLock()
@@ -172,7 +179,9 @@ private final class SlowPeer: @unchecked Sendable {
 
     var lines: [String] { lock.withLock { received } }
 
-    init(_ serve: (@Sendable (SlowPeer, Int32) -> Void)?) throws {
+    /// `path`: a test of the peer's own failure gives one that cannot be bound.
+    init(path: String = NSTemporaryDirectory() + "fc-\(UUID().uuidString.prefix(8)).sock", _ serve: (@Sendable (SlowPeer, Int32) -> Void)?) throws {
+        self.path = path
         listener = socket(AF_UNIX, SOCK_STREAM, 0)
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
@@ -180,7 +189,14 @@ private final class SlowPeer: @unchecked Sendable {
         let bound = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
-        guard bound == 0, listen(listener, 1) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        guard bound == 0, listen(listener, 1) == 0 else {
+            let failure = POSIXError(.init(rawValue: errno) ?? .EIO)
+            close(listener)
+            if bound == 0 { unlink(path) }
+            // deinit still runs after this throw: with no thread to signal `done`, finish() must not wait for it.
+            finished = true
+            throw failure
+        }
         guard let serve else {
             done.signal()
             return
@@ -200,12 +216,18 @@ private final class SlowPeer: @unchecked Sendable {
         }
     }
 
-    /// Waits for the thread, so the socket is not closed under it.
+    private var finished = false
+
+    /// Waits for the thread, so the socket is not closed under it. Once; a test that throws before it calls it gets it
+    /// from `deinit`, after the thread let go of the peer.
     func finish() {
+        guard !lock.withLock({ () -> Bool in defer { finished = true }; return finished }) else { return }
         done.wait()
         close(listener)
         unlink(path)
     }
+
+    deinit { finish() }
 
     func readLine(_ fd: Int32) -> Bool {
         var bytes = [UInt8](), byte: UInt8 = 0
@@ -238,10 +260,11 @@ struct DaemonDeadlineTests {
 
     @Test func `a reply that comes after the time limit is not accepted`() throws {
         let peer = try SlowPeer { peer, fd in
-            if peer.readLine(fd) { peer.send(fd, "ok", after: 0.7) }
+            if peer.readLine(fd) { peer.send(fd, "ok", after: 1.5) }
         }
         let (failure, took) = failure(peer, limit: .milliseconds(250))
-        #expect(failure == .lateReply && took < .milliseconds(600))
+        // Waiting for the reply would take 1.5 s.
+        #expect(failure == .lateReply && took < .milliseconds(1200))
         #expect(peer.lines == ["auto"])
     }
 
@@ -253,7 +276,8 @@ struct DaemonDeadlineTests {
             if peer.readLine(fd) { peer.send(fd, "ok", after: 0.8) }
         }
         let (failure, took) = failure(peer, limit: .milliseconds(600))
-        #expect(failure == .lateReply && took < .milliseconds(850))
+        // The kind proves it: one limit per step would take the reply at 0.9 s. The time only bounds a hang.
+        #expect(failure == .lateReply && took < .milliseconds(1500))
         #expect(peer.lines == ["auto", "response 0123456789abcdef"])
     }
 
@@ -272,25 +296,38 @@ struct DaemonDeadlineTests {
         // Nobody accepts or reads: the line is larger than what the socket holds.
         let peer = try SlowPeer(nil)
         let (failure, took) = failure(peer, line: String(repeating: "x", count: 4 << 20), limit: .milliseconds(250))
-        #expect(failure == .notDelivered && took < .milliseconds(600))
+        // Nobody ever reads it: a write that is not bounded never returns.
+        #expect(failure == .notDelivered && took < .milliseconds(2000))
+    }
+
+    @Test func `a peer that cannot bind its socket throws and its deinit does not wait for a thread`() {
+        let returned = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            _ = try? SlowPeer(path: "/nonexistent-\(UUID().uuidString.prefix(8))/fc.sock") { _, _ in }
+            returned.signal()
+        }
+        #expect(returned.wait(timeout: .now() + 5) == .success)
     }
 
     @Test func `nobody listening is told from a peer that is slow`() throws {
         let start = ContinuousClock.now
         #expect(throws: DaemonClient.Failure.unavailable) {
-            try DaemonClient.exchange(path: NSTemporaryDirectory() + "fc-nobody.sock", line: "auto", limit: .milliseconds(250))
+            try DaemonClient.exchange(path: NSTemporaryDirectory() + "fc-nobody.sock", line: "auto", limit: .seconds(5))
         }
-        #expect(ContinuousClock.now - start < .milliseconds(200))
+        // At once, not after the limit as for a slow peer.
+        #expect(ContinuousClock.now - start < .seconds(2))
     }
 
-    /// fancurve's times and the client's limits shrunk alike, 20 times: the slowest command takes 0.3 s and its limit is 0.325 s.
-    private static let scale = 0.05
+    /// fancurve's times and the client's limits shrunk alike: the slowest command takes 2.4 s and its limit is 2.6 s.
+    /// The 0.5 s fancurve gets over its slowest becomes 200 ms: room for a loaded CI runner to wake a thread late. At a
+    /// twentieth (25 ms) the tests failed there.
+    private static let scale = 0.4
 
-    /// A healthy fancurve as PROTOCOL.md has it: a challenge within the request's stage, the reply at `at`.
+    /// A healthy fancurve as PROTOCOL.md has it: a challenge within the request's stage, the reply at `at`. Its times
+    /// count from before the client starts, not from when the peer thread gets to run: a late thread is not a slow fancurve.
     private func slow(_ line: String, replyAt at: Double) async throws -> (reply: String?, failure: DaemonClient.Failure?, took: Duration, lines: [String]) {
-        let scale = Self.scale
+        let scale = Self.scale, begun = Date()
         let peer = try SlowPeer { peer, fd in
-            let begun = Date()
             guard peer.readLine(fd) else { return }
             if line != "procs" {
                 Thread.sleep(until: begun + (0.75 * DaemonClient.Slowest.stage) * scale)
@@ -308,6 +345,9 @@ struct DaemonDeadlineTests {
         return (reply, failure, took, peer.lines)
     }
 
+    /// Past the limit by this much: a client that waited for the reply would take it, and take this long.
+    private static let past = 0.5
+
     @Test func `a command answered just inside the slowest fancurve gets its reply`() async throws {
         let slowest = DaemonClient.Slowest.change * Self.scale
         let got = try await slow("auto", replyAt: slowest - 0.01)
@@ -315,10 +355,10 @@ struct DaemonDeadlineTests {
         #expect(got.lines == ["auto", "response 0123456789abcdef"])
     }
 
-    @Test func `a command answered just past its time limit is late`() async throws {
+    @Test func `a command answered past its time limit is late`() async throws {
         let limit = DaemonClient.limit(for: "auto", scale: Self.scale)
-        let got = try await slow("auto", replyAt: limit / .seconds(1) + 0.04)
-        #expect(got.reply == nil && got.failure == .lateReply && got.took < limit + .milliseconds(200))
+        let got = try await slow("auto", replyAt: limit / .seconds(1) + Self.past)
+        #expect(got.reply == nil && got.failure == .lateReply && got.took < limit + .seconds(Self.past * 0.7))
         #expect(got.lines == ["auto", "response 0123456789abcdef"])
     }
 
@@ -329,10 +369,10 @@ struct DaemonDeadlineTests {
         #expect(got.lines == ["procs"])
     }
 
-    @Test func `a read answered just past its time limit is late`() async throws {
+    @Test func `a read answered past its time limit is late`() async throws {
         let limit = DaemonClient.limit(for: "procs", scale: Self.scale)
-        let got = try await slow("procs", replyAt: limit / .seconds(1) + 0.04)
-        #expect(got.reply == nil && got.failure == .lateReply && got.took < limit + .milliseconds(200))
+        let got = try await slow("procs", replyAt: limit / .seconds(1) + Self.past)
+        #expect(got.reply == nil && got.failure == .lateReply && got.took < limit + .seconds(Self.past * 0.7))
         #expect(got.lines == ["procs"])
     }
 

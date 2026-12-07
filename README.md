@@ -79,13 +79,14 @@ menu bar number stays plain, not orange.
 **Solution:** **Settings › Energy › Profile by power source**: choose **Moderate** (from 68 °C) or **Aggressive**
 (from 62 °C) for the power source you use. There is one setting for the power adapter and one for the battery.
 
-Seventeen more answers, by symptom, are in the [FAQ](docs/FAQ.md).
+Eighteen more answers, by symptom, are in the [FAQ](docs/FAQ.md).
 
 ## Privacy
 
 No analytics, no telemetry. Fan Monitor connects only to check for and download updates (`updates.neednerd.dev` and
 GitHub Releases), and opens your browser only when you press **Donate 1 €** or **Open GitHub Issue**. The service
-makes no network connections: temperatures, fan speeds and process names stay on your Mac.
+makes no network connections: temperatures, fan speeds and process names stay on your Mac. For calls, Fan Monitor
+only checks whether the microphone is in use, never what it hears: it never opens it.
 [Details](docs/FAQ.md#what-does-fan-monitor-send-over-the-network).
 
 ## Support

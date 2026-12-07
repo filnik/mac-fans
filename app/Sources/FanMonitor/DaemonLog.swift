@@ -38,6 +38,11 @@ enum DaemonLog {
     private static let action = #"maximum \((?:sensors unreadable|emergency|heavy load)\)|manual at \d{1,3} %"#
         + #"|automatic(?: \(profile (?:"# + profile + #")\))?|\d{1,6} rpm"#
 
+    /// A field the report never carries: the name of the process behind the heat stays on the Mac (PROTOCOL.md, "The
+    /// log"), so its lines are always counted among the others.
+    private static let never = "(?!)"
+    private static let powerSource = "battery|charger"
+
     /// One of these words, or nothing.
     private static func maybe(_ choices: String...) -> String {
         "(?:" + choices.map(NSRegularExpression.escapedPattern).joined(separator: "|") + ")?"
@@ -63,7 +68,9 @@ enum DaemonLog {
         ("macOS does not give up the fans and they are needed at maximum: no pause, retrying every cycle", []),
         ("cannot keep the Mac awake (assertion refused)", []),
         ("chip hot: keeping the Mac awake", []),
+        ("chip hot: keeping the Mac awake (average %.1f °C, %.0f °C or more for %d s)", []),
         ("no longer keeping the Mac awake", []),
+        ("no longer keeping the Mac awake (average under %.0f °C for %d s)", []),
         ("cannot write %s/fancurve.json (%s): the Fan Monitor app will not see the state", [runFolder, systemError]),
         ("%s/fancurve.json written again after %.0f s", [runFolder]),
         ("power mode (%s): changed outside fancurve to powermode %d: left as it is", [source]),
@@ -89,7 +96,18 @@ enum DaemonLog {
         ("System Capabilities %s, %.1f s after the %s", [capabilities, "start|full-wake notification"]),
         ("System Capabilities still %s %d s after the %s", [capabilities, "start|full-wake notification"]),
         ("Power Nap rules end: a command from the app (System Capabilities %s)", [capabilities]),
-        ("profile %s (%s)", [profile, "battery|charger"]),
+        ("profile %s (%s)", [profile, powerSource]),
+        ("power source: %s -> %s, profile %s as before", [powerSource, powerSource, profile]),
+        ("power source: %s -> %s, profile %s (was %s)", [powerSource, powerSource, profile, profile]),
+        ("a reading of %.1f °C (%s) took the average to %.1f °C, the next one back to %.1f °C (first threshold %.0f °C): fans not started%s", [
+            "[A-Za-z0-9-]{4}", more,
+        ]),
+        ("behind the heat: %s, pid %d, %.0f %% CPU: the fans hold while it is at work", [never]),
+        ("behind the heat: %s has exited: the fans no longer wait for it", [never]),
+        ("behind the heat: %s, pid %d, is done (%.0f %% CPU): the fans no longer wait for it", [never]),
+        ("behind the heat: nobody to name any more: %s was a short burst", [never]),
+        ("behind the heat: nobody to name any more: %s is done and nothing else is busy enough", [never]),
+        ("stopping: signal %d", []),
         ("chip sensors: %d%s", [maybe(" (scan still incomplete)")]),
         ("fans found: %d", []),
         ("quiet ended: nobody renewed it, everything goes back as it was", []),
@@ -102,6 +120,7 @@ enum DaemonLog {
         ("the SMC has not answered for a minute: reopening the connection", []),
         ("AppleSMC cannot be reopened: exiting, launchd restarts me", []),
         ("battery at %d %%: not keeping the Mac awake on battery", []),
+        ("battery charge not readable: not keeping the Mac awake on battery", []),
         ("%s, %s -> %s, rpm %s%s%s%s%s%s%s%s", [
             "average pending|average " + temperature, "sensors unreadable|reading " + temperature + #" \([A-Za-z0-9-]{4}\)"#, action,
             #"-?\d{1,6}(?:/-?\d{1,6}){1,9}"#, maybe(" (Apple keeps them higher: they stay with Apple)"), maybe(" (written)"),
@@ -128,6 +147,7 @@ enum DaemonLog {
         ("keeping the Mac awake while hot: off", []),
         ("power mode chosen for %s: powermode %d", ["both sources|the battery|the charger"]),
         ("quiet for a call: fans to Apple and automatic power mode, until the app renews it", []),
+        ("quiet for a call: fans to Apple and automatic power mode, for %d s unless the app renews it", []),
         ("quiet ended: everything goes back as it was", []),
         ("--log with another file ignored: as root the log is %s", [#"/var/log/fancurve\.log"#]),
         ("AppleSMC cannot be opened", []),

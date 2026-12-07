@@ -307,7 +307,7 @@ final class GuardController {
             let running = await Task.detached { probe() }.value
             guard !Task.isCancelled, let self else { return }
             if self.memguardSeen.changed(running) {
-                AppLog.memguard.notice("memguard \(running ? "running: its rules apply and the first switch stays off" : "not running", privacy: .public)")
+                AppLog.memguard.notice("memguard \(running ? "running: it watches AI-agent commands, so Stop runaway commands stays off unless Commands to stop is Any command" : "not running", privacy: .public)")
             }
             self.memguardRunning = running
             self.resolve()

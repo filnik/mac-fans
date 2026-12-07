@@ -2882,30 +2882,30 @@
         }
       }
     },
-    "Fan Monitor updates fancurve by itself once no call is on and the fans aren’t set by hand. macOS has the fans for a moment in between." : {
+    "Fan Monitor updates the fan service by itself once no call is on, the fans aren’t set by hand and the chip has cooled down, or after 15 minutes of heat. macOS has the fans for a few seconds in between." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Fan Monitor aktualisiert fancurve selbst, sobald kein Anruf läuft und die Lüfter nicht von Hand eingestellt sind. Dazwischen steuert macOS die Lüfter kurz."
+            "value" : "Fan Monitor aktualisiert den Lüfterdienst selbst, sobald kein Anruf läuft, die Lüfter nicht von Hand eingestellt sind und der Chip abgekühlt ist, oder nach 15 Minuten Hitze. Dazwischen steuert macOS die Lüfter einige Sekunden lang."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Fan Monitor updates fancurve by itself once no call is on and the fans aren’t set by hand. macOS has the fans for a moment in between."
+            "value" : "Fan Monitor updates the fan service by itself once no call is on, the fans aren’t set by hand and the chip has cooled down, or after 15 minutes of heat. macOS has the fans for a few seconds in between."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Fan Monitor met à jour fancurve tout seul dès qu’aucun appel n’est en cours et que les ventilateurs ne sont pas réglés à la main. Pendant le changement, macOS gère les ventilateurs un instant."
+            "value" : "Fan Monitor met à jour le service des ventilateurs tout seul dès qu’aucun appel n’est en cours, que les ventilateurs ne sont pas réglés à la main et que la puce a refroidi, ou après 15 minutes de chaleur. Pendant le changement, macOS gère les ventilateurs quelques secondes."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Fan Monitor aggiorna fancurve da solo appena non c’è una chiamata e le ventole non sono impostate a mano. Nel passaggio macOS gestisce le ventole per un attimo."
+            "value" : "Fan Monitor aggiorna il servizio ventole da solo appena non c’è una chiamata, le ventole non sono impostate a mano e il chip si è raffreddato, oppure dopo 15 minuti di calore. Nel passaggio macOS gestisce le ventole per qualche secondo."
           }
         }
       }
@@ -7097,6 +7097,28 @@
         }
       }
     },
+    "The curve takes over once the average stays at %@ °C or more for two readings in a row." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Kurve übernimmt, wenn der Mittelwert zwei Messungen in Folge bei %@ °C oder mehr bleibt."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La courbe prend la main quand la moyenne reste à %@ °C ou plus pendant deux lectures de suite."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La curva interviene quando la media resta a %@ °C o più per due letture di fila."
+          }
+        }
+      }
+    },
     "The fan service that is running is older than this app. It comes from a source build: run sudo ./install.sh again to update it." : {
       "localizations" : {
         "de" : {
@@ -7818,24 +7840,24 @@
         }
       }
     },
-    "While the chip is hot, 68 °C or more on average, the Mac doesn’t go to sleep on its own, so the fans can keep cooling it. A Mac that goes to sleep hot can end up waking and sleeping over and over. The screen still turns off, and the Mac sleeps as usual once it has cooled down. On battery, only above 20% charge." : {
+    "While the chip is hot, 68 °C or more on average for half a minute, the Mac doesn’t go to sleep on its own, so the fans can keep cooling it. A Mac that goes to sleep hot can end up waking and sleeping over and over. The screen still turns off, and the Mac sleeps as usual once it has cooled down. On battery, only above 20% charge." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Solange der Chip heiß ist, im Mittel 68 °C oder mehr, geht der Mac nicht von selbst in den Ruhezustand, damit die Lüfter ihn weiter kühlen können. Ein Mac, der heiß in den Ruhezustand geht, kann immer wieder aufwachen und einschlafen. Der Bildschirm schaltet sich trotzdem aus, und sobald der Mac abgekühlt ist, geht er wie gewohnt in den Ruhezustand. Im Batteriebetrieb nur über 20 % Ladung."
+            "value" : "Solange der Chip heiß ist, im Mittel eine halbe Minute lang 68 °C oder mehr, geht der Mac nicht von selbst in den Ruhezustand, damit die Lüfter ihn weiter kühlen können. Ein Mac, der heiß in den Ruhezustand geht, kann immer wieder aufwachen und einschlafen. Der Bildschirm schaltet sich trotzdem aus, und sobald der Mac abgekühlt ist, geht er wie gewohnt in den Ruhezustand. Im Batteriebetrieb nur über 20 % Ladung."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tant que la puce est chaude, 68 °C ou plus en moyenne, le Mac ne se met pas en veille tout seul, pour que les ventilateurs puissent continuer à le refroidir. Un Mac mis en veille à chaud peut finir par se réveiller et se rendormir sans arrêt. L’écran s’éteint quand même, et le Mac se met en veille comme d’habitude une fois refroidi. Sur batterie, seulement au-dessus de 20 % de charge."
+            "value" : "Tant que la puce est chaude, 68 °C ou plus en moyenne pendant une demi-minute, le Mac ne se met pas en veille tout seul, pour que les ventilateurs puissent continuer à le refroidir. Un Mac mis en veille à chaud peut finir par se réveiller et se rendormir sans arrêt. L’écran s’éteint quand même, et le Mac se met en veille comme d’habitude une fois refroidi. Sur batterie, seulement au-dessus de 20 % de charge."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Finché il chip è caldo, 68 °C o più in media, il Mac non va in stop da solo, così le ventole possono continuare a raffreddarlo. Un Mac che va in stop da caldo può finire per riattivarsi e riaddormentarsi di continuo. Lo schermo si spegne comunque, e il Mac torna ad andare in stop come sempre appena si è raffreddato. A batteria, solo sopra il 20% di carica."
+            "value" : "Finché il chip è caldo, 68 °C o più in media per mezzo minuto, il Mac non va in stop da solo, così le ventole possono continuare a raffreddarlo. Un Mac che va in stop da caldo può finire per riattivarsi e riaddormentarsi di continuo. Lo schermo si spegne comunque, e il Mac torna ad andare in stop come sempre appena si è raffreddato. A batteria, solo sopra il 20% di carica."
           }
         }
       }
@@ -8250,28 +8272,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "fancurve cambia profilo quando colleghi o scolleghi l’alimentatore. Il menu Profilo in Panoramica cambia quello dell’alimentazione in uso."
-          }
-        }
-      }
-    },
-    "fancurve takes over when the average reaches %@ °C." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "fancurve übernimmt, wenn der Mittelwert %@ °C erreicht."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "fancurve prend la main quand la moyenne atteint %@ °C."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "fancurve interviene quando la media arriva a %@ °C."
           }
         }
       }

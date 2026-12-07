@@ -168,12 +168,19 @@ final class UpdateLog: NSObject, SPUUpdaterDelegate {
         notice.userInstalled()
     }
 
+    /// Sparkle ends a check that found nothing with SUNoUpdateError: "no update: …" has said it already.
+    nonisolated static func isNoUpdate(_ error: any Error) -> Bool {
+        let error = error as NSError
+        return error.domain == SUSparkleErrorDomain && error.code == Int(SUError.noUpdateError.rawValue)
+    }
+
     func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
+        guard !Self.isNoUpdate(error) else { return }
         AppLog.updates.error("update aborted: \(LogCode(error).description, privacy: .public)")
     }
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
-        guard let error else { return }
+        guard let error, !Self.isNoUpdate(error) else { return }
         AppLog.updates.notice("check \(Self.name(updateCheck), privacy: .public) ended: \(LogCode(error).description, privacy: .public)")
     }
 }

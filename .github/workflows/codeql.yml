@@ -34,15 +34,17 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: manual
           queries: security-and-quality
+      # CodeQL traces the build under Rosetta, where the compilers default to Intel: smc.h refuses that, so the
+      # target is named.
       - name: Build (C, as install.sh does)
         if: matrix.language == 'c-cpp'
         run: |
-          cc -O2 -Wall -framework IOKit -o "$RUNNER_TEMP/fancurve" fancurve.c
-          cc -O2 -Wall -framework IOKit -o "$RUNNER_TEMP/fans" fans.c
+          cc -arch arm64 -O2 -Wall -framework IOKit -o "$RUNNER_TEMP/fancurve" fancurve.c
+          cc -arch arm64 -O2 -Wall -framework IOKit -o "$RUNNER_TEMP/fans" fans.c
       - name: Build (Swift)
         if: matrix.language == 'swift'
         working-directory: app
-        run: swift build
+        run: swift build --arch arm64
       - uses: github/codeql-action/analyze@v3
         with:
           category: /language:${{ matrix.language }}

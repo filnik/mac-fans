@@ -97,4 +97,76 @@ struct AppLogTests {
         ]
         for selector in selectors { #expect(log.responds(to: selector)) }
     }
+
+    @Test func `a refused command goes to the log with fancurve's code and anything odd as other`() {
+        #expect(ClientLog.code("max-cooling") == "max-cooling" && ClientLog.code("permission denied") == "permission denied")
+        #expect(ClientLog.code("/Users/someone/secret") == "other" && ClientLog.code(String(repeating: "a", count: 41)) == "other")
+    }
+
+    @Test func `the handback line names the fan modes and what Ftst means`() {
+        #expect(ServiceLog.handback(text: .init(modes: [0, 0], ftst: -1)) == "confirmed (modes 0 0, no Ftst on this Mac)")
+        #expect(ServiceLog.handback(text: .init(modes: [1, 0], ftst: 1)) == "NOT confirmed (modes 1 0, Ftst 1)")
+        #expect(ServiceLog.handback(text: .init(modes: [], ftst: -2)) == "NOT confirmed (no fans, Ftst not readable)")
+        #expect(ServiceLog.handback(text: .init(modes: [], ftst: 0, readable: false)) == "NOT confirmed (the SMC could not be read)")
+    }
+
+    @Test func `a check that finds no update is not logged again as an aborted update`() {
+        #expect(UpdateLog.isNoUpdate(NSError(domain: SUSparkleErrorDomain, code: 1001)))
+        #expect(!UpdateLog.isNoUpdate(NSError(domain: SUSparkleErrorDomain, code: 4005)))
+        #expect(!UpdateLog.isNoUpdate(NSError(domain: NSCocoaErrorDomain, code: 1001)))
+    }
+}
+
+/// The calls category: every question, answer and quiet with its reason (7 Dec: the app logged nothing about calls).
+struct CallLogTests {
+    private func lines(_ effects: [CallQuiet.Effect], _ before: CallQuiet.Phase, _ after: CallQuiet.Phase, _ cause: CallLog.Cause,
+                       setting: CallSetting = .ask, use: MicrophoneUse? = nil) -> [String] {
+        CallLog.lines(effects, from: before, to: after, cause: cause, setting: setting, use: use).map(\.text)
+    }
+
+    @Test func `a call asks and the answer starts the quiet or leaves the fans alone`() {
+        #expect(lines([.ask(app: "Zoom")], .idle, .asking, .microphone)
+            == ["call: Zoom is using the microphone: asking whether to quiet the fans"])
+        #expect(lines([.withdraw, .send("quiet 150")], .asking, .quiet, .answer(quiet: true))
+            == ["quiet asked for 150 s: Quiet Fans answered"])
+        #expect(lines([.withdraw], .asking, .declined, .answer(quiet: false))
+            == ["answer: Not Now, the fans stay as they are for this call"])
+        #expect(lines([], .declined, .idle, .clock) == ["call over: the microphone has been free for 15 s"])
+    }
+
+    @Test func `quiet is asked and renewed and ended each with its reason`() {
+        #expect(lines([.send("quiet 150")], .idle, .quiet, .microphone, setting: .always)
+            == ["quiet asked for 150 s: During calls is Always"])
+        let renewed = CallLog.lines([.send("quiet 150")], from: .quiet, to: .quiet, cause: .clock, setting: .always)
+        #expect(renewed == [CallLog.Line(text: "quiet renewed for 150 s", routine: true)])
+        #expect(lines([.send("quiet off")], .quiet, .idle, .clock) == ["quiet ended: the microphone has been free for 15 s"])
+        #expect(lines([.send("quiet off")], .quiet, .idle, .setting, setting: .off) == ["quiet ended: During calls set to Off"])
+        #expect(lines([.send("quiet off")], .quiet, .declined, .endNow) == ["quiet ended: End Now"])
+        #expect(lines([.withdraw], .asking, .idle, .clock) == ["question withdrawn: the microphone has been free for 15 s"])
+    }
+
+    @Test func `a call that asks nothing says why`() {
+        let zoom = MicrophoneUse(app: "Zoom")
+        #expect(lines([], .idle, .idle, .microphone, setting: .off, use: zoom)
+            == ["call: Zoom is using the microphone: nothing to do, During calls is Off"])
+        #expect(lines([], .idle, .idle, .microphone, use: MicrophoneUse(app: nil))
+            == ["call: an app is using the microphone: nothing to do, the fan service is not running or cannot quiet the fans"])
+        #expect(lines([], .idle, .idle, .clock, use: zoom).isEmpty && lines([], .quiet, .quiet, .microphone, use: zoom).isEmpty)
+    }
+
+    @Test func `a failed command is named by its first word and why and a timeout is left to its own line`() {
+        #expect(ClientLog.failure("quiet 150", DaemonClient.Failure.refused("max-cooling")) == .init(verb: "quiet", why: "refused (max-cooling)"))
+        #expect(ClientLog.failure("auto", DaemonClient.Failure.badReply)?.why == "a reply that could not be read")
+        #expect(ClientLog.failure("auto", DaemonClient.Failure.unavailable)?.why == "nobody listening on the socket")
+        #expect(ClientLog.failure("auto", NSError(domain: NSPOSIXErrorDomain, code: 32))?.why == "error POSIX 32")
+        #expect(ClientLog.failure("auto", DaemonClient.Failure.lateReply) == nil && ClientLog.failure("auto", DaemonClient.Failure.notDelivered) == nil)
+    }
+
+    @Test func `the same failed command is logged once and then counted`() {
+        // A code no other test uses: the run is shared by the whole process.
+        let error = DaemonClient.Failure.refused("test-\(UUID().uuidString.prefix(8).lowercased())")
+        let says = [0.0, 60, 120].map { ClientLog.failed("quiet 150", error, now: $0) }
+        #expect(says == [.first, .quiet, .quiet])
+        #expect(ClientLog.failed("quiet 150", DaemonClient.Failure.lateReply) == nil)
+    }
 }

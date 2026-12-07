@@ -66,6 +66,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var panel: PanelWindow?
     private var outsideClicks: Any?
     private var appearance: NSKeyValueObservation?
+    private var wake: (any NSObjectProtocol)?
+    private var sleep: (any NSObjectProtocol)?
     /// What the menu bar shows now. Setting the title makes AppKit announce `effectiveAppearance` again even when it
     /// did not change: without this check the observer and `updateStatusItem` call each other forever (a full core,
     /// about 5 W).
@@ -91,6 +93,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         service.endQuiet = { [weak self] in self?.store.endQuiet() }
         updateStatusItem()
         store.start()
+        wake = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            // On the main queue: handled now, before the next tick, and before the Mac sleeps for willSleep.
+            MainActor.assumeIsolated {
+                self?.updateDecision.wake()
+                self?.store.didWake()
+            }
+        }
+        sleep = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.store.willSleep() }
+        }
         guardian.refresh()
         if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().delegate = self }
         MaxCoolingNotice.requestPermission()
@@ -133,38 +149,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return false
     }
 
-    @ObservationIgnored private var serviceDecision = LogChanges<String>()
+    @ObservationIgnored private var updateDecision = ServiceUpdateDecision()
 
     private func updateOlderService() {
-        logServiceDecision()
-        guard store.model.link == .needsUpdate, store.serviceStatus?.canUpdateService(
-            callIdle: store.callIdle, app: .bundle,
-            manualSent: store.manualSent) == true else { return }
+        let inputs = ServiceUpdateDecision.Inputs(
+            link: store.model.link, status: store.currentStatus, fromBeforeWake: store.statusFromBeforeWake,
+            callIdle: store.callIdle, microphoneRead: store.microphoneRead, microphoneReadable: store.hasMicrophoneReading,
+            inCall: store.inCall, manualSent: store.manualSent, app: .bundle)
+        let (line, start) = updateDecision.step(inputs, now: .now)
+        if let line { AppLog.service.notice("\(line, privacy: .public)") }
+        guard start else { return }
         service.updateAutomatically { [weak self] in
             guard let self else { return false }
-            return FancurveStatus.load(now: .now)?.v2?.canUpdateService(
-                callIdle: store.callIdle, app: .bundle,
-                manualSent: store.manualSent) == true
+            return updateDecision.allows(
+                FancurveStatus.load(now: .now), callIdle: store.callIdle, manualSent: store.manualSent, app: .bundle, now: .now)
         }
-    }
-
-    /// The automatic service update's decision, when it changes (S01): only fixed reasons and enum names.
-    private func logServiceDecision() {
-        let decision: String
-        if store.model.link != .needsUpdate {
-            decision = "not needed: link \(store.model.link)"
-        } else if let status = store.serviceStatus {
-            switch status.serviceUpdateWait(callIdle: store.callIdle,
-                                            app: .bundle, manualSent: store.manualSent) {
-            case nil: decision = "starts"
-            case .call?: decision = "waits: \(ServiceUpdateWait.call.rawValue) (microphone \(!store.hasMicrophoneReading ? "unknown" : store.inCall ? "in use" : "free, the call is ending"))"
-            case let wait?: decision = "waits: \(wait.rawValue)"
-            }
-        } else {
-            decision = "waits: no status from fancurve"
-        }
-        guard serviceDecision.changed(decision) else { return }
-        AppLog.service.notice("automatic service update \(decision, privacy: .public)")
     }
 
     /// "Quiet Fans" or "Not Now" on the call notification; a click on the notification itself opens the panel.

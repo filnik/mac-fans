@@ -97,7 +97,7 @@ struct PanelModelTests {
     @Test func `cool with the fans stopped`() {
         let model = model(["average": 52.1, "level": 0, "curve_level": 0, "target_rpm": 0], smc: Samples.smc(manual: false, rpm: 0))
         #expect(model.card.title == "Apple controls the fans. They are stopped.")
-        #expect(model.card.detail == "fancurve takes over when the average reaches 68 °C.")
+        #expect(model.card.detail == "The curve takes over once the average stays at 68 °C or more for two readings in a row.")
         #expect(model.fans[0].detail == "automatic")
     }
 

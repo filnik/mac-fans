@@ -449,7 +449,7 @@ struct PanelModel: Sendable, Equatable {
                 card = StatusCard(
                     tone: .neutral, icon: .fan,
                     title: stopped ? String(localized: "Apple controls the fans. They are stopped.") : String(localized: "Apple controls the fans."),
-                    detail: String(localized: "fancurve takes over when the average reaches \(Format.degrees(curve.thresholds[0])) °C."))
+                    detail: String(localized: "The curve takes over once the average stays at \(Format.degrees(curve.thresholds[0])) °C or more for two readings in a row."))
             } else if status.appleIsHigher {
                 card = StatusCard(
                     tone: .neutral, icon: .fan, title: String(localized: "Apple is spinning the fans faster"),

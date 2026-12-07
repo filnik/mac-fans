@@ -432,7 +432,9 @@ struct GitHubIssueTests {
 @MainActor
 struct ReportControllerTests {
     private func ready(_ controller: ReportController) async {
-        for _ in 0..<200 where controller.sheet?.inputs == nil { try? await Task.sleep(for: .milliseconds(5)) }
+        // Up to 20 s, which only bounds a hang: the inputs are read off the main thread.
+        let deadline = ContinuousClock.now + .seconds(20)
+        while controller.sheet?.inputs == nil, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
     }
 
     @Test func `open GitHub over the limit copies the full report and says so`() async throws {

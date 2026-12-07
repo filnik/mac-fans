@@ -72,26 +72,121 @@ struct UpdateNotice {
 extension StatusV2 {
     /// How long after the app sent `manual` this status may not show it yet: fancurve writes it at its next cycle.
     static let manualSettle = 6.0
+    /// The longest the heat holds the automatic service update back. The update leaves the fans with macOS for a few
+    /// seconds, and macOS already raises them on a hot chip; a build or a render rarely keeps the chip hot that long,
+    /// and an older service that may be what the update fixes should not run for the rest of a long job.
+    static let heatCap: TimeInterval = 15 * 60
 
-    func canUpdateService(callIdle: Bool, app: AppVersion?, manualSent: Date? = nil, now: Date = .now) -> Bool {
-        serviceUpdateWait(callIdle: callIdle, app: app, manualSent: manualSent, now: now) == nil
+    func canUpdateService(callIdle: Bool, app: AppVersion?, manualSent: Date? = nil, hotSince: Date? = nil, now: Date = .now) -> Bool {
+        serviceUpdateWait(callIdle: callIdle, app: app, manualSent: manualSent, hotSince: hotSince, now: now) == nil
     }
 
     /// Why the automatic service update waits, for the log; nil when it can start.
     /// Whatever **Automatic updates** says: the user installed this app, and the service is part of it (6/12).
-    func serviceUpdateWait(callIdle: Bool, app: AppVersion?, manualSent: Date? = nil, now: Date = .now) -> ServiceUpdateWait? {
+    /// `hotSince`: since when the heat has held it back without a break (`HeatHold`), nil on a cool chip.
+    func serviceUpdateWait(
+        callIdle: Bool, app: AppVersion?, manualSent: Date? = nil, hotSince: Date? = nil, now: Date = .now
+    ) -> ServiceUpdateWait? {
         guard callIdle else { return .call }
         guard !isQuiet else { return .quiet }
         guard !manual.active else { return .manual }
         guard let app else { return .noAppVersion }
         if let manualSent, abs(now.timeIntervalSince(manualSent)) < Self.manualSettle { return .manualJustSent }
         // A v2 service without a build predates service version reporting.
-        return service?.isOlder(than: app) ?? true ? nil : .notOlder
+        guard service?.isOlder(than: app) ?? true else { return .notOlder }
+        // A clock set back counts the same way: it does not hold the update for hours.
+        if let hotSince, abs(now.timeIntervalSince(hotSince)) < Self.heatCap { return .heat }
+        return nil
     }
 }
 
 enum ServiceUpdateWait: String, Sendable {
-    case call = "a call, or the microphone is not free", quiet = "quiet is on"
+    case call = "a call, or the microphone could not be read", quiet = "quiet is on"
     case manual = "manual mode", noAppVersion = "the app's version is unknown", manualJustSent = "manual was just sent"
     case notOlder = "the service is not older than the app"
+    case heat = "the fans are above Apple's speed or the chip is hot"
+    case noStatus = "no status from the service"
+}
+
+/// The automatic service update at each status (S01): whether it may start, and the log line when the decision
+/// changes. Apart from the app delegate, so that it can be tested.
+struct ServiceUpdateDecision {
+    /// What the app knows at one status.
+    struct Inputs {
+        var link: DaemonLink
+        var status: FancurveStatus?
+        /// The status is the one written before the last sleep, still in its grace after the wake: nothing is decided on it.
+        var fromBeforeWake = false
+        var callIdle: Bool
+        /// The microphone has given its first reading; `readable`: the last one was not unknown; `inCall`: not free.
+        var microphoneRead = true
+        var microphoneReadable = true
+        var inCall = false
+        var manualSent: Date?
+        var app: AppVersion?
+    }
+
+    private(set) var heat = HeatHold()
+    private var said = LogChanges<String>()
+
+    /// Time asleep is not time hot: the heat hold starts again from the first status after the wake.
+    mutating func wake() { heat = HeatHold() }
+
+    /// The line to log, when the decision changed, and whether the update may start now.
+    mutating func step(_ inputs: Inputs, now: Date) -> (line: String?, start: Bool) {
+        guard !inputs.fromBeforeWake else { return (nil, false) }
+        let hotSince = heat.update(hot: inputs.status?.heatHoldsServiceUpdate == true, now: now)
+        let v2 = inputs.status?.v2
+        let wait = v2?.serviceUpdateWait(
+            callIdle: inputs.callIdle, app: inputs.app, manualSent: inputs.manualSent, hotSince: hotSince, now: now)
+        let start = inputs.link == .needsUpdate && v2 != nil && wait == nil
+        // Before the first microphone reading the call wait means only "not read yet": the reading follows at once.
+        guard inputs.microphoneRead else { return (nil, start) }
+        let decision = Self.text(
+            link: inputs.link, wait: v2 == nil ? .noStatus : wait, hotSince: hotSince,
+            microphoneReadable: inputs.microphoneReadable, inCall: inputs.inCall)
+        guard said.changed(decision), !decision.isEmpty else { return (nil, start) }
+        let detail = wait == .heat ? inputs.status?.heatDetail ?? "" : ""
+        return ("automatic service update " + decision + detail, start)
+    }
+
+    /// The fresh status, read again right before the update begins.
+    mutating func allows(_ fresh: FancurveStatus?, callIdle: Bool, manualSent: Date?, app: AppVersion?, now: Date) -> Bool {
+        guard let fresh else { return false }
+        let hotSince = heat.update(hot: fresh.heatHoldsServiceUpdate, now: now)
+        return fresh.v2?.canUpdateService(callIdle: callIdle, app: app, manualSent: manualSent, hotSince: hotSince, now: now) == true
+    }
+
+    /// The decision in words; empty when nothing holds the update back, since `updateAutomatically` then says whether
+    /// it begins or why it is skipped.
+    static func text(link: DaemonLink, wait: ServiceUpdateWait?, hotSince: Date?, microphoneReadable: Bool, inCall: Bool) -> String {
+        let cap = Int(StatusV2.heatCap / 60)
+        switch link {
+        case .ready: return "not needed: the service is up to date"
+        case .notRunning: return "not possible: the service is not running"
+        case .outdated: return "not possible: the service predates status version 2, Repair updates it"
+        case .needsUpdate:
+            switch wait {
+            // Said once, when the cap let it go.
+            case nil: return hotSince == nil ? "" : "goes ahead: still hot after \(cap) min of waiting"
+            case .call?:
+                return "waits: " + (!microphoneReadable ? "the microphone could not be read"
+                    : inCall ? "a call, the microphone is in use" : "a call, ending once the microphone has been free for 15 s")
+            case .heat?: return "waits: \(ServiceUpdateWait.heat.rawValue), up to \(cap) min"
+            case let wait?: return "waits: \(wait.rawValue)"
+            }
+        }
+    }
+}
+
+/// Since when the heat has held the automatic service update back without a break: the first status that showed it,
+/// until one that doesn't.
+struct HeatHold: Sendable, Equatable {
+    private(set) var since: Date?
+
+    /// `hot`: the latest status shows heat (`FancurveStatus.heatHoldsServiceUpdate`).
+    mutating func update(hot: Bool, now: Date) -> Date? {
+        if !hot { since = nil } else if since == nil { since = now }
+        return since
+    }
 }

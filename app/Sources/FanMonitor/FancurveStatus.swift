@@ -78,26 +78,38 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
 
     static let staleAfter: TimeInterval = 15
     static let warmTarget = 5
+    /// After a wake the file is the one fancurve wrote before the sleep until its first cycle, a few seconds later:
+    /// for this long such a file means fancurve is waking, not stopped.
+    static let wakeGrace: TimeInterval = 10
 
     static var path: String {
         ProcessInfo.processInfo.environment["FANCURVE_STATUS"] ?? "/var/run/fancurve.json"
     }
 
     /// The status when fancurve is running; nil when the file is unreadable, says "stopped" or is stale, also when it
-    /// is dated ahead of `now` (a clock set back would otherwise keep an old file fresh).
-    static func current(from data: Data?, now: Date) -> FancurveStatus? {
+    /// is dated ahead of `now` (a clock set back would otherwise keep an old file fresh). `wokeAt`: the Mac woke then,
+    /// with fancurve running before the sleep; a file written before it still counts for `wakeGrace`.
+    static func current(from data: Data?, now: Date, wokeAt: Date? = nil) -> FancurveStatus? {
         guard let data else { return nil }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         guard var status = try? decoder.decode(FancurveStatus.self, from: data),
               status.state != .stopped, status.curve?.isValid ?? true,
-              abs(now.timeIntervalSince1970 - status.updated) <= staleAfter else { return nil }
+              abs(now.timeIntervalSince1970 - status.updated) <= staleAfter || waking(status.updated, now: now, wokeAt: wokeAt)
+        else { return nil }
         status.v2 = (try? decoder.decode(StatusV2.self, from: data)).flatMap { $0.version >= 2 ? $0 : nil }
         return status
     }
 
-    static func load(now: Date) -> FancurveStatus? {
-        current(from: DaemonFile.read(path, limit: 64 << 10), now: now)
+    /// A file written before the wake, read within `wakeGrace` of it.
+    static func waking(_ updated: Double, now: Date, wokeAt: Date?) -> Bool {
+        guard let wokeAt else { return false }
+        let since = now.timeIntervalSince(wokeAt)
+        return since >= 0 && since < wakeGrace && updated <= wokeAt.timeIntervalSince1970
+    }
+
+    static func load(now: Date, wokeAt: Date? = nil) -> FancurveStatus? {
+        current(from: DaemonFile.read(path, limit: 64 << 10), now: now, wokeAt: wokeAt)
     }
 
     /// Every fan stays with Apple because Apple already spins it at least as fast as the curve.
@@ -111,6 +123,18 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
     /// during a quiet call the fans are with Apple.
     var manual: StatusV2.Manual? { v2.flatMap { $0.manual.active && !$0.isDark && !$0.isQuiet ? $0.manual : nil } }
     var manualSuspended: Bool { v2.map { $0.manual.active && ($0.isDark || $0.isQuiet) } ?? false }
+    /// fancurve drives the fans above Apple's own speed (a curve level, or max cooling), or the chip is hot: macOS
+    /// alone, for the seconds of a service update, would let them drop while the heat is there. The average, the
+    /// reading while it warms up; hot from where fancurve keeps the Mac awake.
+    var heatHoldsServiceUpdate: Bool {
+        isSafetyMaximum || (curve != nil && level > 0) || (average ?? reading ?? 0) >= StatusV2.KeepAwake.hotAt
+    }
+
+    /// For the log: the level and the temperature behind `heatHoldsServiceUpdate`.
+    var heatDetail: String {
+        let temperature = (average ?? reading).map { String(format: "%.1f °C", $0) } ?? "none"
+        return " (level \(level), \(average != nil ? "average" : "reading") \(temperature))"
+    }
 }
 
 /// The fields PROTOCOL.md adds to the status file in version 2.

@@ -27,8 +27,8 @@ struct FinalReviewTests {
         #expect(RingFile.temps(ring, magic: "FT5S").count == 1)
         #expect(RingFile.temps(ring + Data(count: 48), magic: "FT5S").isEmpty)
         let file = NSTemporaryDirectory() + "fc-\(UUID().uuidString.prefix(8)).ring"
-        try ring.write(to: URL(fileURLWithPath: file))
         defer { unlink(file) }
+        try ring.write(to: URL(fileURLWithPath: file))
         #expect(DaemonFile.read(file, limit: ring.count) == ring)
         #expect(DaemonFile.read(file, limit: ring.count - 1) == nil)
         #expect(DaemonFile.read(file + ".missing", limit: 1 << 20) == nil)
@@ -41,7 +41,8 @@ struct FinalReviewTests {
         #expect(throws: DaemonClient.Failure.lateReply) {
             try DaemonClient.exchange(path: daemon.path, line: "procs", limit: .milliseconds(500))
         }
-        #expect(ContinuousClock.now - start < .milliseconds(900))
+        // The whole reply would take 10 s to trickle in.
+        #expect(ContinuousClock.now - start < .seconds(3))
     }
 
     @Test func `a status from the future is not current`() {

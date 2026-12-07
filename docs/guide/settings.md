@@ -25,7 +25,8 @@ Where each choice is kept matters when you update or remove the app: the service
 - **Language**: Fan Monitor restarts to change language. **System** follows the Mac's languages, as the per-app
   language in System Settings does.
 - **Keep the Mac awake while it's hot**: see [keep awake](behaviours.md#keep-the-mac-awake-while-its-hot).
-- **Quiet the fans**: see [calls](behaviours.md#calls).
+- **Quiet the fans**: see [calls](behaviours.md#calls). Fan Monitor only checks whether the microphone is in use,
+  never what it hears.
 
 ## Energy
 

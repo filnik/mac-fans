@@ -76,8 +76,8 @@ private final class MicrophoneWatcherCore: @unchecked Sendable {
     private let system = AudioObjectID(kAudioObjectSystemObject)
     private var report: (@Sendable (MicrophoneReading) -> Void)?
     private var systemListeners: [MicrophoneListeners.Cancellation] = []
-    /// The client processes that are a browser or a call app, each with its listener.
-    private var watched: [AudioObjectID: (name: String, remove: MicrophoneListeners.Cancellation)] = [:]
+    /// The client processes that are a browser or a call app, each with its name and bundle in `CallApps` and its listener.
+    private var watched: [AudioObjectID: (name: String, bundle: String, remove: MicrophoneListeners.Cancellation)] = [:]
     /// The other client processes, so their bundle identifier is asked once.
     private var others: Set<AudioObjectID> = []
     /// macOS 14.0 and 14.1 have no process objects: the default input device, and whether anybody runs it.
@@ -105,7 +105,8 @@ private final class MicrophoneWatcherCore: @unchecked Sendable {
     deinit {
         refreshSignal.cancel()
         for remove in systemListeners { remove() }
-        _ = followProcesses([])  // stops following every process: nothing is registered, so nothing can be incomplete
+        // The processes still listed are still there: their listeners come off. The ones that left took theirs with them.
+        for entry in watched.values { entry.remove() }
         unfollowDevice()
     }
 
@@ -134,8 +135,9 @@ private final class MicrophoneWatcherCore: @unchecked Sendable {
     }
 
     private func publish() {
-        let reading = current()
+        let (reading, bundle) = current()
         guard last != reading else { return }
+        let before = last
         last = reading
         switch spells.update(reading, now: ProcessInfo.processInfo.systemUptime) {
         case .entered(let from)?:
@@ -144,11 +146,21 @@ private final class MicrophoneWatcherCore: @unchecked Sendable {
             AppLog.audio.notice("microphone reading known again: \(to, privacy: .public) after \(seconds, format: .fixed(precision: 1), privacy: .public) s unknown")
         case nil: break
         }
+        switch reading {
+        case .use(let use):
+            let who = use.app.map { "\($0) (\(bundle ?? "?"))" } ?? "an app macOS does not name before macOS 14.2"
+            AppLog.calls.notice("microphone in use: \(who, privacy: .public)")
+        case .free where before.map({ if case .use = $0 { true } else { false } }) == true:
+            AppLog.calls.notice("microphone free: no browser or call app is recording")
+        default: break
+        }
         report?(reading)
     }
 
     /// A call that is seen is a call. Without one, a read that failed is `unknown`: never "nobody at the microphone".
-    private func current() -> MicrophoneReading {
+    /// It reads only whether each call app runs input and whether the device runs at all: never a sample of sound.
+    /// The bundle: the `CallApps` entry of the app in use, for the log.
+    private func current() -> (MicrophoneReading, bundle: String?) {
         var unknown = blind
         if detection.byProcess {
             var recording: [AudioObjectID] = []
@@ -159,33 +171,34 @@ private final class MicrophoneWatcherCore: @unchecked Sendable {
                 case nil: unknown = true
                 }
             }
-            if let name = recording.min().flatMap({ watched[$0]?.name }) { return .use(MicrophoneUse(app: name)) }
+            if let entry = recording.min().flatMap({ watched[$0] }) { return (.use(MicrophoneUse(app: entry.name)), entry.bundle) }
         } else if let device {
             switch listeners.flag(device.id, kAudioDevicePropertyDeviceIsRunningSomewhere) {
-            case true?: return .use(MicrophoneUse(app: nil))
+            case true?: return (.use(MicrophoneUse(app: nil)), nil)
             case false?: break
             case nil: unknown = true
             }
         }
-        return unknown ? .unknown : .free
+        return (unknown ? .unknown : .free, nil)
     }
 
     /// False when a client could not be identified or a call app's could not be listened to: both are asked again at the next read.
     private func followProcesses(_ present: Set<AudioObjectID>) -> Bool {
         var complete = true
         let any = Self.address(kAudioObjectPropertySelectorWildcard, scope: kAudioObjectPropertyScopeWildcard, element: kAudioObjectPropertyElementWildcard)
-        for (id, entry) in watched where !present.contains(id) {
-            entry.remove()
-            watched[id] = nil
-        }
+        // A process that left the list took its object, and the listener on it, with it: removing that listener only
+        // gets "no object with given ID" from Core Audio. Dropping the entry lets the block go.
+        for id in watched.keys where !present.contains(id) { watched[id] = nil }
         others.formIntersection(present)
         for id in present where watched[id] == nil && !others.contains(id) {
-            switch CallDetection.client(bundle: listeners.bundle(id)) {
+            let bundle = listeners.bundle(id)
+            switch CallDetection.client(bundle: bundle) {
             case .unknown: complete = false
             case .other: others.insert(id)
             case .call(let name):
                 let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.publish() }
-                if let remove = listeners.install(id, any, queue, listener) { watched[id] = (name, remove) } else { complete = false }
+                let known = bundle.flatMap(CallApps.entry(forBundle:))?.bundle ?? name
+                if let remove = listeners.install(id, any, queue, listener) { watched[id] = (name, known, remove) } else { complete = false }
             }
         }
         return complete

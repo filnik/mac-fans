@@ -132,4 +132,76 @@ struct FancurveStatusTests {
     func `the curve maps a temperature to its level`(temperature: Double, level: Int) {
         #expect(Curve.standard.level(for: temperature) == level)
     }
+
+    @Test(arguments: [(0.0, true), (9.9, true), (10.0, false), (-1.0, false)])
+    func `a status written before the wake counts as fancurve waking for 10 s`(sinceWake: Double, running: Bool) {
+        let wokeAt = Samples.now.addingTimeInterval(-sinceWake)
+        let beforeSleep = Samples.json(["updated": wokeAt.timeIntervalSince1970 - 3600])
+        #expect((FancurveStatus.current(from: beforeSleep, now: Samples.now, wokeAt: wokeAt) != nil) == running)
+        #expect(FancurveStatus.current(from: beforeSleep, now: Samples.now) == nil)
+    }
+
+    @Test func `a stopped service or a file written after the wake is judged as always`() {
+        let wokeAt = Samples.now.addingTimeInterval(-2)
+        let stopped = Samples.json(["updated": wokeAt.timeIntervalSince1970 - 3600, "state": "stopped"])
+        #expect(FancurveStatus.current(from: stopped, now: Samples.now, wokeAt: wokeAt) == nil)
+        let afterWake = Samples.json(["updated": wokeAt.timeIntervalSince1970 + 1])
+        #expect(FancurveStatus.current(from: afterWake, now: Samples.now, wokeAt: wokeAt) != nil)
+    }
+}
+
+/// (7 Dec) After every wake the app read the file written before the sleep, said "not running" for 5 s, then "ready".
+@MainActor
+struct WakeTests {
+    private final class File: @unchecked Sendable {
+        var data = Data()
+        func write(updated: Date) { data = Samples.json(Samples.v2(["updated": updated.timeIntervalSince1970])) }
+    }
+
+    private func store(_ file: File) -> MonitorStore {
+        MonitorStore(sample: { _ in SMCSample() }, detector: SilentDetector(), client: DaemonClient(path: "/dev/null"),
+                     loadStatus: { FancurveStatus.current(from: file.data, now: $0, wokeAt: $1) })
+    }
+
+    @Test func `after a wake the status from before the sleep is the service waking and not a stopped one`() async {
+        let file = File(), woke = Date.now
+        file.write(updated: woke.addingTimeInterval(-1))
+        let store = store(file)
+        await store.tick(now: woke)
+        #expect(store.model.link != .notRunning)
+        file.write(updated: woke.addingTimeInterval(-3600))
+        store.didWake(now: woke)
+        await store.tick(now: woke.addingTimeInterval(0.5))
+        #expect(store.model.link != .notRunning)
+        await store.tick(now: woke.addingTimeInterval(FancurveStatus.wakeGrace))
+        #expect(store.model.link == .notRunning)
+    }
+
+    /// The loop's sleep ran out during the sleep: a tick read the old file before the wake notice got through.
+    @Test func `a tick between the wake and its notice does not cost the grace`() async {
+        let file = File(), woke = Date.now
+        file.write(updated: woke.addingTimeInterval(-1))
+        let store = store(file)
+        await store.tick(now: woke)
+        store.willSleep()
+        file.write(updated: woke.addingTimeInterval(-3600))
+        await store.tick(now: woke)
+        #expect(store.model.link == .notRunning)
+        store.didWake(now: woke)
+        await store.tick(now: woke.addingTimeInterval(0.5))
+        #expect(store.model.link != .notRunning && store.statusFromBeforeWake)
+        file.write(updated: woke.addingTimeInterval(2))
+        await store.tick(now: woke.addingTimeInterval(2.5))
+        #expect(store.model.link != .notRunning && !store.statusFromBeforeWake)
+    }
+
+    @Test func `a wake with no service running before it gives no grace`() async {
+        let file = File(), woke = Date.now
+        let store = store(file)
+        await store.tick(now: woke)
+        file.write(updated: woke.addingTimeInterval(-3600))
+        store.didWake(now: woke)
+        await store.tick(now: woke.addingTimeInterval(0.5))
+        #expect(store.model.link == .notRunning)
+    }
 }
