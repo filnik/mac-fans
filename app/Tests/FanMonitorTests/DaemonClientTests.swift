@@ -176,8 +176,11 @@ private final class SlowPeer: @unchecked Sendable {
     private let done = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var received: [String] = []
+    private var closed = false
 
     var lines: [String] { lock.withLock { received } }
+    /// The client closed its end while the peer still owed it a reply.
+    var closedFirst: Bool { lock.withLock { closed } }
 
     /// `path`: a test of the peer's own failure gives one that cannot be bound.
     init(path: String = NSTemporaryDirectory() + "fc-\(UUID().uuidString.prefix(8)).sock", _ serve: (@Sendable (SlowPeer, Int32) -> Void)?) throws {
@@ -239,6 +242,13 @@ private final class SlowPeer: @unchecked Sendable {
             bytes.append(byte)
         }
         return false
+    }
+
+    /// Waits, up to `seconds`, for the client to close its end without sending anything more.
+    func waitForClose(_ fd: Int32, upTo seconds: Int) {
+        var timeout = timeval(tv_sec: seconds, tv_usec: 0), byte: UInt8 = 0
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        if read(fd, &byte, 1) == 0 { lock.withLock { closed = true } }
     }
 
     func send(_ fd: Int32, _ line: String, after seconds: TimeInterval) {
@@ -345,8 +355,27 @@ struct DaemonDeadlineTests {
         return (reply, failure, took, peer.lines)
     }
 
-    /// Past the limit by this much: a client that waited for the reply would take it, and take this long.
-    private static let past = 0.5
+    /// A fancurve that replies only after the client has closed the connection, so the client gives up by the order of
+    /// events and not by timing. `hang` only bounds a client that keeps waiting: then the reply comes after it.
+    private static let hang = 10
+
+    private func late(_ line: String) async throws -> (reply: String?, failure: DaemonClient.Failure?, took: Duration, lines: [String], closedFirst: Bool) {
+        let peer = try SlowPeer { peer, fd in
+            guard peer.readLine(fd) else { return }
+            if line != "procs" {
+                peer.send(fd, "challenge 0123456789abcdef", after: 0)
+                guard peer.readLine(fd) else { return }
+            }
+            peer.waitForClose(fd, upTo: Self.hang)
+            peer.send(fd, line == "procs" ? "{}" : "ok", after: 0)
+        }
+        let start = ContinuousClock.now
+        var reply: String?, failure: DaemonClient.Failure?
+        do { reply = try await DaemonClient(path: peer.path, scale: Self.scale).send(line) } catch { failure = error as? DaemonClient.Failure }
+        let took = ContinuousClock.now - start
+        peer.finish()
+        return (reply, failure, took, peer.lines, peer.closedFirst)
+    }
 
     @Test func `a command answered just inside the slowest fancurve gets its reply`() async throws {
         let slowest = DaemonClient.Slowest.change * Self.scale
@@ -357,8 +386,11 @@ struct DaemonDeadlineTests {
 
     @Test func `a command answered past its time limit is late`() async throws {
         let limit = DaemonClient.limit(for: "auto", scale: Self.scale)
-        let got = try await slow("auto", replyAt: limit / .seconds(1) + Self.past)
-        #expect(got.reply == nil && got.failure == .lateReply && got.took < limit + .seconds(Self.past * 0.7))
+        let got = try await late("auto")
+        let seen: Comment = "reply \(got.reply ?? "none"), failure \(String(describing: got.failure)), took \(got.took)"
+        #expect(got.reply == nil && got.failure == .lateReply && got.closedFirst, seen)
+        // Not before its limit; and well before `hang`, after which a client that kept waiting would get the reply.
+        #expect(got.took >= limit && got.took < .seconds(Self.hang - 3), seen)
         #expect(got.lines == ["auto", "response 0123456789abcdef"])
     }
 
@@ -371,8 +403,11 @@ struct DaemonDeadlineTests {
 
     @Test func `a read answered past its time limit is late`() async throws {
         let limit = DaemonClient.limit(for: "procs", scale: Self.scale)
-        let got = try await slow("procs", replyAt: limit / .seconds(1) + Self.past)
-        #expect(got.reply == nil && got.failure == .lateReply && got.took < limit + .seconds(Self.past * 0.7))
+        let got = try await late("procs")
+        let seen: Comment = "reply \(got.reply ?? "none"), failure \(String(describing: got.failure)), took \(got.took)"
+        #expect(got.reply == nil && got.failure == .lateReply && got.closedFirst, seen)
+        // Not before its limit; and well before `hang`, after which a client that kept waiting would get the reply.
+        #expect(got.took >= limit && got.took < .seconds(Self.hang - 3), seen)
         #expect(got.lines == ["procs"])
     }
 

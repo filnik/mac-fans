@@ -207,7 +207,7 @@ struct DaemonClient: Sendable {
                     guard end == count - 1 else { throw Failure.badReply }
                     reply.append(contentsOf: part[..<end])
                     guard !reply.isEmpty else { throw Failure.badReply }
-                    // In hand before the limit, or not accepted.
+                    // Refused once past the limit even if it was already buffered (a late thread): one meaning for late, no extra wait.
                     guard clock.now < deadline else { throw Failure.lateReply }
                     return String(decoding: reply, as: UTF8.self)
                 }
