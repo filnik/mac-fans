@@ -254,7 +254,7 @@ static uint32_t fz_hash(const uint8_t *d, size_t n) {
 static uint32_t state_hash(void) {
   struct { Settings set; int man, pct, quiet, dark; double until; } v;
   memset(&v, 0, sizeof v);
-  v.set = settings; v.man = manual.active; v.pct = manual.percent; v.quiet = quiet.active; v.dark = dark; v.until = take.until;
+  v.set = settings; v.man = manual.active; v.pct = manual.percent; v.quiet = quiet.active; v.dark = dark_wake; v.until = take.until;
   return fz_hash((const uint8_t *)&v, sizeof v);
 }
 // The daemon as it is right after start on a Mac with two fans, with nobody connected. variant picks the states in
@@ -276,13 +276,13 @@ static void fz_reset(unsigned variant) {
   listen_fd = FZ_LISTEN;
   settings = SETTINGS_DEFAULT;
   memset(&manual, 0, sizeof manual); memset(&quiet, 0, sizeof quiet); memset(&take, 0, sizeof take);
-  start(&s, &MODERATE, fz_now);
-  s.emergency = variant & 1;
+  start(&ctl, &MODERATE, fz_now);
+  ctl.emergency = variant & 1;
   nfans = variant & 2 ? 0 : 2;
   energy_absent[0] = energy_absent[1] = (variant & 4) != 0;
   energy_cur[0] = energy_cur[1] = energy_absent[0] || (variant & 8) ? -1 : 0;
   energy_yield[0] = energy_yield[1] = 0;
-  cur_profile = -1; cur_battery = 0; dark = 0; energy_due = 0;
+  cur_profile = -1; cur_battery = 0; dark_wake = 0; energy_due = 0;
 }
 static int fz_connect(int uid) {
   if (fz_nconn == FZ_CONNS) return -1;
@@ -690,8 +690,8 @@ static void t_procs(const uint8_t *d, size_t n) {
   check_json(reply, "the procs reply");
   free(reply);
   char js[4096];
-  s.level = 2; s.warm = WARM;
-  Status st = {.s = &s, .state = "running", .act = ACT_CURVE, .t = 70, .sensor = "Tp01", .now = fz_now, .wall = 1.8e9, .pid = 1,
+  ctl.level = 2; ctl.warm = WARM;
+  Status st = {.s = &ctl, .state = "running", .act = ACT_CURVE, .t = 70, .sensor = "Tp01", .now = fz_now, .wall = 1.8e9, .pid = 1,
                .nfans = 2, .by_apple = fan_apple, .error = last_err, .set = &settings, .energy = {0, 0}, .energy_error = "",
                .man = &manual, .quiet = &quiet, .resp = &r, .profile = P_MODERATE};
   r.state = n && (d[0] & 1) ? RESP_BUSY : r.state;

@@ -309,7 +309,8 @@ static inline int fan_manual_unlocked(int f, float rpm) {
   float g, mx;
   if (fan_clamp(f, rpm, &g) || fan_clamp(f, 1e9f, &mx)) return -1;
   int r = fan_manual_try(f, g);
-  if (r == -1 && g != mx) fan_manual_try(f, mx);
+  // Exact on purpose: g is mx itself when rpm reached the maximum; any other target, however close, is retried at mx.
+  if (r == -1 && islessgreater(g, mx)) fan_manual_try(f, mx);
   return r;
 }
 
