@@ -6,6 +6,17 @@ What changed in each release of Fan Monitor, newest first. Downloads and the ful
 Versions are 0.x while the app is young: the second number is for new behaviour, the third for fixes. The build number
 in each heading only goes up, and it is what Sparkle compares to offer an update.
 
+## 0.1.5 (build 6), 7 Dec 2026
+
+- The fans no longer start for a single hot reading: they leave macOS's control once the average stays at the
+  profile's first threshold for two readings in a row, about 5 s more. From the first step up, and Max cooling, nothing
+  waits longer than before.
+- **Keep the Mac awake while it's hot** waits until the chip has been hot for half a minute.
+- Updating the fan service after an app update also waits for the chip to cool down, up to 15 minutes of heat.
+- After the Mac wakes, the panel no longer says for a few seconds that the fan service isn't running.
+- Clearer logs for **Report a Problem…**: the program behind the heat, power source changes, and calls (only whether
+  the microphone is in use, never what it hears).
+
 ## 0.1.4 (build 5), 7 Dec 2026
 
 - After Fan Monitor updates itself, it tells you with a notification, once per version. **Don't Show Again** on the
