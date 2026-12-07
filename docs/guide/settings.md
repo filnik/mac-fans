@@ -57,13 +57,15 @@ See [runaway processes](behaviours.md#runaway-processes).
 
 ## About
 
-<img src="../img/settings-about-light.png" width="400" alt="Settings, About tab: Fan Monitor Version 0.1.0 (1) with Check for Updates…, Fan service Running with a Remove button, Updates with Automatic updates, Donations with a Donate 1 € button, and Help with Report a Problem…">
+<img src="../img/settings-about-light.png" width="400" alt="Settings, About tab: Fan Monitor Version 0.1.0 (1) with Check for Updates…, Fan service Running with a Remove button, Updates with Automatic updates and Notify after an automatic update, Donations with a Donate 1 € button, and Help with Report a Problem…">
 
 - **Fan Monitor**, its **Version** with the build in brackets, and **Check for Updates…**.
 - **Fan service** shows the state of `fancurve` and the buttons that apply: **Install…**, **Login Items…**,
   **Repair** or **Remove**. See [the fan service](service.md).
-- **Updates**: **Automatic updates**, off until you allow update checks; see [updates](behaviours.md#updates). A
-  build that isn't the Developer ID release says **Updates are available in the Developer ID release.**
+- **Updates**: **Automatic updates**, off until you allow update checks; see [updates](behaviours.md#updates).
+  **Notify after an automatic update**, on by default, shows a notification at the first launch after an update
+  installed by itself; it is grey while **Automatic updates** is off. A build that isn't the Developer ID release
+  says **Updates are available in the Developer ID release.**
 - **Donations**: **Donate 1 €** opens PayPal in your browser. See [donations](behaviours.md#donations).
 - **Help**: **Report a Problem…** prepares a report you read before anything is sent. See
   [reporting a problem](behaviours.md#reporting-a-problem).

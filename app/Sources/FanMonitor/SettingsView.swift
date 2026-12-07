@@ -176,7 +176,7 @@ extension SettingsView {
     var donationsSection: some View {
         section("Donations") {
             row(height: 44) {
-                Text(String(localized: "Fan Monitor is free. If it’s useful to you, you can support its development."))
+                Text(String(localized: "Free to use. If it helps you, you can support it."))
                     .font(.ui(13)).foregroundStyle(t.fg).fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 8)
                 Spacer(minLength: 0)
@@ -200,6 +200,9 @@ extension SettingsView {
             Binding(get: { value }, set: { actions.setAutomaticUpdates($0) })
         }
         let label = String(localized: "Automatic updates")
+        // It only means something while updates install by themselves.
+        let notifyOff = !updates.available || !options.automatic
+        let notifyLabel = String(localized: "Notify after an automatic update")
         return section("Updates") {
             row(height: 40) {
                 Text(label).font(.ui(13)).foregroundStyle(t.fg)
@@ -210,9 +213,15 @@ extension SettingsView {
                 Toggle(label, sources: flags, isOn: \.self)
                     .labelsHidden().toggleStyle(.checkbox).disabled(!updates.available)
             }
+            t.sep.frame(height: 0.5).padding(.leading, 12)
+            row(height: 40) {
+                Text(notifyLabel).font(.ui(13)).foregroundStyle(notifyOff ? t.fg3 : t.fg)
+                Spacer(minLength: 0)
+                Toggle(notifyLabel, isOn: Binding(get: { updates.notify }, set: { actions.setUpdateNotice($0) }))
+                    .labelsHidden().toggleStyle(.checkbox).disabled(notifyOff)
+            }
         } note: {
-            updates.available ? String(localized: "Checks contact GitHub. No Mac profile is sent.")
-                : String(localized: "Updates are available in the Developer ID release.")
+            updates.available ? "" : String(localized: "Updates are available in the Developer ID release.")
         }
     }
 

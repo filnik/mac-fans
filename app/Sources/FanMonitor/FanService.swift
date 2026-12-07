@@ -289,7 +289,7 @@ struct ServiceModel: Sendable, Equatable {
             } else if running {
                 model.title = String(localized: "Running", comment: "The fan service")
                 model.healthy = true
-                model.note = String(localized: "fancurve starts with the Mac. Remove stops it, hands the fans back to macOS and restores the energy mode after a call.")
+                model.note = String(localized: "Starts with the Mac. Remove gives the fans back to macOS.")
                 model.buttons = [remove]
             } else {
                 model.title = String(localized: "Installed, not running")

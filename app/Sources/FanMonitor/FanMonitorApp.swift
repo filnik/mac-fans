@@ -24,6 +24,7 @@ private struct PanelHost: View {
         actions.donate = { donation.answer($0) }
         actions.service = { service.perform($0) }
         actions.setAutomaticUpdates = updates.setAutomatic
+        actions.setUpdateNotice = updates.setNotify
         actions.checkForUpdates = { closePanel(); updates.check() }
         actions.report = { report.show() }
         actions.answerCrash = { choice in
@@ -94,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().delegate = self }
         MaxCoolingNotice.requestPermission()
         CallNotice.register()
+        updates.announceInstalledUpdate()
         if !crashes.disabled {
             Task { [diagnosticSources] in
                 let incidents = await Task.detached(priority: .utility) { CrashIncident.discover(diagnosticSources) }.value
@@ -166,9 +168,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     /// "Quiet Fans" or "Not Now" on the call notification; a click on the notification itself opens the panel.
+    /// "Don’t Show Again" on the update notification.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        guard response.notification.request.content.categoryIdentifier == CallNotice.category else { return }
+        let category = response.notification.request.content.categoryIdentifier
         let action = response.actionIdentifier
+        if category == UpdatedNotice.category {
+            await MainActor.run { updates.answerNotice(action: action) }
+            return
+        }
+        guard category == CallNotice.category else { return }
         await MainActor.run {
             if let quiet = CallNotice.answer(action: action) {
                 store.answerCall(quiet)

@@ -99,7 +99,8 @@ At its first launch Fan Monitor asks to send notifications. It sends them for:
 
 - **Max cooling on**, when Max cooling turns By hand off;
 - a call, when **During calls** is **Ask**;
-- runaway processes, when one of those switches is on.
+- runaway processes, when one of those switches is on;
+- **Fan Monitor updated**, after an automatic update ([updates](#updates)).
 
 Max cooling and runaway-process notices keep the last 10 in Notification Center. Without the permission, the badge
 and the card in the panel still ask about calls.
@@ -115,6 +116,10 @@ The Developer ID release, the one on GitHub Releases, updates itself with Sparkl
   the app then updates the fan service too ([update](service.md#update)). Turned off, there are no checks and no downloads in the background. If you chose
   checks alone in Sparkle's window, Settings shows **Checks only**: select the box to allow installing too, clear it
   to stop all checks.
+- After an update installed by itself, usually when you quit Fan Monitor, the next launch shows a notification:
+  **Fan Monitor updated**, **Version 0.1.4 is installed.** It shows once per version, never after the first
+  install or after an update you installed yourself with **Install and Relaunch**. **Don't Show Again** on the
+  notification turns it off; **Settings › About › Updates › Notify after an automatic update** turns it back on.
 - Checks contact `updates.neednerd.dev`, which redirects to GitHub Releases. The servers see the usual connection
   information, including the IP address. No profile of the Mac is sent, nor sensor readings, process names or logs.
   Sparkle checks the disk image's signature before it installs it.

@@ -1985,28 +1985,6 @@
         }
       }
     },
-    "Checks contact GitHub. No Mac profile is sent." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Die Suche kontaktiert GitHub, ohne ein Mac-Profil zu senden."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La recherche contacte GitHub sans envoyer le profil du Mac."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La verifica contatta GitHub senza inviare il profilo del Mac."
-          }
-        }
-      }
-    },
     "Checks only" : {
       "localizations" : {
         "de" : {
@@ -2477,6 +2455,29 @@
         }
       }
     },
+    "Don’t Show Again" : {
+      "comment" : "Button of the notification after an automatic update",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nicht mehr anzeigen"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ne plus afficher"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non mostrare più"
+          }
+        }
+      }
+    },
     "Down to %@ in %@" : {
       "localizations" : {
         "de" : {
@@ -2814,28 +2815,6 @@
         }
       }
     },
-    "Fan Monitor is free. If it’s useful to you, you can support its development." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fan Monitor ist kostenlos. Wenn es dir nützt, kannst du die Weiterentwicklung unterstützen."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fan Monitor est gratuit. S’il vous est utile, vous pouvez soutenir son développement."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fan Monitor è gratuito. Se ti è utile, puoi sostenerne lo sviluppo."
-          }
-        }
-      }
-    },
     "Fan Monitor quit unexpectedly. Send a report?" : {
       "localizations" : {
         "de" : {
@@ -2876,6 +2855,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fan Monitor si riavvia per cambiare lingua."
+          }
+        }
+      }
+    },
+    "Fan Monitor updated" : {
+      "comment" : "Notification title, after an automatic update",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fan Monitor aktualisiert"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fan Monitor mis à jour"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fan Monitor aggiornato"
           }
         }
       }
@@ -3168,6 +3170,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Vuoi forzare l’uscita da %@?"
+          }
+        }
+      }
+    },
+    "Free to use. If it helps you, you can support it." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kostenlos. Wenn es dir nützt, kannst du es unterstützen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "C’est gratuit. S’il vous est utile, vous pouvez le soutenir."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "È gratuito. Se ti è utile, puoi sostenerlo."
           }
         }
       }
@@ -4988,6 +5012,28 @@
         }
       }
     },
+    "Notify after an automatic update" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nach automatischem Update benachrichtigen"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avertir après une mise à jour automatique"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avvisa dopo un aggiornamento automatico"
+          }
+        }
+      }
+    },
     "Now" : {
       "comment" : "The present moment",
       "localizations" : {
@@ -6679,6 +6725,28 @@
         }
       }
     },
+    "Starts with the Mac. Remove gives the fans back to macOS." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Startet mit dem Mac. „Entfernen“ gibt die Lüfter an macOS zurück."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Démarre avec le Mac. «Supprimer» rend les ventilateurs à macOS."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parte con il Mac. Rimuovi restituisce le ventole a macOS."
+          }
+        }
+      }
+    },
     "Stop runaway commands" : {
       "localizations" : {
         "de" : {
@@ -7640,6 +7708,28 @@
         }
       }
     },
+    "Version %@ is installed." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Version %@ ist installiert."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La version %@ est installée."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "È installata la versione %@."
+          }
+        }
+      }
+    },
     "Waiting for approval" : {
       "localizations" : {
         "de" : {
@@ -8138,28 +8228,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ventole gestite da fancurve"
-          }
-        }
-      }
-    },
-    "fancurve starts with the Mac. Remove stops it, hands the fans back to macOS and restores the energy mode after a call." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "fancurve startet mit dem Mac. „Entfernen“ beendet den Dienst, übergibt die Lüftersteuerung an macOS und stellt den Energiemodus nach einem Anruf wieder her."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "fancurve démarre avec le Mac. Supprimer arrête le service, rend les ventilateurs à macOS et rétablit le mode d’énergie après un appel."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "fancurve si avvia con il Mac. Rimuovi arresta il servizio, restituisce le ventole a macOS e ripristina la modalità energetica dopo una chiamata."
           }
         }
       }

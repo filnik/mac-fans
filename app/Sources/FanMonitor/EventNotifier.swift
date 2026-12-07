@@ -104,14 +104,16 @@ enum CallNotice {
     static let decline = "call.not-now"
     private static let identifier = "call"
 
-    /// Once at launch: the buttons belong to the category.
+    /// Once at launch: the buttons belong to the categories, this one's and the update's.
     static func register() {
         let actions = [
             UNNotificationAction(identifier: accept, title: CallCard.accept, options: []),
             UNNotificationAction(identifier: decline, title: CallCard.decline, options: []),
         ]
-        MaxCoolingNotice.center?.setNotificationCategories(
-            [UNNotificationCategory(identifier: category, actions: actions, intentIdentifiers: [], options: [])])
+        MaxCoolingNotice.center?.setNotificationCategories([
+            UNNotificationCategory(identifier: category, actions: actions, intentIdentifiers: [], options: []),
+            UpdatedNotice.notificationCategory,
+        ])
     }
 
     static func post(app: String?) {
@@ -129,4 +131,30 @@ enum CallNotice {
 
     /// What a click on the notification means: true "Quiet Fans", false "Not Now", nil for the notification itself.
     static func answer(action: String) -> Bool? { action == accept ? true : action == decline ? false : nil }
+}
+
+/// "Fan Monitor updated", once after an update Sparkle installed by itself (`UpdateNotice` decides when).
+enum UpdatedNotice {
+    static let category = "update"
+    static let dontShow = "update.never"
+    private static let identifier = "update"
+
+    static var title: String { String(localized: "Fan Monitor updated", comment: "Notification title, after an automatic update") }
+
+    static func body(version: String) -> String { String(localized: "Version \(version) is installed.") }
+
+    static var notificationCategory: UNNotificationCategory {
+        let never = UNNotificationAction(
+            identifier: dontShow, title: String(localized: "Don’t Show Again", comment: "Button of the notification after an automatic update"),
+            options: [])
+        return UNNotificationCategory(identifier: category, actions: [never], intentIdentifiers: [], options: [])
+    }
+
+    static func post(version: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body(version: version)
+        content.categoryIdentifier = category
+        MaxCoolingNotice.center?.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+    }
 }

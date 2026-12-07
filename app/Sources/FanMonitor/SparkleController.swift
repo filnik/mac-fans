@@ -12,7 +12,14 @@ final class SparkleController {
     @ObservationIgnored private var controller: SPUStandardUpdaterController?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     /// Sparkle holds its delegate weakly.
-    @ObservationIgnored private let log = UpdateLog()
+    @ObservationIgnored private let log: UpdateLog
+    @ObservationIgnored private let notice: UpdateNotice
+
+    init(notice: UpdateNotice = UpdateNotice()) {
+        self.notice = notice
+        log = UpdateLog(notice: notice)
+        settings.notify = notice.enabled
+    }
 
     /// Match the release identity trusted by fancurve. Re-signing a release ad hoc also disables updates.
     static func isDistribution() -> Bool {
@@ -52,7 +59,25 @@ final class SparkleController {
 
     private func refresh(_ updater: SPUUpdater) {
         settings = UpdateSettings(available: true, canCheck: updater.canCheckForUpdates, preferences: UpdatePreferences(
-            checks: updater.automaticallyChecksForUpdates, downloads: updater.automaticallyDownloadsUpdates))
+            checks: updater.automaticallyChecksForUpdates, downloads: updater.automaticallyDownloadsUpdates),
+            notify: notice.enabled)
+    }
+
+    /// Once at launch, after `start` and after the notification categories are registered.
+    func announceInstalledUpdate() {
+        guard controller != nil, let version = notice.versionToAnnounce(.bundle) else { return }
+        AppLog.updates.notice("announcing the update Sparkle installed on quit")
+        UpdatedNotice.post(version: version)
+    }
+
+    func setNotify(_ on: Bool) {
+        notice.enabled = on
+        settings.notify = on
+    }
+
+    /// A button on the "Fan Monitor updated" notification.
+    func answerNotice(action: String) {
+        if action == UpdatedNotice.dontShow { setNotify(false) }
     }
 
     func setAutomatic(_ on: Bool) {
@@ -69,9 +94,15 @@ final class SparkleController {
 
 /// Sparkle's checks, finds, installs and failures in the unified log. It answers one question, when to ask about
 /// automatic updates; every other answer is Sparkle's default. Versions go out as build numbers; the appcast's other
-/// text stays out.
+/// text stays out. It also tells `UpdateNotice` which installs were silent.
 @MainActor
 final class UpdateLog: NSObject, SPUUpdaterDelegate {
+    private let notice: UpdateNotice
+
+    init(notice: UpdateNotice) {
+        self.notice = notice
+    }
+
     nonisolated static func name(_ check: SPUUpdateCheck) -> String {
         switch check {
         case .updates: "by the user"
@@ -122,6 +153,19 @@ final class UpdateLog: NSObject, SPUUpdaterDelegate {
 
     func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) {
         AppLog.updates.notice("installing build \(Int(item.versionString) ?? -1, privacy: .public)")
+    }
+
+    /// Only for an update downloaded in the background: Sparkle installs it when the app quits and doesn't relaunch it.
+    /// NO keeps Sparkle's own schedule.
+    func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem, immediateInstallationBlock: @escaping () -> Void) -> Bool {
+        AppLog.updates.notice("build \(Int(item.versionString) ?? -1, privacy: .public) installs on quit")
+        notice.stagedSilently(build: Int(item.versionString))
+        return false
+    }
+
+    /// Install and Relaunch, also for an update first staged to install on quit.
+    func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
+        notice.userInstalled()
     }
 
     func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {

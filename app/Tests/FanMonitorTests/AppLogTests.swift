@@ -85,8 +85,10 @@ struct AppLogTests {
     }
 
     @MainActor @Test func `Sparkle finds every callback the update log listens to, and the question at the first launch`() {
-        let log = UpdateLog()
+        let log = UpdateLog(notice: UpdateNotice(defaults: UserDefaults(suiteName: "AppLogTests-\(UUID().uuidString)")!))
         let selectors = [
+            #selector(SPUUpdaterDelegate.updater(_:willInstallUpdateOnQuit:immediateInstallationBlock:)),
+            #selector(SPUUpdaterDelegate.updaterWillRelaunchApplication(_:)),
             #selector(SPUUpdaterDelegate.updater(_:mayPerform:)), #selector(SPUUpdaterDelegate.updater(_:didFindValidUpdate:)),
             #selector(SPUUpdaterDelegate.updaterDidNotFindUpdate(_:error:)), #selector(SPUUpdaterDelegate.updater(_:didDownloadUpdate:)),
             #selector(SPUUpdaterDelegate.updater(_:failedToDownloadUpdate:error:)), #selector(SPUUpdaterDelegate.updater(_:willInstallUpdate:)),

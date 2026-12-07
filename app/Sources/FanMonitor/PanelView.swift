@@ -42,6 +42,7 @@ struct PanelActions {
     var setCommandScope: (CommandScope) -> Void = { _ in }
     var setRunaway: (GuardSettings.Toggle, Bool) -> Void = { _, _ in }
     var setAutomaticUpdates: (Bool) -> Void = { _ in }
+    var setUpdateNotice: (Bool) -> Void = { _ in }
     var checkForUpdates: () -> Void = {}
     var setLanguage: (AppLanguage) -> Void = { _ in }
 }
