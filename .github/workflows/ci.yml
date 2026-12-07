@@ -31,6 +31,9 @@ jobs:
           persist-credentials: false
       - name: Toolchain
         run: |
+          # The newest Xcode 26 on the image: macos-15's default is Xcode 16, older than the maintainer's.
+          xcode="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)"
+          [ -z "$xcode" ] || sudo xcode-select -s "$xcode"
           sw_vers
           xcodebuild -version
           swift --version

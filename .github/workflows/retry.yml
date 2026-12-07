@@ -35,7 +35,8 @@ jobs:
         run: |
           set -euo pipefail
           title="$NAME fails on $DEFAULT"
-          watched=0; [ "$BRANCH" = "$DEFAULT" ] && [ "$EVENT" != pull_request ] && watched=1
+          # Pushes to main and the weekly CodeQL: a run started by hand, or on a pull request, is watched by whoever started it.
+          watched=0; [ "$BRANCH" = "$DEFAULT" ] && { [ "$EVENT" = push ] || [ "$EVENT" = schedule ]; } && watched=1
           issue() { gh issue list --state open --label ci-alert --json number,title \
                       | jq -r --arg t "$title" '.[] | select(.title == $t) | .number' | head -1; }
           notify() {
