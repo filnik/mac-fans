@@ -37,7 +37,7 @@ step() {
     echo "ok ($((SECONDS - start)) s)"
   else
     echo "FAILED ($((SECONDS - start)) s)"
-    grep -E 'FAIL|Assertion|CHECK FAILED|ERROR: |runtime error|HANG|error:|failures [1-9]' "$T/out" | head -20 | sed 's/^/    /'
+    grep -E 'FAIL|Assertion|CHECK FAILED|ERROR: |runtime error|HANG|error:|failures [1-9]|✘.*(recorded an issue|failed)' "$T/out" | head -30 | sed 's/^/    /'
     echo "    ... last lines:"
     tail -12 "$T/out" | sed 's/^/    /'
     FAILED="$FAILED, $name"
