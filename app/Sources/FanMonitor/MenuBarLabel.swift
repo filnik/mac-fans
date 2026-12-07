@@ -61,7 +61,7 @@ enum MenuBarLabel {
     }
 
     private static func sideBySide(_ left: NSImage, _ right: NSImage) -> NSImage {
-        let gap = 3.0
+        let gap: CGFloat = 3  // CGFloat, not Double: Xcode 26.3's compiler finds the mixed arithmetic below ambiguous
         let size = NSSize(width: left.size.width + gap + right.size.width, height: max(left.size.height, right.size.height))
         let image = NSImage(size: size, flipped: false) { _ in
             left.draw(in: NSRect(origin: NSPoint(x: 0, y: (size.height - left.size.height) / 2), size: left.size))

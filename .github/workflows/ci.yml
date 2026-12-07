@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}-${{ inputs.runner || 'macos-26' }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}-${{ inputs.runner || 'macos-26' }}  # a run started by hand never cancels a push's
   cancel-in-progress: true
 
 jobs:
