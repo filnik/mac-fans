@@ -1,0 +1,16 @@
+# Pull requests for new versions of Sparkle (the app's one dependency, and the piece that installs updates on users'
+# Macs) and of the GitHub Actions the workflows use. Each one runs CI before it can be merged.
+version: 2
+updates:
+  - package-ecosystem: swift
+    directory: /app
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]

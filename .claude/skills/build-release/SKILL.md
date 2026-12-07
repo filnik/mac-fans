@@ -55,7 +55,9 @@ Stop and say why at the first failure:
 
 ## 3. Release notes
 
-Write `app/dist/release/notes-<VERSION>.md`, in English (`dist/` is ignored). Base it on the commits since the last
+Write `app/dist/release/notes-<VERSION>.md`, in English (`dist/` is ignored), and add the same changes at the top
+of `CHANGELOG.md` as `## <VERSION> (build <BUILD>), <d Mon YYYY>`, in the form of the entries below it (committed with
+the version in step 5). Base it on the commits since the last
 tag, in the app's own words: name things as the English UI does. Leave out what users don't see: tests, docs,
 scripts, refactors. Use this form:
 
@@ -99,13 +101,13 @@ minutes. Wait for the notification without polling.
 Show the release notes and give one command, ending the message with the attribution lines the session asks for:
 
 ```
-! cd <repo> && git add app/scripts/bundle.sh && git commit -m "Version <VERSION>, build <BUILD>" -m "<attribution>" && git push
+! cd <repo> && git add app/scripts/bundle.sh CHANGELOG.md && git commit -m "Version <VERSION>, build <BUILD>" -m "<attribution>" && git push
 ```
 
 Wait for the maintainer. Then check:
 - `git status --porcelain` is empty;
 - HEAD is `origin/main`;
-- `git diff --stat HEAD~1 HEAD` shows only `app/scripts/bundle.sh`.
+- `git diff --stat HEAD~1 HEAD` shows only `app/scripts/bundle.sh` and `CHANGELOG.md`.
 
 If anything else changed since step 4, the disk image no longer matches HEAD: stop and say so.
 

@@ -1,0 +1,9 @@
+# Blank issues stay on: the app's Report a Problem… opens /issues/new with the report as the body.
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/filnik/mac-fans/security/advisories/new
+    about: Report it privately, not in a public issue.
+  - name: Questions and how-tos
+    url: https://github.com/filnik/mac-fans/blob/main/docs/FAQ.md
+    about: The FAQ answers the common ones, each with its solution.

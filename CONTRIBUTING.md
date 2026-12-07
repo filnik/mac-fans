@@ -78,6 +78,12 @@ long version. Both use a private simulated daemon, the CLI on simulated hardware
 linked to the app. They run Apple's `leaks` and check memory, descriptors, threads and children after warm-up.
 A failed soak prints the directory containing its samples and native reports.
 
+GitHub runs `./check.sh --all` on a clean Apple Silicon Mac for every push to `main` and every pull request
+(`.github/workflows/ci.yml`), and a pull request needs it to pass before it is merged. CodeQL scans the C and Swift
+code on the same events and once a week (`codeql.yml`); its results are under **Security › Code scanning**.
+Dependabot opens pull requests for new versions of Sparkle and of the workflows' actions. Releases are not built
+there: see [Releasing](docs/RELEASE.md).
+
 To measure the installed programs over a day, run `app/scripts/soak.sh 5 289 fan-memory.csv`. The arguments
 are minutes between samples, sample count and a new CSV path. The script uses read-only process counters
 and `ps` with ordinary user permissions. Missing processes and inaccessible counters have empty fields.

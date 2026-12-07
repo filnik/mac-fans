@@ -7,6 +7,16 @@ Fan control for Apple Silicon Macs:
 
 Read `README.md` and the user guide in `docs/guide/` for what it does, and `PROTOCOL.md` before touching anything that crosses the daemon–app boundary.
 
+## How a session works
+
+The main session directs; agents do the work (the maintainer, 7 Dec 2026: keep the main session clean).
+- **Main session:** talks with the maintainer, decides, writes each agent's brief, checks what comes back (the diff
+  stat, the few lines that prove it, the tests rerun), keeps the design canvas and memory current through their
+  agents, and gives the commit commands. It doesn't read whole files, logs or long outputs itself.
+- **Agents:** implementation, reviews, log and data analysis, research, renders, the canvas. Independent parts run in
+  parallel, never two agents on the same files; model and effort follow the session's quota line (root or
+  safety-critical code is the hard class).
+
 ## Architecture
 
 | Path | What it is |

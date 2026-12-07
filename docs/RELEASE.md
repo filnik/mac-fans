@@ -20,7 +20,8 @@ For the maintainer. `app/scripts/release.sh` builds `app/dist/release/Fan Monito
 
 ## For each release
 
-1. Set `VERSION` and raise `BUILD` in `app/scripts/bundle.sh`, the one place they live.
+1. Set `VERSION` and raise `BUILD` in `app/scripts/bundle.sh`, the one place they live, and add the release's
+   changes at the top of [`CHANGELOG.md`](../CHANGELOG.md).
 2. `cd app && swift test && scripts/release.sh`
 3. Try the disk image on another Mac or another user: drag to Applications, Install…, approve, Remove.
 4. Publish the disk image and `appcast.xml` together using the `gh release create` command the script prints.

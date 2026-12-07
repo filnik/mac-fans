@@ -1,0 +1,48 @@
+# CodeQL code scanning of the daemon and the CLI (C) and of the app (Swift). Free for public repositories; the
+# results are under Security › Code scanning.
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1" # Mondays, for new queries on unchanged code
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [c-cpp, swift]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: manual
+          queries: security-and-quality
+      - name: Build (C, as install.sh does)
+        if: matrix.language == 'c-cpp'
+        run: |
+          cc -O2 -Wall -framework IOKit -o "$RUNNER_TEMP/fancurve" fancurve.c
+          cc -O2 -Wall -framework IOKit -o "$RUNNER_TEMP/fans" fans.c
+      - name: Build (Swift)
+        if: matrix.language == 'swift'
+        working-directory: app
+        run: swift build
+      - uses: github/codeql-action/analyze@v3
+        with:
+          category: /language:${{ matrix.language }}

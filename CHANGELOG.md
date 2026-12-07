@@ -1,0 +1,40 @@
+# Changelog
+
+What changed in each release of Fan Monitor, newest first. Downloads and the full notes are on
+[GitHub Releases](https://github.com/filnik/mac-fans/releases).
+
+## 0.1.4 (build 5), 7 Dec 2026
+
+- After Fan Monitor updates itself, it tells you with a notification, once per version. **Don't Show Again** on the
+  notification, or **Notify after an automatic update** in Settings › About, turns it off. Nothing shows after an
+  update you installed yourself. It starts from the next automatic update after this one.
+- Settings › About: shorter texts for the fan service and donations.
+
+## 0.1.3 (build 4), 7 Dec 2026
+
+- The fans come down sooner after heavy work. Once the chip has been cool for a minute, they step down every 30
+  seconds even if the program that heated it is still running (**Coming down: the chip has cooled.**). A program left
+  spinning on a single thread no longer keeps them up.
+- Switching to a quieter profile brings the fans down one step at a time, never straight to off, and never louder
+  than they were. Switching to **Apple** steps them down every 20 seconds before macOS takes over.
+- History: the legend under the chart fits in Italian and French.
+- Settings › General: the note under **Keep the Mac awake while it's hot** says in plain words what it does.
+- Install with Homebrew: `brew install --cask filnik/tap/fan-monitor`.
+
+## 0.1.2 (build 3), 6 Dec 2026
+
+- One update: updating Fan Monitor updates its fan service too, whether automatic updates are on or off. It waits only
+  while a call is on or the fans are set by hand, and Settings › About says **Update pending** meanwhile.
+- If macOS refuses the new fan service for a moment right after the old one stops, Fan Monitor tries again for about
+  10 seconds. If the update still fails, Settings › About says why and offers **Repair**.
+
+## 0.1.1 (build 2), 6 Dec 2026
+
+- Settings has four tabs: the fan service is now in **About**, with **Check for Updates…** beside the version.
+- At the first launch Fan Monitor asks whether it may check for updates automatically.
+- The first launch no longer logs the wait for approval as an error.
+
+## 0.1.0 (build 1), 6 Dec 2026
+
+The first release: the chip temperature in the menu bar, and fans that start earlier than macOS starts them, also in
+Power Nap.

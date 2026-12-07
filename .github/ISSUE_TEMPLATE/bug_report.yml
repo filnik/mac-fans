@@ -1,0 +1,51 @@
+name: Bug report
+description: Something in Fan Monitor or its fan service doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The quickest way: **Fan Monitor › Settings › About › Help › Report a Problem…** prepares a report with
+        everything below, lets you read it, and opens a new issue with it filled in. Your home folder, user and
+        computer names, serial numbers and UUIDs are removed from it.
+
+        A security problem? Don't open an issue: see [SECURITY.md](https://github.com/filnik/mac-fans/blob/main/SECURITY.md).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead. When it happened (time, a call, sleep, an update…) helps.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      description: The steps, if you know them.
+  - type: input
+    id: version
+    attributes:
+      label: Fan Monitor version
+      description: Settings › About, e.g. 0.1.4 (5).
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Mac
+      description: Apple menu › About This Mac, e.g. MacBook Pro 16-inch, M5 Pro.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      description: e.g. macOS 26.1.
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: Paste the report from Settings › About › Help › Report a Problem… (Copy). Read it first.
+      render: text

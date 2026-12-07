@@ -22,7 +22,9 @@ Start with the [README](../README.md) to install Fan Monitor. Something not work
 - [Building and installing from source](BUILDING.md): `install.sh`, `uninstall.sh` and a local build of the app.
 - [The `fans` command](CLI.md): read the fans or set them by hand from the terminal.
 - [Reading the logs](LOGS.md): what the service and the app write, and where.
-- [Releasing](RELEASE.md): signing, notarization, the disk image and Sparkle.
+- [Releasing](RELEASE.md): signing, notarization, the disk image and Sparkle. What each release changed:
+  [CHANGELOG](../CHANGELOG.md).
+- [Security policy](../SECURITY.md): how to report a vulnerability privately, and what is in scope.
 - [Contributing](../CONTRIBUTING.md): the files, the tests, the checks before a commit and the documentation's images.
 - [Design canvas](https://claude.ai/artifact/QnimyNPJvqD1SqAMrP2jaQ): every screen and state of the app, light and dark.
 - [`PROTOCOL.md`](../PROTOCOL.md): how the service and the app talk: socket commands, the status file, the history

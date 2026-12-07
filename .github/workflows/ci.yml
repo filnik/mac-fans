@@ -1,0 +1,34 @@
+# Every test check.sh knows, on a clean Apple Silicon Mac, for every push to main and every pull request.
+# The release is not built here: signing, notarization and the Sparkle key stay on the maintainer's Mac (docs/RELEASE.md).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check.sh --all
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the leak guard reads the whole history
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+      - name: check.sh --all
+        run: ./check.sh --all

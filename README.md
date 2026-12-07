@@ -93,6 +93,8 @@ makes no network connections: temperatures, fan speeds and process names stay on
 Something wrong? **Settings › About › Help › Report a Problem…** prepares a report you read before anything is sent,
 and opens a [GitHub issue](https://github.com/filnik/mac-fans/issues) with it. Fan Monitor is free; if it helps you,
 you can [donate with PayPal](https://paypal.me/screenunix), any amount, or 1 € from **Settings › About › Donations**.
+A security problem goes [privately](SECURITY.md), not in an issue. What changed in each version:
+[CHANGELOG](CHANGELOG.md).
 
 In English, Italian, French and German. Building from source, the `fans` command, the logs and releasing are in the
 [developer docs](docs/README.md#developer-docs). [MIT](LICENSE) license.
