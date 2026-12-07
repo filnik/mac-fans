@@ -32,7 +32,8 @@ power source** sets both. A profile changes the fans only: the [energy mode](beh
 With **Apple**, `fancurve` leaves the fans to macOS while the Mac is awake, with two exceptions that hold with every
 profile: **Max cooling** and sensors that stop answering (below). In Power Nap the fans follow Moderate with all its
 rules, because that is where macOS keeps them quiet under load; the panel says **macOS runs the fans; Moderate in
-Power Nap.**
+Power Nap.** When you pick Apple while `fancurve` has the fans up, it first brings them down a level at a time
+([below](#going-up-and-coming-down)).
 
 ## The curve
 
@@ -60,15 +61,25 @@ current reading allows the lower level too. How long that while is depends on wh
 
 - `fancurve` notes the process using the most CPU when the fans go up (all the processes with the same name together,
   at least a core and a half: a build, an export). While it is still at work the upper levels descend one every 3
-  minutes, however cool the chip gets in between; the card says **Holding while** it **is busy**;
+  minutes, also through a build's cooler phases; the card says **Holding while** it **is busy**;
 - once it has finished or exited, the fans start coming down at once, one level every 20 seconds (**Slowing down:**
-  it **has finished.**);
+  it **has finished.**). Finished means under 1.2 cores: a single thread left spinning doesn't hold the fans;
+- if it is still at work but the chip has been cool for a minute (an average low enough for Apple's control: below
+  64 °C with Moderate, 58 °C with Aggressive), the fans come down anyway, one level every 30 seconds (**Coming down:
+  the chip has cooled.**). If the chip heats up again they go up at once and hold again;
 - with nobody to name (many small loads, Power Nap) the first level goes after 3 minutes, or 1 minute when the
   temperature has dropped by two levels or more; then one level every 30 seconds;
 - the lowest speed is kept for 90 seconds before the fans go back to Apple, so they don't start again a minute later.
 
 The card on **Overview** says what the fans are waiting for: **Down to** the next speed **in** the time left, or **Back
 to Apple in** the time left.
+
+A change of profile, by hand or because the power source changed, comes down the same way when the new profile wants
+less: the fans start from the new curve's level at or just below their speed, never a louder one (from Aggressive to
+Moderate 5,000 rpm becomes 4,800), and descend from there by the rules above. Going up is still immediate. With the
+Apple profile you chose macOS, so `fancurve` only avoids the sudden drop: on Moderate's speeds, one level every 20
+seconds down to Apple's control, whatever the temperature and whoever made the heat (under 2 minutes from maximum);
+meanwhile the card counts down and says **This profile leaves them to macOS.**
 
 ## When in doubt, louder
 

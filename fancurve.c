@@ -20,7 +20,9 @@
 // when the curve climbed, if that is a core and a half or more): while it is still at work, one level every 3 minutes;
 // once it is done, at once and then one level every 20 s; with nobody to name the first level after the wait there has
 // always been (3 minutes, or 1 when the average dropped two levels or more), then one every 30 s. The lowest speed is
-// kept 90 s before the fans go back to Apple.
+// kept 90 s before the fans go back to Apple. A process still at work stops holding the fans once the chip has been
+// cool for a minute. A change of profile that asks for less comes down the same way; to the Apple profile, one level
+// every 20 s.
 // Never below Apple: if on automatic Apple already spins a fan at least as fast as the curve, it stays with Apple. (Once
 // in manual the curve no longer sees what Apple would want: from then on only the curve counts.)
 // Emergency (for the user "max cooling"): if the instant reading stays ≥105 °C for two readings in a row, maximum
@@ -62,10 +64,11 @@ int profile_index(const char *id) {
 }
 
 enum { NLEVELS = 6, LEVEL_MAX = NLEVELS, HYST = 4, HOLD = 180, HOLD_FAR = 60, HOLD_LAST = 90, STEP = 20, STEP_SLOW = 30, GAP = 30,
-       MAX_FAILS = 3, HOT_READS = 2, WARM = 5, WARM_MAX_S = 10 };
+       COOL = 60, MAX_FAILS = 3, HOT_READS = 2, WARM = 5, WARM_MAX_S = 10 };
 // Who is behind the heat, for the way down (down_wait). DOWN_SLOW: nobody to name (diffuse load, DarkWake, a process
-// that could not be told); DOWN_HOLD: the responsible process is still at work; DOWN_FAST: it is done.
-enum { DOWN_SLOW, DOWN_HOLD, DOWN_FAST };
+// that could not be told); DOWN_HOLD: the responsible process is still at work; DOWN_FAST: it is done. DOWN_COOL is
+// never the caller's: it is DOWN_HOLD once the chip has been cool for COOL seconds (down_mode).
+enum { DOWN_SLOW, DOWN_HOLD, DOWN_FAST, DOWN_COOL };
 // rpm: 0 = Apple automatic, -1 = the fan's maximum. keep: how much of the old average is left after a 5 s sample
 // (5/6 = average over ~30 s, 2/3 = over ~15 s).
 typedef struct { float thresh[NLEVELS - 1], rpm[NLEVELS], keep; } Curve;
@@ -80,7 +83,11 @@ const Curve *profile_curve(int p) { return p == P_MODERATE ? &MODERATE : p == P_
 const Curve *tracking_curve(int p) { return p == P_AGGRESSIVE ? &AGGRESSIVE : &MODERATE; }
 // The curve that drives the fans now. In DarkWake (Power Nap, dark = 1) the Apple profile uses the moderate one with
 // all its safeguards: that is exactly where macOS keeps the fans still under load, until Thermal Emergency Sleep.
-const Curve *running_curve(int p, int dark) { const Curve *c = profile_curve(p); return !c && dark ? &MODERATE : c; }
+// And after a change to the Apple profile with the fans up (land, see use_curve) the moderate one brings them down.
+const Curve *running_curve(int p, int dark, int land) {
+  const Curve *c = profile_curve(p);
+  return !c && (dark || land) ? &MODERATE : c;
+}
 
 static int level_for(const Curve *c, float t) {
   int l = 0;
@@ -107,6 +114,9 @@ typedef struct {
   float avg;         // moving average (valid once the restart is over)
   double low_since;  // since when the average has been asking for a lower level (0 = it is not)
   double last_down;  // when the last level was given up (0 = none since the last climb)
+  double cool_since; // since when, in that request, the average has been low enough for level 0 (0 = it is not)
+  int cool;          // it has been for COOL seconds in a row: a process still at work no longer holds the fans
+  int land;          // 1 = the profile has no curve (Apple): c only brings the fans down to automatic (use_curve)
   int mode;          // DOWN_*: set by the caller before step()
   int climbed;       // step() raised the level, or took it from a new curve: the caller looks for who is responsible
   double last;       // time of the last good reading (monotonic clock, counts during sleep too)
@@ -125,17 +135,38 @@ void start(State *s, const Curve *c, double now) { memset(s, 0, sizeof *s); s->c
 // 1 while it collects the restart readings: the loop reads every second instead of every 5.
 int warming(const State *s) { return s->warm < WARM; }
 
-// Profile change: the new curve's level comes from the current average, with no hysteresis or wait (the thresholds
-// are different: the previous level means nothing).
-void use_curve(State *s, const Curve *c) {
-  if (s->c == c) return;
-  s->c = c; s->low_since = 0; s->last_down = 0; s->climbed = 1;
-  if (!warming(s)) s->level = level_for(c, s->avg);
+// Nothing asks to step down any more: the wait and the count of the cool chip start over.
+static void settled(State *s) { s->low_since = 0; s->cool_since = 0; s->cool = 0; }
+
+// Profile change. The new curve's level comes from the current average, with no hysteresis or wait (the thresholds
+// are different: the previous level means nothing). But the fans never drop in one step: rpm is the speed the old
+// curve has them at (0 = it does not drive them, -1 = maximum), and when the new one asks for less they start from
+// its level at or just below that speed (the maximum stays the maximum, a speed under its lowest starts there) and
+// come down from there by the usual rules (come_down). Never above: whoever picks a quieter profile must not hear
+// the fans get louder, and what is lost at once is less than a level.
+// land: the new profile has no curve of its own (Apple). c then only brings the fans down from that level to
+// automatic, at any temperature; without a speed to come down from there is nothing to do, as before.
+void use_curve(State *s, const Curve *c, float rpm, int land) {
+  land = land && rpm != 0;
+  if (s->c == c && !land && !s->land) return;
+  s->c = c; settled(s); s->last_down = 0; s->climbed = 1; s->land = 0;
+  if (warming(s)) return;
+  int want = land ? 0 : level_for(c, s->avg), from = rpm < 0 ? NLEVELS - 1 : rpm > 0;
+  while (rpm > 0 && from < NLEVELS - 2 && c->rpm[from + 1] <= rpm) from++;
+  s->level = from > want ? from : want;
+  s->land = land;
 }
 
 // Since when the wait for the next step down has been running (0 = no step is pending): from the request, or from
 // the previous step if that came later.
 double down_since(const State *s) { return s->low_since == 0 ? 0 : s->low_since > s->last_down ? s->low_since : s->last_down; }
+
+// The level the fans are asked to come down to: the one the average calls for, with its hysteresis, or automatic at
+// any temperature while the Apple profile is bringing them down (land).
+static int wanted(const State *s) { return s->land ? 0 : next_level(s->c, s->level, s->avg); }
+// The way down in force (DOWN_*): the caller's, except that a process still at work does not hold a cool chip's fans,
+// and that on the way down to Apple (land) nobody is waited for.
+int down_mode(const State *s) { return s->land ? DOWN_SLOW : s->mode == DOWN_HOLD && s->cool ? DOWN_COOL : s->mode; }
 
 // How long the request to step down must have lasted before one level is given up (never more than one at a time: no
 // jump from maximum to off). The wait is there to avoid oscillating near a threshold, not to keep the maximum on a
@@ -144,18 +175,24 @@ double down_since(const State *s) { return s->low_since == 0 ? 0 : s->low_since 
 //   Long builds have cool phases, and the fans should still be there when the next hot one starts; but a process that
 //   is busy without heating the chip (one thread, efficiency cores) must not pin them for ever, so they still come
 //   down, at the pace of the old wait and never faster than before.
+// - DOWN_COOL, it is still at work but the chip has been cool for COOL seconds (the average low enough for level 0
+//   all that time): as DOWN_SLOW. On 7 Dec 2026 a build that had finished its heavy work held the maximum on a chip
+//   at 54 °C, 3 minutes a level. If the average rises again the hold is back, and above a threshold the fans go up.
 // - the last level, the lowest speed before the fans go back to Apple: HOLD_LAST, whoever made the heat.
 // - DOWN_FAST, the responsible process is done: the first level at once, then one every STEP seconds.
 // - DOWN_SLOW, nobody to name: the first level after the wait there has always been (HOLD for a single level,
 //   HOLD_FAR when the average asks two or more lower), so until then the fans are never quieter than they used to
 //   be; then one level every STEP_SLOW seconds for the rest of that descent (the request has not stopped since the
 //   level before was given up).
+// - on the way down to Apple (land): STEP at every level, the lowest speed too, whoever made the heat. The user chose
+//   macOS: this only keeps the fans from dropping in one step.
 int down_wait(const State *s) {
-  int far = s->level - next_level(s->c, s->level, s->avg) >= 2;
+  int far = s->level - wanted(s) >= 2, mode = down_mode(s);
   int going = s->low_since > 0 && s->low_since <= s->last_down;
+  if (s->land) return STEP;
   if (s->level == 1) return HOLD_LAST;
-  if (s->mode == DOWN_HOLD) return HOLD;
-  if (s->mode == DOWN_FAST) return s->last_down > 0 ? STEP : 0;
+  if (mode == DOWN_HOLD) return HOLD;
+  if (mode == DOWN_FAST) return s->last_down > 0 ? STEP : 0;
   return going ? STEP_SLOW : far ? HOLD_FAR : HOLD;
 }
 
@@ -163,13 +200,18 @@ int down_wait(const State *s) {
 // level, when the average has asked for less (next_level, with its hysteresis) for the whole wait (down_wait) and the
 // reading of this cycle allows the lower level too: never below what the chip asks for right now. If the average
 // climbs back above the threshold minus the hysteresis the request is over, and a new one starts from scratch.
+// While the request lasts it also counts for how long the average has been low enough for level 0 (cool). On the
+// way down to Apple (land) the reading is not asked: no curve of that profile wants a level for it.
 static int come_down(State *s, float t, double now) {
-  int cand = next_level(s->c, s->level, s->avg);
-  if (cand > s->level) { s->low_since = 0; s->last_down = 0; s->climbed = 1; return cand; }
-  if (cand == s->level) { s->low_since = 0; return cand; }
+  int cand = wanted(s);
+  if (cand > s->level) { settled(s); s->last_down = 0; s->climbed = 1; return cand; }
+  if (cand == s->level) { settled(s); return cand; }
   if (s->low_since == 0) s->low_since = now;
+  if (level_for(s->c, s->avg + HYST) > 0) s->cool_since = 0;
+  else if (s->cool_since == 0) s->cool_since = now;
+  s->cool = s->cool_since > 0 && now - s->cool_since >= COOL;
   if (now - down_since(s) < down_wait(s)) return s->level;
-  if (level_for(s->c, t) >= s->level) return s->level;
+  if (!s->land && level_for(s->c, t) >= s->level) return s->level;
   s->last_down = now;
   return s->level - 1;
 }
@@ -178,13 +220,13 @@ static int come_down(State *s, float t, double now) {
 // Returns the level to apply: 0..NLEVELS-1, or LEVEL_MAX for the maximum.
 int step(State *s, float t, double now) {
   if (t < 0) {
-    s->low_since = 0;  // a gap in readings interrupts the 3 minutes before stepping down; the 105 °C streak instead stays
+    settled(s);  // a gap in readings interrupts the 3 minutes before stepping down; the 105 °C streak instead stays
     if (++s->fails >= MAX_FAILS) return LEVEL_MAX;
     return s->emergency ? LEVEL_MAX : s->level;
   }
   s->fails = 0;
   if (now - s->last > GAP) {  // wake, or a long gap in readings: restart
-    s->warm = 0; s->wsum = 0; s->wmax = 0; s->wfrom = s->level; s->hot = 0;
+    s->warm = 0; s->wsum = 0; s->wmax = 0; s->wfrom = s->level; s->hot = 0; s->land = 0;
   }
   if (s->warm < WARM) {
     // Restart: the level comes from the average of the first WARM readings. Meanwhile it stays at most at the previous
@@ -194,7 +236,7 @@ int step(State *s, float t, double now) {
     s->wsum += t; s->warm++;
     if (t > s->wmax) s->wmax = t;
     if (s->warm == WARM || now - s->wstart >= WARM_MAX_S) {  // intermittent readings: it does not wait forever
-      s->avg = s->wsum / s->warm; s->level = level_for(s->c, s->avg); s->low_since = 0; s->last_down = 0; s->warm = WARM;
+      s->avg = s->wsum / s->warm; s->level = level_for(s->c, s->avg); settled(s); s->last_down = 0; s->warm = WARM;
       s->climbed = 1;
     } else {
       int l = level_for(s->c, s->wmax);
@@ -203,6 +245,7 @@ int step(State *s, float t, double now) {
   } else {
     s->avg = smooth(s->c, s->avg, t, now - s->last);
     s->level = come_down(s, t, now);
+    if (s->level == 0) s->land = 0;  // the way down to Apple is over
   }
   s->last = now;
   if (t >= EMERG_ON) { if (++s->hot >= HOT_READS) s->emergency = 1; }
@@ -839,7 +882,11 @@ int top_procs(const Proc *v, int n, int *idx, int k) {
 // a row under STAY_CPU if one is still there (a pause between two tasks is not the end). If it gets busy again before
 // the fans are back with Apple, they hold again. A name seen at work for fewer than BUSY_MIN samplings was a burst,
 // not the cause: when it stops there is nobody to name (DOWN_SLOW).
-enum { BUSY_CPU = 150, STAY_CPU = 80, PICK_CPU = 5, IDLE_SAMPLES = 2, BUSY_MIN = 3 };
+// STAY_CPU is under BUSY_CPU for those lighter phases, and over one core: a thread left spinning at 100 % when the
+// work is over would hold the fans for as long as it runs. At 80 it did: on 7 Dec 2026 a Gradle daemon with one
+// such thread held the maximum for minutes on a chip at 54 °C. With the rest of its process that thread reads 100
+// to 105 %: 120 is clear of it, and still 30 under BUSY_CPU.
+enum { BUSY_CPU = 150, STAY_CPU = 120, PICK_CPU = 5, IDLE_SAMPLES = 2, BUSY_MIN = 3 };
 enum { RESP_NONE, RESP_BUSY, RESP_IDLE, RESP_ENDED };
 typedef struct { int state, pid, idle, seen; uint64_t start; char name[33]; const char *hint; float cpu; } Resp;
 
@@ -1054,7 +1101,7 @@ typedef struct {
 // charge: "curve" null, "reason" "apple", "fans" empty.
 int status_json(char *buf, size_t n, const Status *st) {
   const State *s = st->s;
-  const Curve *c = st->nfans ? running_curve(st->profile, st->dark) : NULL;
+  const Curve *c = st->nfans ? running_curve(st->profile, st->dark, s->land) : NULL;
   size_t len = 0;
   char key[5] = "";
   for (int i = 0; st->t >= 0 && st->sensor && i < 4 && st->sensor[i]; i++) {  // SMC key: only letters and digits in the JSON
@@ -1111,7 +1158,11 @@ int status_json(char *buf, size_t n, const Status *st) {
   // Who the fans are waiting for on the way down: only while the curve itself drives them above Apple.
   if (c && !warm && !max && st->act == ACT_CURVE && level > 0) {
     int mode = resp_mode(st->resp ? st->resp : &(Resp){0}, st->dark);
-    ADD("\"descent\":{\"reason\":\"%s\",\"process\":", mode == DOWN_HOLD ? "process_busy" : mode == DOWN_FAST ? "process_done" : "no_process");
+    // as down_mode, on the responsible of this cycle
+    if (s->land) mode = DOWN_SLOW;
+    else if (mode == DOWN_HOLD && s->cool) mode = DOWN_COOL;
+    ADD("\"descent\":{\"reason\":\"%s\",\"process\":", mode == DOWN_HOLD ? "process_busy" : mode == DOWN_FAST ? "process_done"
+                                                         : mode == DOWN_COOL ? "chip_cool" : "no_process");
     if (mode == DOWN_SLOW) ADD("null},");
     else {
       int w;
@@ -1186,13 +1237,81 @@ static void test_profiles(void) {
   while (sn < 100 && run(&s, 76, 1, &now) < 2) sn++;
   while (gn < 100 && run(&g, 76, 1, &gnow) < 3) gn++;
   assert(gn < sn && sn < 100 && g.c->rpm[g.level] == 4300 && s.c->rpm[s.level] == 3200);
-  // profile change while hot: the level comes from the average at once, without the 3 minutes
+  // profile change while hot, to a curve that asks for more: its level comes from the average at once
   start(&s, m, now); warm_up(&s, 70, &now);
   assert(s.level == 1);
-  use_curve(&s, a); assert(s.level == 2 && s.low_since == 0);
-  use_curve(&s, m); assert(s.level == 1);
-  run(&s, 50, 3, &now); assert(s.low_since > 0);  // waiting to step down: the change resets the wait
-  use_curve(&s, a); assert(s.low_since == 0 && s.level == level_for(a, s.avg));
+  use_curve(&s, a, 2500, 0); assert(s.level == 2 && s.low_since == 0);
+  // ...and to one that asks for less. It used to be the same: use_curve(&s, m) gave level 1 here, and on 7 Dec 2026
+  // a change from aggressive to moderate took the fans from 5000 rpm to automatic in one step. Now they start from
+  // the new curve's level at or just below the speed they have (3500 rpm: moderate's 3200), never a louder one, and
+  // come down from there
+  use_curve(&s, m, 3500, 0); assert(s.level == 2 && s.low_since == 0 && !s.land);
+  run(&s, 50, 3, &now); assert(s.level == 2 && s.low_since > 0);  // waiting to step down: a change resets the wait
+  use_curve(&s, a, 3200, 0); assert(s.low_since == 0 && level_for(a, s.avg) == 0 && s.level == 1);
+  use_curve(&s, m, 0, 0); assert(s.level == level_for(m, s.avg));  // a curve that was not driving the fans: as before
+  // every speed of aggressive on moderate, and back: the maximum stays the maximum, and a speed under the new
+  // curve's lowest starts at its lowest
+  { static const int to_m[NLEVELS] = {0, 1, 2, 3, 4, 5}, to_a[NLEVELS] = {0, 1, 1, 2, 3, 5};
+    for (int l = 1; l < NLEVELS; l++) {
+      s.avg = 40; use_curve(&s, a, 0, 0); use_curve(&s, m, a->rpm[l], 0); assert(s.level == to_m[l]);
+      s.avg = 40; use_curve(&s, m, 0, 0); use_curve(&s, a, m->rpm[l], 0); assert(s.level == to_a[l]);
+    } }
+  // that case: aggressive at 5000 rpm, the chip back at 58 °C, and the profile changed to moderate, which wants
+  // automatic there. From moderate's level at or below 5000 rpm (4800), one level at a time by the usual waits:
+  // nobody to name here, so 1 minute, then one every 30 s, and 90 s at the lowest speed. With land it is the
+  // Apple profile that brings the fans down: one level every 20 s, the lowest speed too
+  for (int land = 0; land < 2; land++) {
+    start(&s, a, now); warm_up(&s, 82, &now);
+    assert(s.level == 4 && a->rpm[s.level] == 5000);
+    s.avg = 58;
+    use_curve(&s, m, 5000, land);
+    assert(m->rpm[s.level] == 4800 && s.c == m && s.land == land && s.climbed && level_for(m, s.avg) == 0);
+    double t0 = now, at[NLEVELS] = {0}; int prev = s.level;
+    for (int n = 0; n < 100 && s.level > 0; n++) {
+      step(&s, 58, now += 5);
+      assert(s.level == prev || s.level == prev - 1);
+      if (s.level != prev) at[s.level] = now;
+      prev = s.level;
+    }
+    int first = land ? STEP : HOLD_FAR, next = land ? STEP : STEP_SLOW, last = land ? STEP : HOLD_LAST;
+    assert(at[3] - t0 == 5 + first && at[2] - at[3] == next && at[1] - at[2] == next);
+    assert(s.level == 0 && at[0] - at[1] == last && !s.land);
+  }
+  // The Apple profile has no curve: it used to be Apple at once. The user chose macOS, so the way down only avoids
+  // that drop: on moderate's speeds, one level every 20 s down to automatic, whatever the temperature (nothing in
+  // that profile asks for a level) and with no wait at the lowest speed. At 85 °C, from 4000 rpm
+  Manual man = {0}; int ended = EV_NONE;
+  start(&s, m, now); warm_up(&s, 85, &now);
+  assert(s.level == 3 && !running_curve(P_APPLE, 0, s.land));
+  use_curve(&s, m, 0, 1); assert(!s.land && s.level == 3);  // the curve was not driving the fans: nothing to bring down
+  use_curve(&s, m, 4000, 1);
+  assert(s.land && s.level == 3 && running_curve(P_APPLE, 0, s.land) == m && running_curve(P_AGGRESSIVE, 0, 1) == a);
+  assert(decide(&man, &s, 1, 0, 0, now, &ended) == ACT_CURVE);
+  { double t0 = now;
+    while (now - t0 < STEP) assert(step(&s, 85, now += 5) == 3);
+    assert(step(&s, 85, now += 5) == 2 && run(&s, 85, 3, &now) == 2 && step(&s, 85, now += 5) == 1 && down_wait(&s) == STEP);
+    assert(run(&s, 85, 3, &now) == 1 && s.land && step(&s, 85, now += 5) == 0 && !s.land); }
+  // then the fans are Apple's; the level is again only what moderate would do, for Power Nap and for the app
+  assert(!running_curve(P_APPLE, 0, s.land) && decide(&man, &s, 0, 0, 0, now, &ended) == ACT_APPLE);
+  assert(step(&s, 85, now += 5) == 3 && !s.land && decide(&man, &s, 0, 0, 0, now, &ended) == ACT_APPLE);
+  // a process still at work does not hold that way down (it did, 3 minutes a level, in the first version of it):
+  // 20 s a level all the same. With a curve profile chosen halfway the temperature counts again (85 °C is
+  // moderate's 4000 rpm: up at once; on a cool chip, down from where they are)
+  use_curve(&s, m, 4000, 1); s.mode = DOWN_HOLD;
+  { double t0 = now;
+    while (now - t0 < STEP) assert(step(&s, 85, now += 5) == 3 && down_mode(&s) == DOWN_SLOW && down_wait(&s) == STEP);
+    assert(step(&s, 85, now += 5) == 2 && s.land); }
+  use_curve(&s, m, 3200, 0);
+  assert(!s.land && s.level == 3);
+  use_curve(&s, m, 4000, 1); s.avg = 60; use_curve(&s, m, 4000, 0);
+  assert(!s.land && s.level == 3 && s.low_since == 0 && step(&s, 60, now += 5) == 3 && s.low_since == now);
+  // from aggressive the average moves to moderate, and the speed to moderate's level at or below it (2800: 2500)
+  start(&s, a, now); warm_up(&s, 64, &now);
+  assert(s.level == 1);
+  use_curve(&s, m, 2800, 1); assert(s.land && s.c == m && s.level == 1);
+  // a wake ends it: after sleep the fans are with Apple already
+  now += 3600;
+  assert(step(&s, 64, now) == 0 && !s.land);
 }
 
 static void test_manual(void) {
@@ -1280,9 +1399,9 @@ static void test_manual(void) {
   manual_on(&m, 50, 60, now, 5000);                                                        // the time runs out while suspended too
   assert(decide(&m, &s, 1, 1, 0, now + 59, &ended) == ACT_MAX && m.active && decide(&m, &s, 1, 1, 0, now + 60, &ended) == ACT_MAX);
   assert(!m.active && ended == EV_MANUAL_OFF);
-  // in DarkWake the Apple profile has the moderate curve; awake, none
-  assert(running_curve(P_APPLE, 1) == &MODERATE);
-  assert(!running_curve(P_APPLE, 0) && running_curve(P_AGGRESSIVE, 1) == &AGGRESSIVE && running_curve(P_MODERATE, 0) == &MODERATE);
+  // in DarkWake the Apple profile has the moderate curve; awake, none (but for the way down: test_profiles)
+  assert(running_curve(P_APPLE, 1, 0) == &MODERATE);
+  assert(!running_curve(P_APPLE, 0, 0) && running_curve(P_AGGRESSIVE, 1, 0) == &AGGRESSIVE && running_curve(P_MODERATE, 0, 0) == &MODERATE);
   // after sleep (the monotonic clock counts that too): it resumes if the time has not run out
   start(&s, &MODERATE, now); warm_up(&s, 50, &now); ended = EV_NONE; m = (Manual){0};
   manual_on(&m, 60, 3600, now, 5000);
@@ -1631,18 +1750,21 @@ static void test_resp(void) {
   // still at work as a name: the Gradle daemon pauses, the Kotlin daemon keeps compiling
   v[3].cpu = 3; resp_sample(&r, v, n);
   assert(r.state == RESP_BUSY && r.pid == 30 && r.cpu == 203 && r.idle == 0 && r.seen == 2);
-  // a lighter phase, over 80 % but under the 150 it takes to be named: still at work
-  v[4].cpu = 90; resp_sample(&r, v, n);
-  assert(r.state == RESP_BUSY && r.idle == 0 && r.seen == 3 && STAY_CPU == 80 && BUSY_CPU == 150);
-  // the build is over, the daemons stay: one quiet sampling is a pause, the second in a row is the end
-  v[4].cpu = 76; resp_sample(&r, v, n);
-  assert(r.state == RESP_BUSY && r.idle == 1 && resp_mode(&r, 0) == DOWN_HOLD);
+  // a lighter phase, over 120 % but under the 150 it takes to be named: still at work. (It was 90 % with STAY_CPU
+  // at 80: under one core a name no longer counts as at work.)
+  v[4].cpu = 125; resp_sample(&r, v, n);
+  assert(r.state == RESP_BUSY && r.idle == 0 && r.seen == 3 && STAY_CPU == 120 && BUSY_CPU == 150);
+  // the build is over, the daemons stay, and one thread of the Kotlin daemon is left at 100 %: that is not at work
+  // (it was, at 80, and held the fans for as long as it ran). One such sampling is a pause, the second in a row is
+  // the end
+  v[4].cpu = 100; resp_sample(&r, v, n);
+  assert(r.state == RESP_BUSY && r.cpu == 103 && r.idle == 1 && resp_mode(&r, 0) == DOWN_HOLD);
   v[3].cpu = 300; resp_sample(&r, v, n);                    // it was a pause: the count starts over
   assert(r.state == RESP_BUSY && r.idle == 0);
   v[3].cpu = 3; resp_sample(&r, v, n); resp_sample(&r, v, n);
-  assert(r.state == RESP_IDLE && resp_mode(&r, 0) == DOWN_FAST && r.pid == 30);
+  assert(r.state == RESP_IDLE && IDLE_SAMPLES == 2 && resp_mode(&r, 0) == DOWN_FAST && r.pid == 30);
   resp_sample(&r, v, n); assert(r.state == RESP_IDLE);
-  // once done, 80 % is not enough to be at work again (a daemon collecting its garbage); a new build is
+  // once done, 140 % is not enough to be at work again (a daemon collecting its garbage); a new build is
   v[3].cpu = 140; v[4].cpu = 1; resp_sample(&r, v, n);
   assert(r.state == RESP_IDLE);
   v[3].cpu = 500; resp_sample(&r, v, n);
@@ -1896,18 +2018,38 @@ int main(void) {
   // ...but only as far as the average allows: at 80 °C it stops at 4000 rpm, the level of that band with its hysteresis
   d = (State){.c = m, .level = 5, .warm = WARM, .mode = DOWN_FAST};
   assert(DOWN(80, 80, 100) == 4 && DOWN(80, 80, 120) == 3 && DOWN(80, 80, 140) == 3 && DOWN(80, 80, 500) == 3);
-  // Still busy: three minutes between the upper levels, then 90 seconds before returning to Apple.
+  // Still busy: three minutes between the upper levels, then 90 seconds before returning to Apple. (At 66 °C: these
+  // ran at 60, where a cool chip now lets go of the hold; moderate's first threshold less the hysteresis is 64.)
   d = (State){.c = m, .level = 5, .warm = WARM, .mode = DOWN_HOLD};
   assert(down_wait(&(State){.c = m, .level = 5, .avg = 40, .mode = DOWN_HOLD}) == HOLD);
   assert(down_wait(&(State){.c = m, .level = 1, .avg = 40, .mode = DOWN_HOLD, .last_down = 9}) == HOLD_LAST);
-  assert(DOWN(60, 60, 100) == 5 && DOWN(60, 60, 279) == 5 && DOWN(60, 60, 280) == 4 && DOWN(60, 60, 459) == 4);
+  assert(DOWN(66, 66, 100) == 5 && DOWN(66, 66, 279) == 5 && DOWN(66, 66, 280) == 4 && DOWN(66, 66, 459) == 4);
   // and when it finishes while the fans were held, they start coming down in that cycle
   d.mode = DOWN_FAST;
-  assert(DOWN(60, 60, 300) == 3 && DOWN(60, 60, 319) == 3 && DOWN(60, 60, 320) == 2);
+  assert(DOWN(66, 66, 300) == 3 && DOWN(66, 66, 319) == 3 && DOWN(66, 66, 320) == 2);
   // if it gets busy again they hold again, from the last step
   d.mode = DOWN_HOLD;
-  assert(DOWN(60, 60, 340) == 2 && DOWN(60, 60, 499) == 2 && DOWN(60, 60, 500) == 1);
+  assert(DOWN(66, 66, 340) == 2 && DOWN(66, 66, 499) == 2 && DOWN(66, 66, 500) == 1 && !d.cool);
   assert(DOWN(60, 60, 589) == 1 && DOWN(60, 80, 590) == 1 && DOWN(60, 60, 591) == 0);
+  // Still busy, but the chip is cool: the average has been low enough for automatic (under 64 °C) for a minute in a
+  // row. The hold lets go and the fans come down as with nobody to name: a level every 30 s, the lowest speed for
+  // 90 s. On 7 Dec 2026 the maximum was held 3 minutes a level on a chip at 54 °C
+  d = (State){.c = m, .level = 5, .warm = WARM, .mode = DOWN_HOLD};
+  assert(DOWN(54, 54, 100) == 5 && DOWN(54, 54, 159) == 5 && !d.cool && down_mode(&d) == DOWN_HOLD && down_wait(&d) == HOLD);
+  assert(DOWN(54, 54, 160) == 4 && d.cool && down_mode(&d) == DOWN_COOL && COOL == 60);
+  assert(DOWN(54, 54, 189) == 4 && DOWN(54, 54, 190) == 3 && DOWN(54, 54, 220) == 2 && DOWN(54, 54, 250) == 1);
+  assert(DOWN(54, 54, 339) == 1 && DOWN(54, 54, 340) == 0 && DOWN(54, 54, 345) == 0 && !d.cool && !d.cool_since);
+  // a dip shorter than a minute does not: back over 64 °C the count starts over, and the hold was never interrupted
+  d = (State){.c = m, .level = 5, .warm = WARM, .mode = DOWN_HOLD};
+  assert(DOWN(54, 54, 100) == 5 && DOWN(54, 54, 155) == 5 && DOWN(66, 66, 156) == 5 && !d.cool_since && d.low_since == 100);
+  assert(DOWN(54, 54, 160) == 5 && DOWN(54, 54, 219) == 5 && !d.cool && DOWN(54, 54, 220) == 4 && d.cool);
+  // the process heats the chip again halfway down: the hold is back, 3 minutes from the last step, and over a
+  // threshold the fans go up at once, as always
+  assert(DOWN(66, 66, 250) == 4 && !d.cool && down_wait(&d) == HOLD && DOWN(66, 66, 399) == 4 && DOWN(66, 66, 400) == 3);
+  assert(d.climbed == 0 && DOWN(90, 90, 405) == 4 && d.climbed == 1 && !d.cool);
+  // only a process still at work is let go of: one that is done, or nobody to name, come down as they did
+  assert(down_mode(&(State){.mode = DOWN_FAST, .cool = 1}) == DOWN_FAST && down_mode(&(State){.mode = DOWN_SLOW, .cool = 1}) == DOWN_SLOW);
+  assert(down_mode(&(State){.mode = DOWN_HOLD, .cool = 1, .land = 1}) == DOWN_SLOW && down_mode(&(State){.mode = DOWN_FAST, .land = 1}) == DOWN_SLOW);
 #undef DOWN
   assert(smooth(m, 60, 90, 5) < 66);   // a 5 s spike moves the average little
   assert(smooth(m, 70, 100, 20) > 84); // after 20 s without readings the new one weighs more (it would be 75 with 1/6)
@@ -2010,7 +2152,21 @@ int main(void) {
   run(&s, 60, 2, &now);
   { double since = s.low_since; assert(since > 0);
     while (now - since < HOLD - 5) { step(&s, 60, now += 5); assert(s.level == NLEVELS - 1); }
-    assert(step(&s, 60, now += 5) == NLEVELS - 2); }
+    assert(step(&s, 60, now += 5) == NLEVELS - 2 && !s.cool); }
+  // ...unless the readings fall to 54 °C: aggressive's average is under 58 half a minute later, a minute after that
+  // the first level goes, then one every 30 s, and Apple 90 s after the lowest speed
+  start(&s, &AGGRESSIVE, now); warm_up(&s, 97, &now);
+  s.mode = DOWN_HOLD;
+  { double cool = 0, at[NLEVELS] = {0}; int prev = s.level;
+    for (int n = 0; n < 100 && s.level > 0; n++) {
+      step(&s, 54, now += 5);
+      if (!cool) cool = s.cool_since;
+      assert(s.level == prev || s.level == prev - 1);
+      if (s.level != prev) at[s.level] = now;
+      prev = s.level;
+    }
+    assert(cool > s.low_since && at[4] - cool == COOL && at[3] - at[4] == STEP_SLOW && at[2] - at[3] == STEP_SLOW);
+    assert(at[1] - at[2] == STEP_SLOW && s.level == 0 && at[0] - at[1] == HOLD_LAST); }
   // and the state says which wait applies: 10 s into a drop, 50 s are left, not 170, and the next level is one down
   char fjs[2048]; int fa[2] = {0, 0};
   Settings fset = SETTINGS_DEFAULT; Manual fman = {0}; Quiet fquiet = {0};
@@ -2028,6 +2184,10 @@ int main(void) {
   assert(status_json(fjs, sizeof fjs, &far) > 0);
   assert(strstr(fjs, "\"descent\":{\"reason\":\"process_busy\",\"process\":{\"pid\":812,\"name\":\"ja\\\"va\",\"hint\":\"Gradle daemon\",\"cpu\":612}},"));
   assert(strstr(fjs, ",\"down_hold\":180,"));
+  // a cool chip lets go of the hold: its own reason, the process still named, the wait of the slower way down
+  s.cool = 1;
+  assert(status_json(fjs, sizeof fjs, &far) > 0 && strstr(fjs, ",\"down_hold\":60,"));
+  assert(strstr(fjs, "\"descent\":{\"reason\":\"chip_cool\",\"process\":{\"pid\":812,\"name\":\"ja\\\"va\",\"hint\":\"Gradle daemon\",\"cpu\":612}},"));
   fr.state = RESP_ENDED; s.mode = DOWN_FAST;
   assert(status_json(fjs, sizeof fjs, &far) > 0 && strstr(fjs, "\"descent\":{\"reason\":\"process_done\",\"process\":{\"pid\":812,"));
   assert(strstr(fjs, "\"down_in\":0,\"down_to_rpm\":4800,\"down_hold\":0,"));
@@ -2035,6 +2195,14 @@ int main(void) {
   assert(status_json(fjs, sizeof fjs, &far) > 0 && strstr(fjs, "\"descent\":{\"reason\":\"no_process\",\"process\":null},"));
   far.dark = 0; far.act = ACT_MAX;  // at the safety maximum nobody is waited for
   assert(status_json(fjs, sizeof fjs, &far) > 0 && strstr(fjs, "\"descent\":null,"));
+  // the Apple profile bringing the fans down: the moderate curve at work under it, as in Power Nap, 20 s a level
+  // and nobody waited for, though the process is at work on a cool chip; then Apple
+  far.act = ACT_CURVE; far.profile = P_APPLE; fr.state = RESP_BUSY; s.mode = DOWN_HOLD; s.cool = 1; s.land = 1;
+  assert(status_json(fjs, sizeof fjs, &far) > 0 && strstr(fjs, "\"reason\":\"curve\",\"down_in\":") && strstr(fjs, "\"down_to_rpm\":4800,\"down_hold\":20,"));
+  assert(strstr(fjs, "\"curve\":{\"thresholds\":[68,75,82,88,94]") && strstr(fjs, "\"profile\":\"apple\""));
+  assert(strstr(fjs, "\"descent\":{\"reason\":\"no_process\",\"process\":null},"));
+  s.land = 0; s.cool = 0; s.mode = DOWN_SLOW; fr.state = RESP_ENDED; far.act = ACT_APPLE;
+  assert(status_json(fjs, sizeof fjs, &far) > 0 && strstr(fjs, "\"reason\":\"apple\",\"down_in\":null") && strstr(fjs, "\"curve\":null"));
 
   // fan: it stays with Apple only if on automatic it already spins at least as fast as the curve
   assert(fan_decision(0, 4800, 2500, 0) == 2 && fan_decision(0, 2460, 2500, 0) == 2);
@@ -2553,6 +2721,11 @@ static float max_temp(char which[5]) {
 static int nfans;
 static Take take;
 static int held[FAN_MAX_COUNT], fan_lost;  // held: in manual by us at the end of the previous cycle; fan_lost: one no longer is
+// 1 if at least one fan is in manual by us.
+static int holding(void) {
+  for (int f = 0; f < nfans; f++) if (held[f]) return 1;
+  return 0;
+}
 
 // What was found on the SMC, for the startup log and for the run without sudo: it is the first thing to look at on a Mac
 // never tried.
@@ -2759,7 +2932,7 @@ static void take_after(int act, int refused, int ftst, double now) {
 }
 
 static void describe(char *buf, size_t n, int act, const State *s, int profile, int dark, int percent) {
-  const Curve *c = running_curve(profile, dark);
+  const Curve *c = running_curve(profile, dark, s->land);
   if (act == ACT_MAX) snprintf(buf, n, "maximum (%s)", s->fails >= MAX_FAILS ? "sensors unreadable" : "emergency");
   else if (act == ACT_MANUAL) snprintf(buf, n, "manual at %d %%", percent);
   else if (act == ACT_APPLE && c) snprintf(buf, n, "automatic");
@@ -3354,7 +3527,10 @@ static void follow_profile(void) {
   if (prof == cur_profile) return;
   logf_("profile %s (%s)", PROFILE_ID[prof], cur_battery ? "battery" : "charger");
   if (cur_profile >= 0) event(EV_PROFILE, prof);
-  use_curve(&s, tracking_curve(prof));
+  // The speed the curve has the fans at, when it is the curve that drives them: a new profile that asks for less
+  // brings them down from there. Not in DarkWake for the Apple profile: the moderate curve runs it there.
+  float rpm = cur_act == ACT_CURVE && holding() ? cur_target : 0;
+  use_curve(&s, tracking_curve(prof), rpm, !profile_curve(prof) && !dark);
   cur_profile = prof;
 }
 
@@ -3392,7 +3568,10 @@ static int cycle(void) {
   was_battery = cur_battery;
   follow_profile();
   int prof = cur_profile;
-  const Curve *c = nfans ? running_curve(prof, dark) : NULL;  // without fans no curve is in charge
+  // The way down to Apple ends early, and the Apple profile is then what it always was, when the curve no longer
+  // drives the fans (manual, maximum, a call) or none is ours (sleep, macOS took them or spins them faster: they
+  // are with Apple already), and in DarkWake, where the Apple profile runs the moderate curve.
+  if (s.land && (dark || cur_act != ACT_CURVE || !holding())) s.land = 0;
   float t = max_temp(which);
   // A DarkWake that goes back to sleep sends no notifications: here it shows only as a gap. The 5 s and 1 minute records
   // restart, so they do not mix the readings from before with those from after.
@@ -3403,6 +3582,7 @@ static int cycle(void) {
   if (sampled) resp_sample(&resp, procs, nprocs);
   s.mode = resp_mode(&resp, dark);
   step(&s, t, now);
+  const Curve *c = nfans ? running_curve(prof, dark, s.land) : NULL;  // without fans no curve is in charge
   // The curve went up: whoever uses the most CPU now is responsible. And while the fans are up with nobody named,
   // every sampling looks again: a build can start with the fans already there.
   int look = s.climbed || (sampled && resp.state == RESP_NONE);
@@ -3521,8 +3701,9 @@ static int cycle(void) {
   }
 
   int warmed = was_warming && !warming(&s);
-  int down = act == ACT_CURVE ? s.mode : DOWN_SLOW;  // who the fans wait for on the way down: a line when it changes
-  int key = down * 1000000 + dark * 100000 + hush * 50000 + act * 1000 + (act == ACT_CURVE ? s.level : act == ACT_MANUAL ? manual.percent : 0);
+  int down = act == ACT_CURVE ? down_mode(&s) : DOWN_SLOW;  // who the fans wait for on the way down: a line when it changes
+  int landing = act == ACT_CURVE && s.land;
+  int key = down * 1000000 + dark * 100000 + hush * 50000 + landing * 20000 + act * 1000 + (act == ACT_CURVE ? s.level : act == ACT_MANUAL ? manual.percent : 0);
   was_warming = warming(&s);
   if (key != last_key || changed || warmed || now - last_log >= 300) {  // on every change and in any case every 5 minutes
     char avg[32], reading[40], desc[64];
@@ -3533,12 +3714,15 @@ static int cycle(void) {
     describe(desc, sizeof desc, act, &s, prof, dark, manual.percent);
     char rpm[8 * FAN_MAX_COUNT];
     rpm_text(rpm, sizeof rpm, ac, nfans);
-    logf_("%s, %s -> %s, rpm %s%s%s%s%s%s%s", avg, reading, desc, rpm,
+    logf_("%s, %s -> %s, rpm %s%s%s%s%s%s%s%s", avg, reading, desc, rpm,
           by_apple ? " (Apple keeps them higher: they stay with Apple)" : "", changed ? " (written)" : "",
           yielded ? " (macOS does not give them up: they stay with Apple)" : take.waiting ? " (waiting for macOS to give them up)" : "",
           !dark ? "" : manual.active ? " (Power Nap: manual suspended)" : c && !profile_curve(prof) ? " (Power Nap: moderate curve)" : "",
           !hush ? "" : manual.active ? " (quiet: manual suspended)" : " (quiet: curve suspended)",
-          down == DOWN_HOLD ? " (the process behind the heat is still at work: holding)" : down == DOWN_FAST ? " (the process behind the heat is done: coming down)" : "");
+          landing ? " (profile apple: coming down one level at a time before the fans go back to Apple)" : "",
+          down == DOWN_HOLD ? " (the process behind the heat is still at work: holding)"
+          : down == DOWN_FAST ? " (the process behind the heat is done: coming down)"
+          : down == DOWN_COOL ? " (the process behind the heat is still at work, but the chip is cool: coming down)" : "");
     last_key = key; last_log = now;
   }
   write_status("running");

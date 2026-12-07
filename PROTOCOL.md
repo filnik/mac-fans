@@ -31,18 +31,28 @@ Curves (average temperature → rpm; `-1` = each fan's maximum):
   |------------------|------|-------------|------------------|----------------------|
   | `process_busy` | the responsible process is still at work | 180 s (`hold`) | 180 s each | 90 s (`hold_last`) |
   | `process_done` | it has stopped working, or exited | at once | 20 s each (`step`) | 90 s (`hold_last`) |
+  | `chip_cool` (since 7 Dec) | it is still at work, but the chip has been cool for 60 s in a row | at once, or 30 s after a level just given up | 30 s each (`step_slow`) | 90 s (`hold_last`) |
   | `no_process` | nobody to name, and always in Power Nap | 180 s (`hold`), or 60 s (`hold_far`) when the average calls for two levels or more below | 30 s each (`step_slow`) while the same request lasts | 90 s (`hold_last`) |
 
   With `no_process` and `process_busy` the first level above the lowest speed is never given up earlier than before this change; only a
   responsible process that is done brings the fans down sooner, and the last hold is 90 s instead of 180.
+- **A cool chip lets go of the hold** (`chip_cool`, since 7 Dec; a build whose heavy work was over had held the
+  maximum on a chip at 54 °C, 3 minutes a level). "Cool" is an average low enough for Apple's level: more than 4 °C
+  (`hysteresis`) under the first threshold, so below 64 °C with `moderate` and 58 °C with `aggressive`. Once it has
+  been so for 60 s in a row during a request to come down, the fans come down as with nobody to name. An average
+  back over that limit starts the minute again and the hold applies again from the level reached; over a threshold
+  the fans go up at once. The log says `(the process behind the heat is still at work, but the chip is cool: coming
+  down)` where it said `(… is still at work: holding)`.
 - **The responsible process.** When the curve climbs, and at every 5 s sampling while the fans are up and nobody
   is named, the daemon looks for the process name using the most CPU, all the processes with that name together (a
   build is a swarm of short-lived compilers; the Gradle and Kotlin daemons are both `java`). It is named if that is
   at least 150 % of a core (`busy_cpu`: from a week of history, the busiest name of an idle minute reaches it 2
   times in 100, at the top level it is over it 86 times in 100; one thread stuck at 100 % never qualifies).
-  - It stays "at work" while the name uses at least 80 % of a core. It is "done" at once when no process has that
-    name any more, or after two samplings in a row (10 s) under 80 % if one is still there. If it gets busy again
-    (150 %) before the fans are back with Apple, the fans hold again.
+  - It stays "at work" while the name uses at least 120 % of a core: under `busy_cpu`, for the lighter phases of a
+    build, and over one core (it was 80 % until 7 Dec: one thread left at 100 % when the work was over held the fans
+    for as long as it ran). It is "done" at once when no process has that name any more, or after two samplings in a
+    row (10 s) under 120 % if one is still there. If it gets busy again (150 %) before the fans are back with Apple,
+    the fans hold again.
   - A name seen at work for fewer than three samplings was a burst, not the cause: when it stops nobody is named.
   - A new climb with another name busier than 150 % names that one; with none, the one from before stays while it
     is still at work.
@@ -60,11 +70,31 @@ Curves (average temperature → rpm; `-1` = each fan's maximum):
   twice in a row: max until < 100 °C) and max after 3 failed readings. The daemon then takes the fans (with the
   `Ftst` unlock where macOS holds them), `reason` is `emergency` / `sensors` while `profile` stays the Apple one,
   and when it is over the fans go back to Apple. On a Mac without fans there is nothing to take. During Power Nap
-  the Apple profile runs a curve (see below).
+  the Apple profile runs a curve, and chosen with the fans up it first brings them down (both below).
 - One profile for the power adapter (`ac`) and one for the battery (`battery`); the default is `moderate` for both,
   so the curve also runs on battery unless the user picks an Apple profile. The active one follows the
   current power source (IOPSGetProvidingPowerSourceType), checked every cycle; a source that cannot be read counts
   as the power adapter here.
+- **A change of profile comes down one level at a time too**, by a `profile` command or with the power source
+  (since 7 Dec; the new curve's level used to apply at once: from 5000 rpm with `aggressive` to Apple in one step,
+  on a chip at 58 °C that `moderate` leaves to Apple). When the curve is driving the fans, the new curve starts
+  from its level at or just below the speed they are commanded at (the maximum stays the maximum, a speed under
+  its lowest level starts there), or from the level the average calls for when that is higher: going up stays
+  immediate. From there the fans come down by the rules above, as a new request. Levels do not match across
+  curves, so the fans lose a little speed at once, less than a level, and never gain any (whoever picks a quieter
+  profile must not hear them get louder): from `aggressive` to `moderate` 5000 → 4800, 4300 → 4000, 3500 → 3200,
+  2800 → 2500. When the curve is not driving the fans (manual, quiet, max cooling, failed sensors, fans macOS
+  keeps or spins faster) the new curve starts from the level the average calls for, as it always did.
+  - **To the Apple profile** the user chose macOS, so the way down only avoids the drop: from `moderate`'s level
+    at or just below the speed, one level every 20 s (`step`) down to Apple's level, the lowest speed too (no 90 s
+    there), whatever the temperature and whoever made the heat: no hold for a process at work, and the reading of
+    the cycle does not hold a level. From the maximum it takes 100 s. Meanwhile the status shows what is running,
+    as in Power Nap: `profile` is `apple`, `reason: "curve"`, `curve` = the moderate curve, `level`, `target_rpm`,
+    `down_in`, `down_to_rpm` from it, `down_hold` 20 and `descent` with `no_process`. The log line carries
+    `(profile apple: coming down one level at a time before the fans go back to Apple)`. It is over at level 0.
+    It also ends at once, and the Apple profile is then what it was before this change, when something else takes
+    over: manual, quiet, max cooling or failed sensors, sleep or Power Nap, macOS keeping the fans or spinning
+    them faster; and with another profile change.
 - **Power Nap (DarkWake).** From the wake the daemon detects by the clocks until macOS announces the full wake, the
   status has `"dark": true` (also when an announced sleep is not seen within 60 s: in doubt, DarkWake) and:
   - the Apple profile runs the `moderate` curve with all its safety rules (max cooling, failed readings →
@@ -374,12 +404,15 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
  "event": {"seq": 3, "type": "manual_off_max_cooling", "time": 1796209975.7}}
 ```
 
-- `curve` is the active profile's curve, `null` for the Apple profile and on a Mac without fans. Its object
+- `curve` is the active profile's curve, `null` for the Apple profile (except in Power Nap and on its way down
+  after a profile change, see Profiles) and on a Mac without fans. Its object
   gains `"hold_far": 60` next to `"hold": 180`, and (new) `"step": 20`, `"step_slow": 30`, `"hold_last": 90`,
   `"busy_cpu": 150`: the numbers of the way down, see Profiles.
 - `descent` (new; absent in daemons that come down in one jump): `null` unless the curve is driving the fans above
   Apple's level (not while warming up, in manual, quiet, max cooling or with failed sensors). Otherwise `reason`
-  (`process_busy`, `process_done`, `no_process`) and `process`: `null` with `no_process`, else `pid`, `name`, `hint`
+  (`process_busy`, `process_done`, `no_process`, and since 7 Dec `chip_cool`, which carries the process as
+  `process_busy` does; a client that does not know a reason reads it as `no_process`) and `process`: `null` with
+  `no_process`, else `pid`, `name`, `hint`
   (as in `procs`) and `cpu` (percent of a core, all the processes with that name together) of the responsible
   process; when it has exited, of another with its name if there is one, else its last `pid`. It is there the whole
   time the fans are up, not only while a drop is pending. `name` is a process name like those of `procs`: whatever
@@ -412,6 +445,7 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
 | curve profile | `curve` | the curve's level | the same | the level's rpm (0 Apple, -1 max) |
 | manual | `manual` | the curve's level as computed, for information (0 with an Apple profile) | the same | fan 0's manual rpm |
 | Apple profile | `apple` | 0 | 0 | 0; `curve`, `down_in`, `down_to_rpm`, `down_hold` are `null` |
+| Apple profile, on the way down after a profile change or in Power Nap | `curve` | the moderate curve's level | the same | the level's rpm |
 | quiet, with a curve profile or over manual | `quiet` | 0 | the curve's level as computed (0 with an Apple profile) | 0; `down_in`, `down_to_rpm`, `down_hold` are `null` |
 | failed sensors (any profile, manual, quiet) | `sensors` | one past the top (6) | as computed (0 with an Apple profile) | -1 |
 | max cooling (any profile, manual, quiet) | `emergency` (the v1 name; only the UI says "Max cooling") | one past the top (6) | as computed (0 with an Apple profile) | -1 |

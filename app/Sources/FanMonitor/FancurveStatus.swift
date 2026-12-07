@@ -165,7 +165,9 @@ struct StatusV2: Decodable, Sendable, Equatable {
     }
     /// Who the fans wait for on the way down. The process's pid is never read: the app shows no pids.
     struct Descent: Decodable, Sendable, Equatable {
-        enum Reason: String, Sendable { case processBusy = "process_busy", processDone = "process_done", noProcess = "no_process" }
+        enum Reason: String, Sendable {
+            case processBusy = "process_busy", processDone = "process_done", chipCool = "chip_cool", noProcess = "no_process"
+        }
         struct Process: Decodable, Sendable, Equatable {
             var name: String
             var hint: String?

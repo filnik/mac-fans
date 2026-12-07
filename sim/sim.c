@@ -729,6 +729,16 @@ static const char *BOTH_OK = "\"fans\":[{\"by_apple\":false,\"error\":false},{\"
 static const char *BOTH_APPLE = "\"fans\":[{\"by_apple\":true,\"error\":false},{\"by_apple\":true,\"error\":false}]";
 static const char *BOTH_ERROR = "\"fans\":[{\"by_apple\":false,\"error\":true},{\"by_apple\":false,\"error\":true}]";
 
+// The Apple profile chosen with the curve driving the M4 laptop's fans at 3200 rpm (77 °C, nobody to name). The
+// scenarios that use it are about the handback under a fault, which used to come within the cycle: they set the
+// fault, sent the command and looked 8 s later. A profile change now comes down one level at a time (to Apple 20 s
+// a level: 20 s at 3200, 20 s at 2500), so this returns 3 s before the handback: a fault set then is there when it
+// happens, and wait_s(11) looks 8 s after it, as before.
+static void m4_to_apple(void) {
+  CHECK(!strcmp(ask("profile ac apple"), "ok\n")); wait_s(37);
+  CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1 && tg(0) == 2500 && tg(1) == 2500 && has("\"profile\":\"apple\""));
+}
+
 // M4 Pro laptop: macOS holds the fans and they are unlocked with Ftst.
 static void test_m4(pthread_t th) {
   // 1. start at 50 °C: macOS's fans (mode 3), no writes. The hottest is the E core; the off bank
@@ -749,9 +759,17 @@ static void test_m4(pthread_t th) {
   // 4. macOS takes them back once: they are retaken
   macos_takes(); wait_s(12);
   CHECK(MD(0) == 1 && MD(1) == 1 && tg(1) == 3200 && ftst() == 1 && logged("requesting unlock") == 2);
-  // 5. Apple profile: fans given back, then Ftst to 0 and macOS holds them again
+  // 5. Apple profile: fans given back, then Ftst to 0 and macOS holds them again. (It used to be within the cycle,
+  // wait_s(3). A profile change now comes down one level at a time, the Apple profile too: both fans stay ours, in
+  // manual with Ftst at 1, 20 s at 3200 and 20 s at 2500, and only then go back.)
   CHECK(!strcmp(ask("profile ac apple"), "ok\n")); wait_s(3);
+  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 3200 && tg(1) == 3200 && ftst() == 1 && has("\"profile\":\"apple\""));
+  CHECK(has("\"reason\":\"curve\"") && has("\"down_to_rpm\":2500,\"down_hold\":20,") && logged("unlock removed") == 0);
+  wait_s(22);
+  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 2500 && tg(1) == 2500 && ftst() == 1 && has("\"down_to_rpm\":0,\"down_hold\":20,"));
+  wait_s(20);
   CHECK(MD(0) == 3 && MD(1) == 3 && ftst() == 0 && tg(0) == 0 && logged("unlock removed") == 1);
+  CHECK(has("\"reason\":\"apple\"") && has("\"curve\":null") && sim_stray == 0 && sim_unmanaged_max < 1);
   // 6. under heavy load macOS does not give up: 30 s of waiting (after the first 10 the state shows them in error), then the fans
   // stay with Apple, in error, and for 10 minutes it does not retry
   sim_refuse = 1; CHECK(!strcmp(ask("profile ac moderate"), "ok\n")); wait_s(8);
@@ -834,7 +852,7 @@ static void test_stuck(pthread_t th) {
   wait_s(12); sim_temp = 77; wait_s(70);
   CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1);
   // 1. Apple profile with Ftst stuck: manual at maximum, in error, a single line in the log
-  sim_ftst_stuck = 1; CHECK(!strcmp(ask("profile ac apple"), "ok\n")); wait_s(3);
+  m4_to_apple(); sim_ftst_stuck = 1; wait_s(11);
   CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 5700 && tg(1) == 6100 && ftst() == 1 && has(BOTH_ERROR));
   wait_s(60);
   CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 5700 && ftst() == 1 && logged("Ftst does NOT return to 0") == 1);
@@ -882,9 +900,14 @@ static void test_m1(pthread_t th) {
   // 2. at 80 °C: direct manual, and no target written while the fan was still Apple's
   sim_temp = 79; wait_s(65);
   CHECK(MD(0) == 1 && tg(0) == 3200 && sim_stray == 0 && logged("requesting unlock") == 0);
-  // 3. Apple profile: the fan goes back to automatic and we clear the target (this SMC does not do it by itself)
+  // 3. Apple profile: the fan goes back to automatic and we clear the target (this SMC does not do it by itself).
+  // (It used to be within the cycle. Now it comes down first, one level at a time: 20 s at 3200, 20 s at 2500.)
   CHECK(!strcmp(ask("profile ac apple"), "ok\n")); wait_s(3);
-  CHECK(MD(0) == 0 && tg(0) == 0);
+  CHECK(MD(0) == 1 && tg(0) == 3200 && has("\"profile\":\"apple\"") && has("\"reason\":\"curve\""));
+  wait_s(22);
+  CHECK(MD(0) == 1 && tg(0) == 2500);
+  wait_s(20);
+  CHECK(MD(0) == 0 && tg(0) == 0 && has("\"reason\":\"apple\"") && sim_stray == 0);
   // 4. Apple spins it faster than the curve: it stays with Apple
   setf("F0Tg", 4000); CHECK(!strcmp(ask("profile ac moderate"), "ok\n")); wait_s(7);
   CHECK(MD(0) == 0 && tg(0) == 4000 && has("\"fans\":[{\"by_apple\":true,\"error\":false}]"));
@@ -1717,11 +1740,13 @@ static void test_ringkill2(pthread_t th) {
   if ((b = load_ring("temps-5s.ring", "FT5S", 48, 17280, &next, &count))) CHECK(count > 720 && next == count && old_records(b, 17280, 0));
 }
 
-// The way down, with and without a process to name; then the history (the old ring carried over, DarkWake bit,
-// highest level of the minute, a sleep that never came) and the Mac kept awake on battery. Aggressive profile.
+// The way down, with and without a process to name, on a cool chip and after a profile change; then the history
+// (the old ring carried over, DarkWake bit, highest level of the minute, a sleep that never came) and the Mac kept
+// awake on battery. Aggressive profile.
 static void test_descent(pthread_t th) {
   static const char *BUSY = "\"descent\":{\"reason\":\"process_busy\",\"process\":{\"pid\":900000,\"name\":\"sim-build\",\"hint\":\"\",\"cpu\":600}}";
   static const char *DONE = "\"descent\":{\"reason\":\"process_done\",\"process\":{\"pid\":900000,\"name\":\"sim-build\"";
+  static const char *COOL = "\"descent\":{\"reason\":\"chip_cool\",\"process\":{\"pid\":900000,\"name\":\"sim-build\",\"hint\":\"\",\"cpu\":600}}";
   static const char *NOBODY = "\"descent\":{\"reason\":\"no_process\",\"process\":null}";
   wait_s(12);
   CHECK(logged("history temps-5s.ring: now holds 17280 records, the 720 it had are kept") == 1 && has("\"descent\":null"));
@@ -1730,14 +1755,17 @@ static void test_descent(pthread_t th) {
   sim_proc(0, "sim-build", 6); sim_proc(1, "sim-helper", 0.3); sim_temp = 95; wait_s(40);
   CHECK(md(0) == 1 && tg(0) == 5700 && tg(1) == 6100 && has(BUSY) && has("\"busy_cpu\":150"));
   CHECK(logged("still at work: holding") >= 1 && !logged("sim-build"));  // the log says why, never who
-  // 2. a cool phase of the build, the process still at work: the fans hold. 3 minutes later one level goes, only one
-  sim_temp = 50; wait_s(170);
+  // 2. a cooler phase of the build, the process still at work: the fans hold. 3 minutes later one level goes, only one.
+  // (At 60 °C: it was 50, where the chip is now cool enough to let go of the hold, point 11c. Aggressive's first
+  // threshold less the hysteresis is 58 °C: above it the hold is what it was.)
+  sim_temp = 60; wait_s(170);
   CHECK(tg(0) == 5700 && has(BUSY) && has("\"down_to_rpm\":5000,\"down_hold\":180,"));
   wait_s(25);
   CHECK(tg(0) == 5000 && tg(1) == 5000 && has(BUSY));
   // 3. the build ends and the daemon stays there idle: two samplings later the fans start coming down, one level
-  // every 20 s, then 90 s at the lowest speed, then Apple. No wait of 1 or 3 minutes, and no jump
-  sim_proc(0, "sim-build", 0.02); wait_s(17);
+  // every 20 s, then 90 s at the lowest speed, then Apple. No wait of 1 or 3 minutes, and no jump. (The chip cools
+  // to 50 °C here, as it had at point 2 before: at 60 the fans would stay on aggressive's first step.)
+  sim_proc(0, "sim-build", 0.02); sim_temp = 50; wait_s(17);
   CHECK(tg(0) == 4300 && has(DONE) && logged("is done: coming down") == 1);
   wait_s(20); CHECK(tg(0) == 3500);
   wait_s(20); CHECK(tg(0) == 2800 && tg(1) == 2800 && has("\"down_to_rpm\":0,\"down_hold\":90,") && has(DONE));
@@ -1765,9 +1793,9 @@ static void test_descent(pthread_t th) {
   wait_s(75); CHECK(md(0) == 1 && tg(0) == 2800);
   wait_s(15); CHECK(md(0) == 0 && has("\"level\":0"));
   // 7. a pause is not the end: one quiet sampling and the build goes on, the fans stay; and a build that starts
-  // again while the fans are coming down holds them where they are
+  // again while the fans are coming down holds them where they are. (At 60 °C, as point 2: it was 50.)
   sim_proc(0, "sim-build", 6); sim_temp = 95; wait_s(40);
-  sim_temp = 50; sim_proc(0, "sim-build", 0.02); wait_s(6); sim_proc(0, "sim-build", 6); wait_s(60);
+  sim_temp = 60; sim_proc(0, "sim-build", 0.02); wait_s(6); sim_proc(0, "sim-build", 6); wait_s(60);
   CHECK(tg(0) == 5700 && has(BUSY));
   sim_proc(0, "sim-build", 0.02); wait_s(17);
   CHECK(tg(0) == 5000 && has(DONE));
@@ -1806,6 +1834,81 @@ static void test_descent(pthread_t th) {
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
   sim_proc(0, "sim-build", -1); wait_s(300);
   CHECK(md(0) == 0 && has("\"level\":0"));
+
+  // 11b. the build's heavy work is over and one thread of it is left at 100 %, as on 7 Dec 2026: a Gradle daemon, for
+  // minutes, and the maximum held on a chip at 54 °C. One core is not "at work" (it was, until STAY_CPU went from 80
+  // to 120): two samplings later the fans start coming down as for a process that is done, a level every 20 s and
+  // 90 s at the lowest speed, with the thread still running
+  sim_proc(0, "sim-build", 6); sim_temp = 95; wait_s(40);
+  CHECK(tg(0) == 5700 && has(BUSY));
+  sim_proc(0, "sim-build", 1); sim_temp = 54; wait_s(17);
+  CHECK(tg(0) == 5000 && has(DONE) && has("\"hint\":\"\",\"cpu\":100}}") && has("\"down_hold\":20,"));
+  wait_s(20); CHECK(tg(0) == 4300);
+  wait_s(20); CHECK(tg(0) == 3500);
+  wait_s(20); CHECK(tg(0) == 2800 && has("\"down_to_rpm\":0,\"down_hold\":90,") && has(DONE));
+  wait_s(80); CHECK(md(0) == 1 && tg(0) == 2800);
+  wait_s(15); CHECK(md(0) == 0 && has("\"level\":0"));
+  // 11c. the process is at work again (6 cores), named, and this time it is the chip that is cool. Once the average
+  // has been under 58 °C for a minute in a row the hold lets go, and the fans come down as with nobody to name: a
+  // level every 30 s, 90 s at the lowest speed. A dip shorter than that minute does not let go. (At point 2 this
+  // was 3 minutes a level, however cool the chip.)
+  int let_go = logged("still at work, but the chip is cool: coming down");  // after the wake of point 10, with the build still on
+  sim_proc(0, "sim-build", 6); sim_temp = 95; wait_s(40);
+  CHECK(tg(0) == 5700 && has(BUSY));
+  sim_temp = 54; wait_s(45);  // the average is under 58 °C for the last 15 to 20 s of these
+  CHECK(tg(0) == 5700 && has(BUSY) && has("\"down_to_rpm\":5000,\"down_hold\":180,"));
+  sim_temp = 70; wait_s(10);  // two readings at 70 °C: the average is back over 58 and the minute starts over
+  sim_temp = 54; wait_s(60);
+  CHECK(tg(0) == 5700 && has(BUSY) && logged("still at work, but the chip is cool: coming down") == let_go);
+  wait_s(20);
+  CHECK(tg(0) == 5000 && tg(1) == 5000 && has(COOL) && has("\"down_to_rpm\":4300,\"down_hold\":30,"));
+  CHECK(logged("still at work, but the chip is cool: coming down") == let_go + 1);
+  wait_s(30); CHECK(tg(0) == 4300 && has(COOL));
+  wait_s(30); CHECK(tg(0) == 3500);
+  wait_s(30); CHECK(tg(0) == 2800 && has("\"down_to_rpm\":0,\"down_hold\":90,") && has(COOL));
+  wait_s(75); CHECK(md(0) == 1 && tg(0) == 2800);
+  wait_s(15); CHECK(md(0) == 0 && has("\"level\":0") && has("\"descent\":null"));
+  // 11d. a profile change comes down one level at a time too. Aggressive at 5000 rpm, the build still at work, the
+  // chip back at 58 °C, and the charger's profile is changed to moderate, which wants automatic at 58 °C. It used
+  // to get that within the cycle: on 7 Dec 2026 the fans went from 5000 rpm to automatic in one step. Now they start
+  // from moderate's level at or just below 5000 rpm, 4800 (never a louder one: the profile picked is the quieter),
+  // and come down from there by the usual rules: the process holds them until the chip has been cool for moderate
+  // (under 64 °C) for a minute, then a level every 30 s. Never straight to automatic
+  sim_temp = 83; wait_s(60);
+  CHECK(tg(0) == 5000 && tg(1) == 5000 && has(BUSY));
+  sim_temp = 58; wait_s(30);
+  CHECK(tg(0) == 5000 && has(BUSY) && has("\"down_hold\":180,") && !strcmp(ask("profile ac moderate"), "ok\n"));
+  wait_s(3);
+  CHECK(md(0) == 1 && tg(0) == 4800 && tg(1) == 4800 && has("\"profile\":\"moderate\"") && has("\"level\":4,\"curve_level\":4,"));
+  CHECK(has(BUSY) && has("\"down_to_rpm\":4000,\"down_hold\":180,"));
+  wait_s(55); CHECK(tg(0) == 4800 && has(BUSY));
+  wait_s(10); CHECK(tg(0) == 4000 && tg(1) == 4000 && has(COOL) && has("\"down_hold\":30,"));
+  wait_s(30); CHECK(md(0) == 1 && tg(0) == 3200);
+  wait_s(30); CHECK(md(0) == 1 && tg(0) == 2500 && tg(1) == 2500 && has("\"down_to_rpm\":0,\"down_hold\":90,"));
+  wait_s(75); CHECK(md(0) == 1 && tg(0) == 2500);
+  wait_s(15); CHECK(md(0) == 0 && md(1) == 0 && has("\"level\":0") && has("\"profile\":\"moderate\""));
+  // 11e. the Apple profile: it used to give the fans to macOS within the cycle. The build heats the chip to 80 °C,
+  // moderate has the fans at 3200 rpm, and Apple is chosen. The user wants macOS, so this only avoids the drop:
+  // 20 s a level down to automatic, hot as the chip is and with the build still at work (nobody is waited for, and
+  // the lowest speed has no 90 s of its own). Taking the fans by hand ends it: back from manual the Apple profile
+  // is what it always was, the fans to macOS at once
+  int landings = logged("profile apple: coming down one level at a time");
+  sim_temp = 80; wait_s(60);
+  CHECK(tg(0) == 3200 && has(BUSY) && !strcmp(ask("profile ac apple"), "ok\n"));
+  wait_s(3);
+  CHECK(md(0) == 1 && tg(0) == 3200 && has("\"profile\":\"apple\"") && has("\"reason\":\"curve\"") && has(NOBODY));
+  CHECK(has("\"down_to_rpm\":2500,\"down_hold\":20,") && logged("profile apple: coming down one level at a time") == landings + 1);
+  wait_s(13); CHECK(md(0) == 1 && tg(0) == 3200);
+  wait_s(8); CHECK(md(0) == 1 && tg(0) == 2500 && has("\"down_to_rpm\":0,\"down_hold\":20,") && has(NOBODY));
+  CHECK(!strcmp(ask("manual 50 0"), "ok\n")); wait_s(8);
+  CHECK(md(0) == 1 && has("\"reason\":\"manual\"") && has("\"curve\":null") && !strcmp(ask("auto"), "ok\n"));
+  wait_s(3);
+  CHECK(md(0) == 0 && md(1) == 0 && has("\"reason\":\"apple\"") && has("\"curve\":null"));
+  // the rest runs as it did: aggressive, the build gone, the chip cool
+  sim_proc(0, "sim-build", -1); sim_temp = 50; wait_s(60);
+  CHECK(!strcmp(ask("profile ac aggressive"), "ok\n"));
+  wait_s(20);
+  CHECK(md(0) == 0 && has("\"level\":0") && has("\"profile\":\"aggressive\""));
 
   // 12. the Mac kept awake while hot, on battery too: only above 20 %, and the state says when the battery is why not
   sim_temp = 80; wait_s(40);
@@ -1887,14 +1990,14 @@ static void test_ftst(pthread_t th) {
   // F01a. Ftst cannot be read when the fans go back: no proof that it is 0. Here the write goes through and macOS
   // takes them, but fancurve cannot know: it says so (errors), and no fan is ever on automatic with Ftst at 1
   m4_retake();
-  sim_unmanaged_max = 0; sim_ftst_noread = 1; CHECK(!strcmp(ask("profile ac apple"), "ok\n")); wait_s(8);
+  sim_unmanaged_max = 0; m4_to_apple(); sim_ftst_noread = 1; wait_s(11);
   CHECK(ftst() == 0 && MD(0) == 3 && MD(1) == 3 && sim_unmanaged_max < 1 && has(BOTH_ERROR));
   sim_ftst_noread = 0; wait_s(6);
   CHECK(ftst() == 0 && MD(0) == 3 && has(BOTH_OK) && logged("Ftst back to 0") == 1);
   // F01b. an Ftst that refuses the write three times and then cannot be read: not cleared. Manual at maximum, checked
   m4_retake();
-  sim_ftst_stuck = 1; sim_ftst_refusals = 0; sim_ftst_noread_after = 3;
-  CHECK(!strcmp(ask("profile ac apple"), "ok\n")); wait_s(8);
+  m4_to_apple();
+  sim_ftst_stuck = 1; sim_ftst_refusals = 0; sim_ftst_noread_after = 3; wait_s(11);
   CHECK(ftst() == 1 && MD(0) == 1 && MD(1) == 1 && tg(0) == 5700 && tg(1) == 6100 && has(BOTH_ERROR) && sim_unmanaged_max < 1);
   sim_ftst_stuck = 0; sim_ftst_noread_after = 0; wait_s(6);
   CHECK(ftst() == 0 && MD(0) == 3 && MD(1) == 3 && has(BOTH_OK));
@@ -1918,8 +2021,7 @@ static void test_ftst(pthread_t th) {
   sim_tg_drop = 0;
   // F15. fan 1 is slow to confirm automatic: fan 0, already there, does not sit through its retries with Ftst at 1
   m4_retake();
-  sim_unmanaged_max = 0; sim_md1_sticky = 1;
-  CHECK(!strcmp(ask("profile ac apple"), "ok\n")); wait_s(8);
+  sim_unmanaged_max = 0; m4_to_apple(); sim_md1_sticky = 1; wait_s(11);
   CHECK(sim_unmanaged_max <= 0.6 && ftst() == 0 && MD(0) == 3 && MD(1) == 3 && sim_order_bad == 0);
   sim_md1_sticky = 0;
   // F09 here: with an Apple profile 106 °C twice unlocks and takes the fans at maximum, then gives them back
@@ -1937,7 +2039,7 @@ static void test_ftst(pthread_t th) {
 static void test_stuck2(pthread_t th) {
   m4_taken();
   // F05. Ftst stuck with the fans to give back: manual at maximum. Then a curve profile, and manual from the app
-  sim_ftst_stuck = 1; CHECK(!strcmp(ask("profile ac apple"), "ok\n")); wait_s(8);
+  m4_to_apple(); sim_ftst_stuck = 1; wait_s(11);
   CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 5700 && tg(1) == 6100 && ftst() == 1);
   CHECK(!strcmp(ask("profile ac moderate"), "ok\n")); wait_s(12);
   CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 5700 && tg(1) == 6100 && ftst() == 1 && has(BOTH_ERROR));
@@ -2791,9 +2893,20 @@ int main(int argc, char **argv) {
   CHECK(pm_is('0', '0') && sim_assertions == 1);
 
   // 15. on battery: the battery profile (apple), fans to Apple. The Mac was no longer kept awake there
-  // (sim_assertions == 0); now it still is, with the battery at 80 %
+  // (sim_assertions == 0); now it still is, with the battery at 80 %.
+  // (The fans used to be Apple's within the cycle: "curve":null and md(0) == 0 after wait_s(7). A profile change
+  // now comes down one level at a time, also when it is the power source that changes it and the new profile is
+  // Apple: on moderate's speeds with the chip still at 90 °C, 20 s each at 4800, 4000, 3200 and 2500, and only
+  // then Apple.)
   sim_battery = 1; wait_s(7);
-  CHECK(has("\"power_source\":\"battery\"") && has("\"profile\":\"apple\"") && has("\"curve\":null") && md(0) == 0 && sim_assertions == 1);
+  CHECK(has("\"power_source\":\"battery\"") && has("\"profile\":\"apple\"") && md(0) == 1 && tg(0) == 4800 && tg(1) == 4800 && sim_assertions == 1);
+  CHECK(has("\"reason\":\"curve\",\"down_in\":") && has("\"down_to_rpm\":4000,\"down_hold\":20,") && has("\"curve\":{\"thresholds\":[68,75,82,88,94]"));
+  CHECK(has("\"descent\":{\"reason\":\"no_process\",\"process\":null}") && logged("profile apple: coming down one level at a time") == 1);
+  wait_s(23); CHECK(tg(0) == 4000 && tg(1) == 4000);
+  wait_s(20); CHECK(tg(0) == 3200);
+  wait_s(20); CHECK(md(0) == 1 && tg(0) == 2500 && tg(1) == 2500 && has("\"reason\":\"curve\"") && has("\"down_to_rpm\":0,\"down_hold\":20,"));
+  wait_s(20);
+  CHECK(has("\"profile\":\"apple\"") && has("\"reason\":\"apple\"") && has("\"curve\":null") && md(0) == 0 && md(1) == 0 && sim_assertions == 1);
   // manual with an Apple profile and chip at 106: it ends, maximum until it drops below 100, then Apple again
   CHECK(!strcmp(ask("manual 0 0"), "ok\n"));
   wait_s(2);

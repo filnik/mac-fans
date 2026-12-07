@@ -2123,6 +2123,29 @@
         }
       }
     },
+    "Coming down: the chip has cooled." : {
+      "comment" : "The fans, with the process that made the heat still at work",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gehen herunter: Der Chip ist abgekühlt."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Baisse : la puce a refroidi."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scendono: il chip si è raffreddato."
+          }
+        }
+      }
+    },
     "Command" : {
       "localizations" : {
         "de" : {

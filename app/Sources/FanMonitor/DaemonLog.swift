@@ -102,13 +102,16 @@ enum DaemonLog {
         ("the SMC has not answered for a minute: reopening the connection", []),
         ("AppleSMC cannot be reopened: exiting, launchd restarts me", []),
         ("battery at %d %%: not keeping the Mac awake on battery", []),
-        ("%s, %s -> %s, rpm %s%s%s%s%s%s%s", [
+        ("%s, %s -> %s, rpm %s%s%s%s%s%s%s%s", [
             "average pending|average " + temperature, "sensors unreadable|reading " + temperature + #" \([A-Za-z0-9-]{4}\)"#, action,
             #"-?\d{1,6}(?:/-?\d{1,6}){1,9}"#, maybe(" (Apple keeps them higher: they stay with Apple)"), maybe(" (written)"),
             maybe(" (macOS does not give them up: they stay with Apple)", " (waiting for macOS to give them up)"),
             maybe(" (Power Nap: manual suspended)", " (Power Nap: moderate curve)"),
             maybe(" (quiet: manual suspended)", " (quiet: curve suspended)"),
-            maybe(" (the process behind the heat is still at work: holding)", " (the process behind the heat is done: coming down)"),
+            maybe(" (profile apple: coming down one level at a time before the fans go back to Apple)"),
+            maybe(
+                " (the process behind the heat is still at work: holding)", " (the process behind the heat is done: coming down)",
+                " (the process behind the heat is still at work, but the chip is cool: coming down)"),
         ]),
         ("the requirement for Fan Monitor cannot be read: only root can send commands", []),
         ("%s/client-requirement ignored: it must be a file that only root can write", [settingsFolder]),

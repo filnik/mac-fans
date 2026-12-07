@@ -3,7 +3,7 @@
 # 20 times faster, files in a temporary folder. Tests socket, commands, profiles, manual, Power Nap, ring files and a
 # second start; then the SMCs of the other Macs (M4 laptop with Ftst, M1 with one fan, MacBook Air without
 # fans, missing mode key, manual refused, Ftst that does not return to 0, sensors that turn off), quiet
-# during calls with a daemon that dies halfway, the way down with and without a responsible process ("descent"), the
+# during calls with a daemon that dies halfway, the way down with and without a responsible process, on a cool chip and after a profile change ("descent"), the
 # one-hour history carried over with a read and an allocation that fail ("ring") and with the daemon killed in the
 # middle ("ringkill", "ringkill2"), the power mode chosen by the user or changed by hand ("energy", then "energy2"
 # after the daemon died), the choice migrated from retired profiles across a stop and a restart, from the settings an older

@@ -174,11 +174,16 @@ enum DescentLine {
         return String(localized: "Holding while \(name) is busy.", comment: "The fans; the argument is a process, like java or Gradle daemon")
     }
 
-    /// While a step down is pending: slowly for a process still at work, sooner for one that is done.
+    /// While a step down is pending: slowly for a process still at work, sooner for one that is done or once the chip is cool.
     static func pending(_ descent: StatusV2.Descent?) -> String? {
-        guard let descent, descent.reason != .noProcess, let name = descent.process?.label else { return nil }
-        return descent.reason == .processBusy ? holding(descent)
-            : String(localized: "Slowing down: \(name) has finished.", comment: "The fans; the argument is a process, like java or Gradle daemon")
+        guard let descent, let name = descent.process?.label else { return nil }
+        switch descent.reason {
+        case .processBusy: return holding(descent)
+        case .processDone:
+            return String(localized: "Slowing down: \(name) has finished.", comment: "The fans; the argument is a process, like java or Gradle daemon")
+        case .chipCool: return String(localized: "Coming down: the chip has cooled.", comment: "The fans, with the process that made the heat still at work")
+        case .noProcess: return nil
+        }
     }
 }
 
@@ -257,6 +262,8 @@ struct PanelModel: Sendable, Equatable {
         let v2 = status?.v2
         let active = v2?.profile ?? .moderate
         let runsFans = status?.profileRunsFans ?? true
+        /// The Apple profile chosen with the fans up: they come down a level at a time whatever the average, then macOS has them.
+        let toApple = active.curve == nil && v2?.isDark != true ? String(localized: "This profile leaves them to macOS.") : nil
         let curve = status?.curve ?? (v2 == nil ? fallbackCurve : Profile.moderate.curve ?? fallbackCurve)
         // Older than this app: no `quiet`, no `service`, or a service of a lower version or build.
         let older = v2?.service.map { service in app.map(service.isOlder) ?? false } ?? true
@@ -449,7 +456,8 @@ struct PanelModel: Sendable, Equatable {
                     detail: String(localized: "The curve asks for \(speed(curve.rpm[applied])). fancurve never goes below Apple, so Apple keeps them."))
             } else if let downIn = status.downIn {
                 let left = max(0, downIn - (now.timeIntervalSince1970 - status.updated))
-                let below = Format.degrees(curve.thresholds[applied - 1] - curve.hysteresis)
+                // A cool chip lets go of the hold only while the average is under the first step.
+                let below = Format.degrees(curve.thresholds[v2?.descent?.reason == .chipCool ? 0 : applied - 1] - curve.hysteresis)
                 let clock = Format.clock(left)
                 let target = (status.downToRpm ?? 0) > 0 ? speed(status.downToRpm ?? 0) : nil
                 ladder.style = .orange
@@ -470,7 +478,7 @@ struct PanelModel: Sendable, Equatable {
                     card = StatusCard(
                         tone: .orange, icon: .timer,
                         title: target.map { String(localized: "Down to \($0) in \(clock)") } ?? String(localized: "Back to Apple in \(clock)"),
-                        detail: [DescentLine.pending(v2?.descent), String(localized: "The fans come down a level at a time while the average stays below \(below) °C.")]
+                        detail: [DescentLine.pending(v2?.descent), toApple ?? String(localized: "The fans come down a level at a time while the average stays below \(below) °C.")]
                             .compactMap(\.self).joined(separator: " "))
                 }
             } else {
@@ -488,12 +496,12 @@ struct PanelModel: Sendable, Equatable {
                     if applied == 1 {
                         let wait = Format.duration(reason == .processBusy ? curve.hold : curve.holdLast ?? curve.hold)
                         rule = String(localized: "Below \(below) °C for \(wait) the fans go back to Apple.")
-                    } else if reason == .noProcess {
+                    } else if reason == .noProcess || reason == .chipCool {
                         rule = String(localized: "Below \(below) °C the fans come down a level at a time: after \(hold), then every \(Format.duration(curve.stepSlow ?? step)).")
                     } else {
                         rule = String(localized: "Below \(below) °C the fans come down a level every \(reason == .processBusy ? hold : Format.duration(step)).")
                     }
-                    detail = (holding ?? band) + " " + rule
+                    detail = (holding ?? band) + " " + (toApple ?? rule)
                 } else {
                     // A fancurve that still comes down in one jump.
                     let slow = curve.holdFar.map {

@@ -57,6 +57,38 @@ struct DescentCardTests {
         #expect(last.card.detail == "The fans come down a level at a time while the average stays below 64 °C.")
     }
 
+    @Test func `a cool chip lets the fans come down with the process still at work and the card says so`() {
+        let pending: [String: Any] = ["average": 60.5, "down_in": 22.5, "down_to_rpm": 3200, "down_hold": 30]
+        let cool = panel(pending.merging(["descent": descent("chip_cool")]) { $1 })
+        #expect(cool.card.icon == .timer && cool.card.title == "Down to 3,200 rpm in 0:21")
+        #expect(cool.card.detail == "Coming down: the chip has cooled. The fans come down a level at a time while the average stays below 64 °C.")
+        let last = panel(["average": 60, "level": 1, "curve_level": 1, "target_rpm": 2500, "down_in": 61.5, "down_to_rpm": 0, "down_hold": 90,
+                          "descent": descent("chip_cool")])
+        #expect(last.card.title == "Back to Apple in 1:00")
+        #expect(last.card.detail == "Coming down: the chip has cooled. The fans come down a level at a time while the average stays below 64 °C.")
+        // With no step pending the fans wait as with nobody to name.
+        #expect(panel(["descent": descent("chip_cool")]).card.detail
+            == "Band 82–88 °C. Below 78 °C the fans come down a level at a time: after 3 min, then every 30 s.")
+        let read = Samples.status(Samples.v2(["descent": descent("chip_cool")]))?.v2?.descent
+        #expect(read?.reason == .chipCool && read?.process?.label == "Gradle daemon")
+    }
+
+    @Test func `the Apple profile chosen with the fans up says they come down and are then left to macOS`() {
+        // 20 s a level, nobody waited for (PROTOCOL.md, Profiles).
+        let apple: [String: Any] = ["profile": "apple", "profile_ac": "apple", "down_in": 16.5, "down_to_rpm": 3200, "down_hold": 20,
+                                    "descent": descent("no_process")]
+        let down = panel(apple)
+        #expect(down.card.icon == .timer && down.card.title == "Down to 3,200 rpm in 0:15")
+        #expect(down.card.detail == "This profile leaves them to macOS.")
+        let last = panel(apple.merging(["level": 1, "curve_level": 1, "target_rpm": 2500, "down_in": 11.5, "down_to_rpm": 0]) { $1 })
+        #expect(last.card.title == "Back to Apple in 0:10" && last.card.detail == "This profile leaves them to macOS.")
+        // Before the first step is counted.
+        #expect(panel(["profile": "apple", "profile_ac": "apple"]).card.detail == "Band 82–88 °C. This profile leaves them to macOS.")
+        // In Power Nap the Apple profile runs Moderate's curve: the average decides, as with Moderate.
+        #expect(panel(apple.merging(["dark": true]) { $1 }).card.detail
+            == "The fans come down a level at a time while the average stays below 78 °C.")
+    }
+
     @Test func `a step held only by the reading of the moment says so and counts nothing down`() {
         let held = panel(["average": 76.9, "down_in": 0, "down_to_rpm": 3200, "down_hold": 20, "descent": descent("process_done")])
         #expect(held.card.title == "Down to 3,200 rpm when the reading drops")

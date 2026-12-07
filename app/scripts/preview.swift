@@ -593,6 +593,7 @@ enum Preview {
             ("busy", "process_busy", [:]), ("done", "process_done", [:]),
             ("pending-done", "process_done", ["average": 76.9, "down_in": 12, "down_to_rpm": 3200, "down_hold": 20]),
             ("pending-busy", "process_busy", ["average": 76.9, "down_in": 131, "down_to_rpm": 3200, "down_hold": 180]),
+            ("pending-cool", "chip_cool", ["average": 60.5, "down_in": 22, "down_to_rpm": 3200, "down_hold": 30]),
             ("held-by-reading", "process_done", ["average": 76.9, "down_in": 0, "down_to_rpm": 3200, "down_hold": 20]),
             ("last-level", "no_process", ["average": 60, "level": 1, "curve_level": 1, "target_rpm": 2500,
                                           "down_in": 60, "down_to_rpm": 0, "down_hold": 90]),

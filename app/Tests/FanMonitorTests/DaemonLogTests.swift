@@ -42,6 +42,8 @@ private let daemonLines = [
     "06/12 09:06:20 average 80.0 °C, reading 81.0 °C (TVD0) -> automatic, rpm 3201/3190 (quiet: curve suspended)",
     "06/12 09:06:25 average 80.0 °C, reading 81.0 °C (TVD0) -> 4000 rpm, rpm 4012/3994 (the process behind the heat is still at work: holding)",
     "06/12 09:06:30 average 70.0 °C, reading 71.0 °C (TVD0) -> 3200 rpm, rpm 4012/3994 (the process behind the heat is done: coming down)",
+    "06/12 09:06:35 average 56.0 °C, reading 55.0 °C (TVD0) -> 4300 rpm, rpm 5000/5000 (written) (the process behind the heat is still at work, but the chip is cool: coming down)",
+    "06/12 09:06:40 average 80.0 °C, reading 81.0 °C (TVD0) -> 3200 rpm, rpm 4012/3994 (written) (profile apple: coming down one level at a time before the fans go back to Apple) (the process behind the heat is still at work: holding)",
     "06/12 09:07:00 cannot write /Library/Application Support/fancurve/settings (Read-only file system): after a restart the previous settings come back",
     "06/12 09:07:00 cannot write /var/run/fancurve.json (No space left on device): the Fan Monitor app will not see the state",
     "06/12 09:07:01 live sensors dropped to 12 (were 138): the SMC gives 0 on sensors that used to answer, reading not valid",
