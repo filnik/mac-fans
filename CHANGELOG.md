@@ -3,6 +3,9 @@
 What changed in each release of Fan Monitor, newest first. Downloads and the full notes are on
 [GitHub Releases](https://github.com/filnik/mac-fans/releases).
 
+Versions are 0.x while the app is young: the second number is for new behaviour, the third for fixes. The build number
+in each heading only goes up, and it is what Sparkle compares to offer an update.
+
 ## 0.1.4 (build 5), 7 Dec 2026
 
 - After Fan Monitor updates itself, it tells you with a notification, once per version. **Don't Show Again** on the

@@ -26,6 +26,10 @@ preflight → version → notes → release.sh → stop: commit + push (maintain
 - **gh acts as the repository's owner, filnik.** `gh auth status` names the active account. When it is another
   one, prefix every gh command with `GH_CONFIG_DIR=~/.config/gh-personal`.
 - **Never `--draft` or `--prerelease`.** The Sparkle feed goes through `releases/latest`, which skips both.
+- **Releases are immutable** (repository setting, on since 7 Dec 2026). Once published, a release's assets and its tag
+  can't be edited, replaced, deleted or moved, and a tag name can't be reused, even after the release is deleted.
+  Never `gh release upload --clobber`, `gh release delete-asset`, or a tag move after step 6. A bad release is fixed
+  by a new version, never by patching it. The notes text can still be edited.
 - **Never install or uninstall the cask on this Mac.** Its `uninstall` stops the real fan service; `brew audit`
   only downloads and checks.
 
@@ -77,6 +81,8 @@ scripts, refactors. Use this form:
 Needs a Mac with Apple Silicon and macOS 14 or later. Signed with a Developer ID and notarized by Apple. <the README's status line, if it still says the app is early>. More in the [README](https://github.com/filnik/mac-fans#readme) and the [FAQ](https://github.com/filnik/mac-fans/blob/main/docs/FAQ.md).
 ```
 
+The notes end with a **SHA-256** line, added in step 4 once the disk image exists (it can't be computed before).
+
 In 0.1.0, **Check for Updates…** sits in Settings › Service. When the previous version is 0.1.0, the update line
 names that place.
 
@@ -94,7 +100,12 @@ minutes. Wait for the notification without polling.
     - `length` is the disk image's size in bytes.
   - `spctl -a -t open --context context:primary-signature -v Fan-Monitor-<VERSION>.dmg` says `accepted` and
     `Notarized Developer ID`.
-  - Note the disk image's SHA-256.
+  - Compute the disk image's SHA-256 with `shasum -a 256 Fan-Monitor-<VERSION>.dmg` and end `notes-<VERSION>.md`
+    with a blank line and this line, which step 7 checks:
+
+    ```markdown
+    **SHA-256** (`Fan-Monitor-<VERSION>.dmg`): `<64 hex digits>`
+    ```
 
 ## 5. Stop: commit and push (maintainer)
 
@@ -119,7 +130,10 @@ From `app/dist/release/`, outside the sandbox:
 gh release create v<VERSION> Fan-Monitor-<VERSION>.dmg appcast.xml --target <full HEAD sha> --title "Fan Monitor <VERSION>" --notes-file notes-<VERSION>.md
 ```
 
-The tag goes on the commit the disk image was built from.
+The tag goes on the commit the disk image was built from. With assets, gh creates a draft, uploads both files and
+only then publishes (gh 2.102 documents it for immutable releases), so the published release holds them from the
+start; the notes already carry the SHA-256. If the command fails midway, it deletes its own draft: run it again.
+Nothing may touch the assets or the tag afterwards.
 
 ## 7. Check what users get
 
@@ -129,9 +143,11 @@ Outside the sandbox, in `$TMPDIR`, deleting the downloads afterwards:
   byte-for-byte the local `appcast.xml`;
 - `curl -sSL` of the appcast's URL gives the disk image with the same SHA-256, and `spctl` accepts the download as
   `Notarized Developer ID`;
+- the `SHA-256` line at the end of the published notes (`gh release view v<VERSION> --json body --jq .body`) equals
+  `shasum -a 256` of that download;
 - `https://github.com/filnik/mac-fans/releases/latest` redirects to `v<VERSION>`;
-- `gh release view v<VERSION> --json isDraft,isPrerelease,assets` shows a release that is neither a draft nor a
-  pre-release, with the disk image and `appcast.xml`.
+- `gh release view v<VERSION> --json isDraft,isPrerelease,isImmutable,assets` shows a release that is neither a
+  draft nor a pre-release, is immutable, and has the disk image and `appcast.xml`.
 
 ## 8. Homebrew cask
 
@@ -154,7 +170,7 @@ All three must pass. The tap's commit and push are the maintainer's, in the repo
 ## 9. Report
 
 In the maintainer's language:
-- the release link, the version and build, and the disk image's SHA-256;
+- the release link, the version and build, and the disk image's SHA-256 (the same as in the notes);
 - the checks of step 7;
 - how to update: **Check for Updates…** in the installed app's Settings (in 0.1.0, Settings › Service). From 0.1.2
   the updated app then updates the fan service by itself, whatever **Automatic updates** says. Coming from 0.1.1 or

@@ -11,6 +11,17 @@ from source, see [Building](docs/BUILDING.md). All documentation: [docs](docs/RE
 - The [design canvas](https://claude.ai/artifact/QnimyNPJvqD1SqAMrP2jaQ) shows every screen and state of Fan Monitor, light and dark, with notes on
   how each behaves. Start there before a change to the app's look; the maintainer keeps it in step with the app.
 
+## Outside contributions
+
+Issues are welcome, and so are reports from other Macs: the model, the macOS version and what the fans did help most.
+For a large change, open an issue before the pull request, so the work isn't wasted.
+
+A pull request must pass `./check.sh` and CI, and a change to the UI needs the design canvas rule above. A change
+that touches fan safety (what the daemon writes to the SMC, when it hands the fans back) gets extra scrutiny and may
+take longer. A pull request or a report written with an AI tool is fine if you have read and tested it, and say so.
+
+This is a one-person project, and the maintainer answers in spare time.
+
 ## Files
 
 | File | What it is |

@@ -1,0 +1,38 @@
+name: Feature request
+description: Something Fan Monitor could do that it doesn't.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check [the README](https://github.com/filnik/mac-fans#what-it-doesnt-do) and the
+        [FAQ](https://github.com/filnik/mac-fans/blob/main/docs/FAQ.md) first: some things are left out on purpose.
+
+        Fan Monitor is a one-person project and answers come in spare time. A problem described well helps more than a
+        solution.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem it solves
+      description: What you are trying to do, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you would like
+      description: How you imagine it working, if you have an idea. Optional.
+  - type: input
+    id: mac
+    attributes:
+      label: Mac
+      description: Apple menu › About This Mac, e.g. MacBook Pro 16-inch, M5 Pro.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      description: e.g. macOS 26.1.
+    validations:
+      required: true

@@ -24,11 +24,30 @@ For the maintainer. `app/scripts/release.sh` builds `app/dist/release/Fan Monito
    changes at the top of [`CHANGELOG.md`](../CHANGELOG.md).
 2. `cd app && swift test && scripts/release.sh`
 3. Try the disk image on another Mac or another user: drag to Applications, Install…, approve, Remove.
-4. Publish the disk image and `appcast.xml` together using the `gh release create` command the script prints.
-5. If the release changes what a screenshot shows, run `app/scripts/readme-images.sh` first and commit `docs/img`.
-6. Update the Homebrew cask, `Casks/fan-monitor.rb` in [filnik/homebrew-tap](https://github.com/filnik/homebrew-tap):
+4. Compute the disk image's SHA-256 (`shasum -a 256 app/dist/release/Fan-Monitor-<version>.dmg`) and end the release
+   notes with this line, in this form:
+
+   ```markdown
+   **SHA-256** (`Fan-Monitor-<version>.dmg`): `<digest>`
+   ```
+
+5. Publish the disk image and `appcast.xml` together with `gh release create v<version> <dmg> <appcast> --target
+   <sha> --title ... --notes-file ...`, the command the script prints plus `--target` and the notes.
+   Afterwards check that the digest in the published notes equals `shasum -a 256` of the downloaded disk image.
+6. If the release changes what a screenshot shows, run `app/scripts/readme-images.sh` first and commit `docs/img`.
+7. Update the Homebrew cask, `Casks/fan-monitor.rb` in [filnik/homebrew-tap](https://github.com/filnik/homebrew-tap):
    `version` and `sha256` of the published disk image, then `brew style` and `brew audit --cask --strict --online`.
    The app updates itself through Sparkle (`auto_updates true`), so the cask matters for new installs only.
+
+Releases are immutable (repository setting, on since 7 Dec 2026). Once published, a release's disk image, appcast
+and tag can't be changed, replaced, deleted or moved, and the tag name can't be used again. With assets,
+`gh release create` makes a draft, uploads them and then publishes, so the release is complete when it appears. A
+bad release is fixed by a new version, never by editing it; only the notes text can still be edited.
+
+Versions: `0.x` while the app is young, the second number for new behaviour and the third for fixes. The version
+(`VERSION`, `CFBundleShortVersionString`) names the tag and the disk image and is what people read. The build
+(`BUILD`, `CFBundleVersion`) is what Sparkle compares to decide an update is newer, and what the app compares with
+the fan service's build: it only goes up, by one at every release, and no script checks that it did.
 
 The release is tagged `v<version>` and its disk image is `Fan-Monitor-<version>.dmg`: the appcast points to
 `https://github.com/filnik/mac-fans/releases/download/v<version>/Fan-Monitor-<version>.dmg`.

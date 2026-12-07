@@ -771,7 +771,31 @@ enum Preview {
             write(hero(heroPanels, item: working.menu, scheme, scale: heroScale), to: folder.appendingPathComponent("hero-\(suffix).png"))
             write(menuStates(states, scheme), to: folder.appendingPathComponent("menu-bar-\(suffix).png"))
         }
+        if let icon = ProcessInfo.processInfo.environment["FAN_MONITOR_ICON"].flatMap({ NSImage(contentsOfFile: $0) }) {
+            write(socialPreview(panel: render(panel(working), .light, scale: 0.9), icon: icon), to: folder.appendingPathComponent("social-preview.png"))
+        }
         print("Rendered \((panels.count + 2) * 2) documentation images to \(folder.path)")
+    }
+
+    /// GitHub's social preview, 1280×640 px with the text and the panel inside the central 1200×600: the icon, the name and a
+    /// line of the README over the light hero's gradient, with the Overview panel at the right. `icon` is the app icon at 512 pt or more.
+    static func socialPreview(panel: NSBitmapImageRep, icon: NSImage) -> NSBitmapImageRep {
+        let size = NSSize(width: 1280, height: 640)
+        let text = srgb(0x1C1C1E), quiet = srgb(0x57606A)
+        panel.size = NSSize(width: panel.pixelsWide, height: panel.pixelsHigh)
+        return canvas(size, scale: 1) {
+            NSGradient(starting: srgb(0xFAD9BF), ending: srgb(0xE6C9E2))!.draw(in: NSRect(origin: .zero, size: size), angle: -90)
+            drawPanel(panel, at: NSPoint(x: 1240 - panel.size.width, y: (size.height - panel.size.height) / 2), .light)
+            icon.draw(in: NSRect(x: 80, y: 340, width: 170, height: 170), from: .zero, operation: .sourceOver, fraction: 1)
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = 6
+            NSAttributedString(string: "Fan Monitor", attributes: [.font: NSFont.systemFont(ofSize: 84, weight: .bold), .foregroundColor: text])
+                .draw(at: NSPoint(x: 76, y: 236))
+            NSAttributedString(
+                string: "A menu bar fan control for Apple Silicon Macs: the fans start earlier than macOS starts them, also in Power Nap.",
+                attributes: [.font: NSFont.systemFont(ofSize: 31, weight: .regular), .foregroundColor: quiet, .paragraphStyle: paragraph])
+                .draw(in: NSRect(x: 80, y: 80, width: 690, height: 140))
+        }
     }
 
     static func srgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
