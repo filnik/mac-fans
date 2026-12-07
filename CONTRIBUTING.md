@@ -92,7 +92,9 @@ A failed soak prints the directory containing its samples and native reports.
 GitHub runs `./check.sh --all` on a clean Apple Silicon Mac for every push to `main` and every pull request
 (`.github/workflows/ci.yml`), and a pull request needs it to pass before it is merged. CodeQL scans the C and Swift
 code on the same events and once a week (`codeql.yml`); its results are under **Security › Code scanning**.
-Dependabot opens pull requests for new versions of Sparkle and of the workflows' actions. Releases are not built
+Dependabot opens pull requests for new versions of Sparkle and of the workflows' actions. When GitHub finds no free Apple Silicon Mac and cancels a job before it starts,
+`retry.yml` runs it again, up to 3 attempts; a real failure on `main`, or 3 attempts with no Mac, opens an issue
+labelled `ci-alert`, which a later passing run closes. Releases are not built
 there: see [Releasing](docs/RELEASE.md).
 
 To measure the installed programs over a day, run `app/scripts/soak.sh 5 289 fan-memory.csv`. The arguments

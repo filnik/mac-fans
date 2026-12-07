@@ -1,0 +1,79 @@
+# GitHub sometimes finds no free Apple Silicon Mac and cancels a job before it starts ("not acquired by Runner").
+# This watches every CI and CodeQL run: such jobs run again, up to 3 attempts in all. A real failure on main, or 3
+# attempts with no Mac, opens an issue (or comments on the open one); that issue is the notification, so GitHub's own
+# Actions emails can stay off. A later run that passes closes it. It runs on Linux, which has no queue, and only reads
+# and reruns runs: it checks out no code.
+name: Retry and notify
+
+on:
+  workflow_run:
+    workflows: [CI, CodeQL]
+    types: [completed]
+
+permissions:
+  actions: write
+  issues: write
+
+jobs:
+  watch:
+    # Only the attempt a person started: later attempts are this job's own reruns, which it waits for itself.
+    if: github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+      NAME: ${{ github.event.workflow_run.name }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+      EVENT: ${{ github.event.workflow_run.event }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+      URL: ${{ github.event.workflow_run.html_url }}
+      DEFAULT: ${{ github.event.repository.default_branch }}
+    steps:
+      - name: Rerun the jobs that found no Mac, then notify
+        run: |
+          set -euo pipefail
+          title="$NAME fails on $DEFAULT"
+          watched=0; [ "$BRANCH" = "$DEFAULT" ] && [ "$EVENT" != pull_request ] && watched=1
+          issue() { gh issue list --state open --label ci-alert --json number,title \
+                      | jq -r --arg t "$title" '.[] | select(.title == $t) | .number' | head -1; }
+          notify() {
+            [ "$watched" = 1 ] || { echo "not main: the pull request shows it"; return; }
+            gh label create ci-alert --color B60205 --description "CI or CodeQL failing on main" 2>/dev/null || true
+            body="$1"$'\n\n'"Run: $URL"$'\n'"Commit: $SHA"
+            n="$(issue)"
+            if [ -n "$n" ]; then gh issue comment "$n" --body "$body"
+            else gh issue create --title "$title" --label ci-alert --body "$body"; fi
+          }
+          attempt=1
+          while :; do
+            jobs="$(gh api "repos/$GH_REPO/actions/runs/$RUN/attempts/$attempt/jobs?per_page=100")"
+            failed=0; nomac=0
+            for id in $(jq -r '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | .id' <<<"$jobs"); do
+              conclusion="$(jq -r --argjson id "$id" '.jobs[] | select(.id == $id) | .conclusion' <<<"$jobs")"
+              if gh api "repos/$GH_REPO/check-runs/$id/annotations" --jq '.[].message' | grep -q "not acquired by Runner"; then
+                nomac=$((nomac + 1))
+              elif [ "$conclusion" != cancelled ]; then
+                failed=$((failed + 1))
+              fi
+            done
+            echo "attempt $attempt: $failed failed, $nomac found no Mac"
+            if [ "$failed" -gt 0 ]; then
+              notify "**$NAME failed** (attempt $attempt of the run)."; exit 0
+            elif [ "$nomac" -gt 0 ] && [ "$attempt" -lt 3 ]; then
+              gh run rerun "$RUN" --failed
+              attempt=$((attempt + 1))
+              sleep 30
+              until [ "$(gh run view "$RUN" --attempt "$attempt" --json status --jq .status)" = completed ]; do sleep 60; done
+            elif [ "$nomac" -gt 0 ]; then
+              notify "**$NAME found no free Mac** on GitHub in 3 attempts: nothing was tested. Rerun it later from the run's page."; exit 0
+            else
+              # Passed, or only cancelled (a newer push replaced it): close the alert if this was main and it passed.
+              if [ "$watched" = 1 ] && [ "$(jq '[.jobs[] | select(.conclusion == "success")] | length' <<<"$jobs")" -gt 0 ] \
+                 && [ "$(jq '[.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")] | length' <<<"$jobs")" = 0 ]; then
+                n="$(issue)"; [ -z "$n" ] || gh issue close "$n" --comment "Passes again: $URL"
+              fi
+              exit 0
+            fi
+          done
