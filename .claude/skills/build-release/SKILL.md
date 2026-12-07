@@ -109,10 +109,11 @@ minutes. Wait for the notification without polling.
 
 ## 5. Stop: commit and push (maintainer)
 
-Show the release notes and give one command, ending the message with the attribution lines the session asks for:
+Show the release notes. Then write this one command, with the attribution lines the session asks for, to
+`<scratchpad>/approve.sh` with the Write tool, show it, and ask for `/approve` (CLAUDE.md, "Commits and pushes"):
 
 ```
-! cd <repo> && git add app/scripts/bundle.sh CHANGELOG.md && git commit -m "Version <VERSION>, build <BUILD>" -m "<attribution>" && git push
+cd <repo> && git add app/scripts/bundle.sh CHANGELOG.md && git commit -m "Version <VERSION>, build <BUILD>" -m "<attribution>" && git push
 ```
 
 Wait for the maintainer. Then check:
@@ -176,10 +177,11 @@ In the maintainer's language:
   the updated app then updates the fan service by itself, whatever **Automatic updates** says. Coming from 0.1.1 or
   earlier with automatic updates off, the new app still does it: the choice is the new app's.
 
-Give the tap's command, ending with the attribution lines:
+Write the tap's command, with the attribution lines, to `<scratchpad>/approve.sh` with the Write tool, show it, and
+ask for `/approve`:
 
 ```
-! cd ~/Documents/projects/homebrew-tap && git commit -am "fan-monitor <VERSION>" -m "<attribution>" && git push
+cd ~/Documents/projects/homebrew-tap && git commit -am "fan-monitor <VERSION>" -m "<attribution>" && git push
 ```
 
 Offer to read the logs after the update:

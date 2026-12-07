@@ -12,7 +12,7 @@ Read `README.md` and the user guide in `docs/guide/` for what it does, and `PROT
 The main session directs; agents do the work (the maintainer, 7 Dec 2026: keep the main session clean).
 - **Main session:** talks with the maintainer, decides, writes each agent's brief, checks what comes back (the diff
   stat, the few lines that prove it, the tests rerun), keeps the design canvas and memory current through their
-  agents, and gives the commit commands. It doesn't read whole files, logs or long outputs itself.
+  agents, and proposes the commits through `/approve`. It doesn't read whole files, logs or long outputs itself.
 - **Agents:** implementation, reviews, log and data analysis, research, renders, the canvas. Independent parts run in
   parallel, never two agents on the same files; model and effort follow the session's quota line (root or
   safety-critical code is the hard class).
@@ -159,7 +159,11 @@ How to run them:
 - No `sudo`, no SMC writes, no `pmset` or `launchctl` writes.
 - No killing processes, no CPU stress tests without asking.
 - The installed daemon runs his fans: don't touch it or the running app.
-- Commits and pushes are the owner's.
+- Commits and pushes are the owner's, through `/approve`:
+  - write the exact command to this session's `<scratchpad>/approve.sh` with the Write tool. A Bash heredoc that holds the commit trips the commit guard. Name the files in `git add`, end the message with the attribution lines, then push.
+  - show the command in the reply and ask for `/approve`. It runs only when he types it, and a proposal older than 30 minutes expires.
+  - if `/approve` says it can't push, give the same command as `! …`.
+  - one proposal at a time: a new `approve.sh` replaces the last.
 - Commit email: `1144077+filnik@users.noreply.github.com`.
 
 ## Tests
