@@ -6,6 +6,18 @@ What changed in each release of Fan Monitor, newest first. Downloads and the ful
 Versions are 0.x while the app is young: the second number is for new behaviour, the third for fixes. The build number
 in each heading only goes up, and it is what Sparkle compares to offer an update.
 
+## 0.1.6 (build 7), 8 Dec 2026
+
+- Automatic updates arrive by themselves: a check every 6 hours, and a downloaded update installs once the panel has
+  been closed for 2 minutes, with no call, no fans set by hand and the chip cool. Before, it installed only on quit.
+- **Quiet Fans**, a new switch under **By hand**, keeps the fans quiet at any time, also after **End Now**.
+- During a call the energy mode is lowered, never raised: High Power becomes Automatic, and a chip that still gets hot
+  puts the Mac in Low Power until the call ends, instead of spinning the fans up. **Max cooling** still applies. The
+  previous mode comes back afterwards, also after a restart.
+- When a call seems over, Fan Monitor asks: **Stay Quiet** or **Back to Normal**, back to normal by itself after 10 s.
+- Two calls with more than 15 seconds between them are no longer taken for one, also with the panel closed.
+- A tortoise beside the temperature in the menu bar shows that the fans are kept quiet.
+
 ## 0.1.5 (build 6), 7 Dec 2026
 
 - The fans no longer start for a single hot reading: they leave macOS's control once the average stays at the
