@@ -10,19 +10,21 @@ on:
     inputs:
       runner:
         description: The macOS image to run on (to compare queue times and toolchains)
-        default: macos-26
+        default: macos-15
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}-${{ github.event_name }}-${{ inputs.runner || 'macos-26' }}  # a run started by hand never cancels a push's
+  group: ci-${{ github.ref }}-${{ github.event_name }}-${{ inputs.runner || 'macos-15' }}  # a run started by hand never cancels a push's
   cancel-in-progress: true
 
 jobs:
   check:
     name: check.sh --all
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    # macos-15, not macos-26: GitHub has far more of them. In Dec 2026 a macos-15 job started within seconds, while
+    # a macos-26 one waited 10-15 minutes or found no Mac at all. The newest Xcode 26 is selected below.
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,7 +33,7 @@ jobs:
           persist-credentials: false
       - name: Toolchain
         run: |
-          # The newest Xcode 26 on the image: macos-15's default is Xcode 16, older than the maintainer's.
+          # The newest Xcode 26 on the image: macos-15's default is Xcode 16. Code must build with it (26.3 in Dec 2026).
           xcode="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)"
           [ -z "$xcode" ] || sudo xcode-select -s "$xcode"
           sw_vers

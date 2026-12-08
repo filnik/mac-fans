@@ -36,8 +36,10 @@ enum RingBuilder {
                 continue
             }
             let name = Array(entries[index].name.utf8.prefix(31))
-            record += name + [UInt8](repeating: 0, count: 32 - name.count) + bytes(entries[index].watts) + bytes(Float(50))
-                + bytes(Float(512)) + bytes(entries[index].count) + [0, 0]
+            // Three statements, not one: Xcode 26.3's compiler gives up on the whole chain.
+            record += name + [UInt8](repeating: 0, count: 32 - name.count)
+            record += bytes(entries[index].watts) + bytes(Float(50)) + bytes(Float(512))
+            record += bytes(entries[index].count) + [0, 0]
         }
         return record
     }

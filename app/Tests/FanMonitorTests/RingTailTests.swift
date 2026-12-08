@@ -61,7 +61,8 @@ struct RingTailTests {
             folder.write(data)
             #expect(ring.read(folder))
             #expect(ring.records == RingFile.temps(data, magic: "FT5S"), "at \(count)")
-            #expect(ring.records.map(\.time) == (count - min(count, 4)..<count).map { 1000 + Double($0) * 5 }, "at \(count)")
+            let times: [Double] = (count - min(count, 4)..<count).map { 1000 + Double($0) * 5 }  // typed: Xcode 26.3
+            #expect(ring.records.map(\.time) == times, "at \(count)")
         }
         #expect(ring.fullReads == 1)
     }
