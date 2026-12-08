@@ -6,6 +6,15 @@ What changed in each release of Fan Monitor, newest first. Downloads and the ful
 Versions are 0.x while the app is young: the second number is for new behaviour, the third for fixes. The build number
 in each heading only goes up, and it is what Sparkle compares to offer an update.
 
+## 0.1.7 (build 8), 8 Dec 2026
+
+- A new call no longer keeps a Low Power left over from the previous one when macOS is slow to change the energy mode.
+- A Low Power you turned off for one power source no longer moves to the other one when you plug in or unplug.
+- The question at the end of a call is no longer asked when the fan service had already ended the quiet, for example
+  after it restarted.
+- Settings › Energy says the call holds Automatic only once macOS has switched to it.
+- Clearer logs for **Report a Problem…**: why the quiet of a call ended.
+
 ## 0.1.6 (build 7), 8 Dec 2026
 
 - Automatic updates arrive by themselves: a check every 6 hours, and a downloaded update installs once the panel has
