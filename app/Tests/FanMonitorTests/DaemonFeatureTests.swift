@@ -152,6 +152,16 @@ struct EnergyModeSettingsTests {
         #expect(refused[0] == EnergyRow(source: .ac, mode: 0, choice: 2, caption: nil))
     }
 
+    @Test func `a call says Automatic only once macOS reports Automatic on that source`() {
+        let call: [String: Any] = ["quiet": ["active": true, "until": 1_764_680_150.0], "reason": "quiet", "level": 0, "target_rpm": 0]
+        let override: [String: Any] = ["ac": ["by": "quiet", "after": 2, "mode": 0], "battery": NSNull()]
+        let kept = rows(call.merging(["energy_mode": mode(ac: 2), "energy_override": override]) { $1 })
+        #expect(kept[0] == EnergyRow(source: .ac, mode: 2, choice: 2, caption: nil))
+        let applying = rows(call.merging(["energy_mode": mode(ac: 2), "energy_override": override,
+                                          "energy_mode_pending": ["ac": 0, "battery": NSNull()]]) { $1 })
+        #expect(applying[0].caption == "Applying Automatic…")
+    }
+
     @Test func `the call releases an external change`() {
         // A call that let go says nothing: the mode is simply the one set.
         let call = rows(["energy_mode": mode(ac: 1), "energy_override": ["ac": ["by": "quiet", "after": 1, "released": true], "battery": NSNull()]])

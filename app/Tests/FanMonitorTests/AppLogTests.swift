@@ -160,6 +160,30 @@ struct CallLogTests {
         #expect(lines([.send("quiet 150")], .held, .held, .clock) == ["quiet renewed for 150 s"])
     }
 
+    @Test func `the log gives the real cause of a quiet that ends or a question that ends`() {
+        func why(_ reason: CallQuiet.Reason, _ effects: [CallQuiet.Effect], _ before: CallQuiet.Phase, _ after: CallQuiet.Phase) -> [String] {
+            CallLog.lines(effects, from: before, to: after, cause: .clock, setting: .always, reason: reason).map(\.text)
+        }
+        #expect(why(.leaseOver, [.send("quiet off")], .quiet, .idle)
+            == ["quiet ended: the microphone has been free for 15 s and the lease ran out"])
+        #expect(why(.serviceGone, [.send("quiet off")], .quiet, .idle)
+            == ["quiet ended: the microphone has been free for 15 s and the fan service is gone"])
+        #expect(why(.notReported, [.send("quiet off")], .quiet, .idle)
+            == ["quiet ended: the microphone has been free for 15 s and the fan service no longer reports quiet"])
+        #expect(why(.newCall, [.withdraw, .send("quiet 150")], .confirming, .quiet)
+            == ["question withdrawn: a new call started as the question ran out, During calls is Always", "quiet renewed for 150 s"])
+        #expect(why(.sameCall, [.withdraw], .confirming, .quiet)
+            == ["question withdrawn: the microphone is in use again, the same call goes on"])
+    }
+
+    @Test func `a command the full queue drops is logged once and then counted`() {
+        let first = ClientLog.droppedLine(.first, verb: "quiet", limit: 64)
+        #expect(first == "command queue full (64 waiting, fancurve slow or gone): dropped the oldest, a quiet")
+        #expect(ClientLog.droppedLine(.quiet, verb: "quiet", limit: 64) == nil)
+        #expect(ClientLog.droppedLine(.reminder(count: 30, seconds: 600), verb: "manual", limit: 64)
+            == "command queue still full: 30 more dropped in 10 min, the last a manual")
+    }
+
     @Test func `the Quiet Fans switch says whether the quiet ends with the call`() {
         #expect(lines([.send("quiet 150")], .idle, .held, .control(on: true)) == ["quiet asked for 150 s: Quiet Fans turned on, until turned off"])
         #expect(lines([.send("quiet 150")], .declined, .quiet, .control(on: true))

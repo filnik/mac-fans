@@ -113,7 +113,8 @@ shows as pending, and if macOS refuses a mode, Settings says so.
 - A profile changes the fans only; switching profile leaves the energy mode alone.
 - During a quiet call `fancurve` keeps the mode on the power source in use no higher than Automatic, and Low Power if
   the chip gets hot, and puts your mode back after. Settings says **Automatic for the call** or **Low Power for the
-  call**, and what comes back when it ends.
+  call**, and what comes back when it ends, once macOS reports that mode on that source (until then it says it is
+  applying, or says nothing).
 - High Power mode uses the fans for performance, not cooling: in tests the chip stayed around 102 °C even with the
   fans at maximum. Choose **Apple** to let macOS set the fan speed, or a curve to use its speeds in this energy mode.
 

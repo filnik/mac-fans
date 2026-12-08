@@ -117,7 +117,7 @@ struct CallEndTests {
         }
         var machine = slept()
         #expect(machine.step(use: nil, setting: .ask, available: true, now: 3615) == [off])
-        #expect(machine.phase == .idle)
+        #expect(machine.phase == .idle && machine.reason == .leaseOver)
         // With the lease still running the question is asked as before.
         var awake = quiet()
         _ = awake.step(use: chrome, setting: .ask, available: true, now: 60)
@@ -126,7 +126,45 @@ struct CallEndTests {
         // Without fancurve there is nothing to ask about either.
         var gone = quiet()
         _ = gone.step(use: nil, setting: .ask, available: false, now: 30)
-        #expect(gone.step(use: nil, setting: .ask, available: false, now: 45) == [off] && gone.phase == .idle)
+        #expect(gone.step(use: nil, setting: .ask, available: false, now: 45) == [off] && gone.phase == .idle && gone.reason == .serviceGone)
+    }
+
+    @Test func `a quiet fancurve no longer reports ends instead of asking about the end of the call`() {
+        // A daemon restart or a Repair mid-call: fancurve has dropped the quiet, and asking would start a new one.
+        var machine = quiet()
+        _ = machine.step(use: nil, setting: .ask, available: true, reported: false, now: 30)
+        #expect(machine.step(use: nil, setting: .ask, available: true, reported: false, now: 45) == [off])
+        #expect(machine.phase == .idle && machine.reason == .notReported)
+        // Reported, the question is asked as before; a busy microphone is no end whatever fancurve says.
+        var asked = quiet()
+        _ = asked.step(use: nil, setting: .ask, available: true, reported: true, now: 30)
+        #expect(asked.step(use: nil, setting: .ask, available: true, reported: true, now: 45) == [.confirm, shortLease])
+        var busy = quiet()
+        #expect(busy.step(use: chrome, setting: .ask, available: true, reported: false, now: 45).isEmpty && busy.phase == .quiet)
+    }
+
+    @MainActor
+    @Test func `the controller keeps what fancurve reported and ends the quiet without asking`() {
+        final class Detector: CallDetecting {
+            var onChange: (@MainActor (MicrophoneReading) -> Void)?
+            func start(onChange: @escaping @MainActor (MicrophoneReading) -> Void) { self.onChange = onChange; onChange(.free) }
+            func refresh() {}
+        }
+        final class Box: @unchecked Sendable { var now: TimeInterval = 0; var sent: [CallQuiet.Effect] = [] }
+        let box = Box()
+        let detector = Detector()
+        let controller = CallController(detector: detector, setting: .always, clock: { box.now }, sleep: { _ in try? await Task.sleep(for: .seconds(3600)) },
+                                        perform: { box.sent.append($0) })
+        controller.start()
+        controller.tick(available: true, reported: true)
+        detector.onChange?(.use(chrome))
+        #expect(box.sent == [lease])
+        box.now = 30
+        detector.onChange?(.free)
+        controller.tick(available: true, reported: false)
+        box.now = 45
+        controller.tick(available: true, reported: false)
+        #expect(box.sent == [lease, off] && controller.machine.phase == .idle)
     }
 
     @Test func `a question that runs out as a new call starts quiet renews instead of ending and starting`() {
@@ -136,9 +174,15 @@ struct CallEndTests {
         // Ask: the question ran out, the call before is over, and the new call is asked about.
         var ask = confirming()
         #expect(ask.step(use: chrome, setting: .ask, available: true, now: 60) == [.withdraw, off, .ask(app: "Google Chrome")])
+        #expect(machine.reason == .newCall)
         // Without fancurve nothing is renewed.
         var gone = confirming()
         #expect(gone.step(use: chrome, setting: .always, available: false, now: 60) == [.withdraw, off])
+        #expect(gone.reason == .noAnswer)
+        // The microphone back within the question's time is the same call.
+        var same = confirming()
+        _ = same.step(use: chrome, setting: .always, available: true, now: 50)
+        #expect(same.reason == .sameCall)
     }
 
     @Test func `the step is due at the end of the grace and at the end of the question`() {

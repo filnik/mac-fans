@@ -55,6 +55,13 @@ struct CallQuiet: Sendable, Equatable {
         case send(String)
     }
 
+    enum Reason: Sendable, Equatable {
+        /// The microphone was free past the grace, but fancurve is not running, no longer reports quiet, or its lease ran out.
+        case serviceGone, notReported, leaseOver
+        /// The question at the end of a call: the microphone came back, a new call started as it ran out, nobody answered.
+        case sameCall, newCall, noAnswer
+    }
+
     /// A call is over once the microphone has been free this long: a short drop doesn't flip everything.
     static let grace: TimeInterval = 15
     /// How long the question at the end of a call waits for an answer before everything goes back.
@@ -76,6 +83,8 @@ struct CallQuiet: Sendable, Equatable {
     private(set) var confirmUntil: TimeInterval?
     /// The microphone was in use, or could not be read, at the last step.
     private var busy = false
+    /// Why the last `step` ended or moved the quiet, where the phases alone don't say (see `CallLog`).
+    private(set) var reason: Reason?
     /// The quiet was turned on with Quiet Fans during a call: During calls governs a quiet started for a call, not this one.
     private var byHand = false
 
@@ -91,9 +100,11 @@ struct CallQuiet: Sendable, Equatable {
         }
     }
 
-    /// `available`: fancurve is running and knows `quiet`. `now` in seconds, from a clock that also counts sleep.
+    /// `available`: fancurve is running and knows `quiet`; `reported`: it says quiet is on (true when not known: a
+    /// quiet fancurve dropped by itself, after a restart for one, is not asked about). `now` in seconds, from a clock that also counts sleep.
     /// `unknown`: the microphone could not be read, which keeps a call going and its quiet renewed, and starts none.
-    mutating func step(use: MicrophoneUse?, unknown: Bool = false, setting: CallSetting, available: Bool, now: TimeInterval) -> [Effect] {
+    mutating func step(use: MicrophoneUse?, unknown: Bool = false, setting: CallSetting, available: Bool, reported: Bool = true, now: TimeInterval) -> [Effect] {
+        reason = nil
         let busy = use != nil || unknown
         self.busy = busy
         // Measured before a busy reading clears it: a free spell no tick fell into still counts.
@@ -117,14 +128,16 @@ struct CallQuiet: Sendable, Equatable {
         case .quiet:
             // A question no step was there to ask would have run out already: after a sleep, for one.
             let lapsed = freeFor >= Self.grace + Self.confirmFor
+            let gone: Reason? = !over || busy ? nil : !available ? .serviceGone : !reported ? .notReported : now >= leaseEnd ? .leaseOver : nil
             if lapsed, use != nil, setting == .always, available {
                 // A new call that starts quiet at once: one renewal, not an end followed by a start.
                 byHand = false
                 app = use?.app
                 effects += renew(now, force: true)
-            } else if (setting == .off && !byHand) || lapsed || (over && !busy && (!available || now >= leaseEnd)) {
-                // The last case: a sleep outlasted the lease (fancurve has put everything back) or fancurve is gone, so
-                // there is nothing left to ask about, and asking would start a new quiet.
+            } else if (setting == .off && !byHand) || lapsed || gone != nil {
+                // The last case: a sleep outlasted the lease, fancurve is gone or no longer reports quiet (it has put
+                // everything back), so there is nothing left to ask about, and asking would start a new quiet.
+                reason = gone
                 phase = .idle
                 effects.append(.send(DaemonClient.quietOff))
             } else if over, !busy {
@@ -144,15 +157,18 @@ struct CallQuiet: Sendable, Equatable {
                 confirmUntil = nil
                 byHand = false
                 app = use?.app
+                reason = .newCall
                 effects.append(.withdraw)
                 effects += renew(now, force: true)
             } else if (setting == .off && !byHand) || timedOut {
+                reason = .noAnswer
                 phase = .idle
                 effects += [.withdraw, .send(DaemonClient.quietOff)]
             } else if busy {
                 // The microphone is back within the question's time: the same call goes on.
                 phase = .quiet
                 confirmUntil = nil
+                reason = .sameCall
                 effects.append(.withdraw)
                 effects += renew(now, force: true)
             }
@@ -295,6 +311,7 @@ final class CallController {
     private let perform: (CallQuiet.Effect) -> Void
     private let sleep: @Sendable (TimeInterval) async -> Void
     private var available = false
+    private var reported = true
     private var refreshedAt = -Double.infinity
     private var started = false
     private var alarm: Task<Void, Never>?
@@ -333,8 +350,9 @@ final class CallController {
 
     /// From the app's own tick: `available` says whether fancurve is there and knows `quiet`, `reported` whether it
     /// says quiet is on.
-    func tick(available: Bool, reported: Bool = false) {
+    func tick(available: Bool, reported: Bool = true) {
         self.available = available
+        self.reported = reported
         if resuming, available {
             resuming = false
             // A held quiet the last run left: still on in fancurve, it goes on being renewed; otherwise it is forgotten.
@@ -390,14 +408,14 @@ final class CallController {
 
     private func step(_ cause: CallLog.Cause) {
         let use = use
-        let (unknown, setting, available, now) = (reading == .unknown, setting, available, clock())
-        run(cause, use: use) { $0.step(use: use, unknown: unknown, setting: setting, available: available, now: now) }
+        let (unknown, setting, available, reported, now) = (reading == .unknown, setting, available, reported, clock())
+        run(cause, use: use) { $0.step(use: use, unknown: unknown, setting: setting, available: available, reported: reported, now: now) }
     }
 
     private func run(_ cause: CallLog.Cause, use: MicrophoneUse? = nil, _ change: (inout CallQuiet) -> [CallQuiet.Effect]) {
         let before = machine.phase
         let effects = change(&machine)
-        for line in CallLog.lines(effects, from: before, to: machine.phase, cause: cause, setting: setting, use: use) {
+        for line in CallLog.lines(effects, from: before, to: machine.phase, cause: cause, setting: setting, use: use, reason: machine.reason) {
             if line.routine {
                 AppLog.calls.info("\(line.text, privacy: .public)")
             } else {
@@ -445,9 +463,20 @@ enum CallLog {
 
     static let over = "the microphone has been free for \(Int(CallQuiet.grace)) s"
 
+    static func text(_ reason: CallQuiet.Reason) -> String {
+        switch reason {
+        case .serviceGone: "the microphone has been free for \(Int(CallQuiet.grace)) s and the fan service is gone"
+        case .notReported: "the microphone has been free for \(Int(CallQuiet.grace)) s and the fan service no longer reports quiet"
+        case .leaseOver: "the microphone has been free for \(Int(CallQuiet.grace)) s and the lease ran out"
+        case .sameCall: "the microphone is in use again, the same call goes on"
+        case .newCall: "a new call started as the question ran out, During calls is Always"
+        case .noAnswer: "no answer in \(Int(CallQuiet.confirmFor)) s"
+        }
+    }
+
     static func lines(
         _ effects: [CallQuiet.Effect], from before: CallQuiet.Phase, to after: CallQuiet.Phase, cause: Cause,
-        setting: CallSetting, use: MicrophoneUse? = nil
+        setting: CallSetting, use: MicrophoneUse? = nil, reason: CallQuiet.Reason? = nil
     ) -> [Line] {
         let why = switch cause {
         case .endNow: "End Now"
@@ -457,8 +486,7 @@ enum CallLog {
         case .control(let on): on ? "Quiet Fans turned on" : "Quiet Fans turned off"
         case .resume: "the quiet held until turned off is still on"
         case .microphone, .clock:
-            before != .confirming ? over : after == .quiet ? "the microphone is in use again, the same call goes on"
-                : "no answer in \(Int(CallQuiet.confirmFor)) s"
+            reason.map(text) ?? (before != .confirming ? over : after == .quiet ? text(.sameCall) : text(.noAnswer))
         }
         var lines: [Line] = []
         if before == .declined, after != .declined, cause != .control(on: true) {

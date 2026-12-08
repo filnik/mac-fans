@@ -149,9 +149,9 @@ struct EnergyRow: Sendable, Equatable {
         if let owner = v2.energyOverride?.owner(of: source) {
             row.choice = owner.choice ?? owner.after
             let after = name(owner.after)
-            // Low Power is claimed only once macOS reports it on this source: until then the applying or error text speaks.
+            // A mode is claimed only once macOS reports it on this source: until then the applying or error text speaks.
             if owner.mode != 1 {
-                row.caption = String(localized: "Automatic for the call. \(after) when it ends.")
+                if mode == 0 { row.caption = String(localized: "Automatic for the call. \(after) when it ends.") }
             } else if mode == 1 {
                 row.caption = String(localized: "Low Power for the call. \(after) when it ends.")
             }

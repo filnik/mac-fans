@@ -294,8 +294,28 @@ enum ClientLog {
         return say
     }
 
+    private static let drops = OSAllocatedUnfairLock(initialState: FailureRun<String>(every: 600))
+
+    /// The line for a command the full queue dropped (the oldest, `limit` waiting): the first of a run, then a count every
+    /// ten minutes; nil in between.
+    static func droppedLine(_ say: FailureRun<String>.Say, verb: String, limit: Int) -> String? {
+        switch say {
+        case .first: "command queue full (\(limit) waiting, fancurve slow or gone): dropped the oldest, a \(verb)"
+        case .reminder(let count, let seconds): "command queue still full: \(count) more dropped in \(Int(seconds / 60)) min, the last a \(verb)"
+        case .quiet: nil
+        }
+    }
+
+    static func dropped(_ request: String, limit: Int, now: Double = ProcessInfo.processInfo.systemUptime) {
+        let say = drops.withLock { $0.failed("queue", now: now) }
+        if let line = droppedLine(say, verb: verb(request), limit: limit) { AppLog.daemon.error("\(line, privacy: .public)") }
+    }
+
     /// A command went through: ends a run of failed ones with its totals.
     static func commandWent(now: Double = ProcessInfo.processInfo.systemUptime) {
+        if let summary = drops.withLock({ $0.succeeded(now: now) }) {
+            AppLog.daemon.notice("fancurve takes commands again after \(summary.total, privacy: .public) dropped from a full queue in \(Int(summary.seconds), privacy: .public) s")
+        }
         guard let summary = failures.withLock({ $0.succeeded(now: now) }) else { return }
         AppLog.daemon.notice("commands go through again after \(summary.total, privacy: .public) failures in \(Int(summary.seconds), privacy: .public) s")
     }

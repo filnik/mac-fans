@@ -1181,12 +1181,30 @@ static void test_quiet(void) {
   wait_s(8);
   CHECK(access(RUN_DIR "/pm_hang_write", F_OK) && has("\"energy_mode\":{\"ac\":1,") && has(QUIET_OFF));
   CHECK(strstr(settings_file(), "saved_powermode_ac=2\n") && strstr(status, "call_powermode_ac=1\n"));
+  // (8 Dec) and the new quiet's own write of Automatic times out too: the leftover Low Power is still not the user's,
+  // so the status keeps saying Automatic and the next read writes it again
+  fclose(fopen(RUN_DIR "/pm_hang_write", "w"));
   CHECK(!strcmp(ask("quiet 150"), "ok\n"));
-  wait_s(5);
+  wait_s(8);
+  CHECK(access(RUN_DIR "/pm_hang_write", F_OK) && has("\"energy_mode\":{\"ac\":1,") && has("\"after\":2,\"released\":false,\"mode\":0}"));
+  wait_s(65);
   CHECK(quiet_is("quiet", 0, 0) && has("\"low_power_since\":null}") && has("\"after\":2,\"released\":false,\"mode\":0}"));
   CHECK(!strcmp(ask("quiet off"), "ok\n"));
   wait_s(5);
   CHECK(quiet_is("curve", 2, 0) && has(QUIET_OFF) && strstr(settings_file(), "saved_powermode_ac=-1\n") && strstr(status, "call_powermode_ac=-1\n"));
+  // 6e. (8 Dec) the user turns the step down on the charger (High Power in System Settings) and unplugs before the next
+  // read: the battery the Mac moves to does not inherit the step, whichever source is in use when the read sees it
+  CHECK(!strcmp(ask("quiet 150"), "ok\n"));
+  wait_s(4);
+  sim_temp = 101; wait_s(5); sim_temp = 50; wait_s(5);
+  CHECK(quiet_is("quiet", 1, 0) && has("\"low_power_since\":18"));
+  pm_set("2\n"); sim_battery = 1; wait_s(7);
+  CHECK(has("\"power_source\":\"battery\"") && quiet_is("quiet", 2, 0) && has("\"low_power_since\":null}"));
+  CHECK(logged("quiet: power mode (battery) from Automatic to Low Power") == 1);  // still only the one of 6c
+  sim_battery = 0; wait_s(7);
+  CHECK(!strcmp(ask("quiet off"), "ok\n"));
+  sim_temp = 77; wait_s(70);
+  CHECK(quiet_is("curve", 2, 0) && has(QUIET_OFF) && strstr(settings_file(), "saved_powermode_ac=-1\nsaved_powermode_battery=-1\n"));
   // 7. charger unplugged in quiet (battery: moderate profile, Low Power set by hand): the charger goes straight
   // back as it was; the battery keeps its Low Power (8 Dec: a call never raises performance; it used to go to
   // Automatic with its mode saved), so nothing is saved for it; at the end the charger's mode comes back too
@@ -1306,8 +1324,8 @@ static void test_quiet2(pthread_t th) {
     on += r[12] == 8; off += r[12] == 9; expired += r[12] == 9 && r[14] == 1;
   }
   printf("quiet: %d starts, %d ends (%d by expiry)\n", on, off, expired);
-  // the quiet of point 12 has no end: the daemon died. (8 Dec) Four more since points 6b, 6c and 6d: it was 10 and 9
-  CHECK(on == 14 && off == 13 && expired == 2);
+  // the quiet of point 12 has no end: the daemon died. (8 Dec) Five more since points 6b, 6c, 6d and 6e: it was 10 and 9
+  CHECK(on == 15 && off == 14 && expired == 2);
 }
 
 // Energy commands, call overrides and changes made directly in macOS.

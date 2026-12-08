@@ -66,7 +66,8 @@ final class MonitorStore {
     static let heldKey = "quietHeld"
     /// Commands go to fancurve one at a time, in the order they were sent: the exchange itself runs off the main thread.
     @ObservationIgnored private let outbox: AsyncStream<String>.Continuation
-    /// Commands waiting while fancurve is slow or gone; the oldest are dropped past this (one is sent a minute, or on a click).
+    /// Commands waiting while fancurve is slow or gone; past this the oldest is dropped, and logged (`ClientLog.dropped`).
+    /// One is sent a minute, or on a click: it takes a fancurve hung for an hour to reach it.
     static let outboxLimit = 64
 
     private nonisolated static func readSMC(_ sensors: Bool) async -> SMCSample {
@@ -300,7 +301,9 @@ final class MonitorStore {
     }
 
     /// Queues a command: see `outbox`.
-    private func send(_ request: String) { outbox.yield(request) }
+    private func send(_ request: String) {
+        if case .dropped(let oldest) = outbox.yield(request) { ClientLog.dropped(oldest, limit: Self.outboxLimit) }
+    }
 
     /// Sends a command, then reads the status again until fancurve has written a new one (it applies the command in its
     /// next cycle, up to about a second later), for 3 s at most. The next command does not wait for that.

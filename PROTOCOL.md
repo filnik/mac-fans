@@ -167,9 +167,12 @@ and nothing about it is written to the settings, except the energy mode it found
   (a renewal replaces the deadline, shorter or longer; the app goes back to 150 s as soon as the question is answered
   or the call goes on); when nobody renews (the app quit or crashed), the daemon ends it by itself at the deadline and puts everything
   back. A daemon restart forgets it: the next renewal starts it again. The app sends its commands one at a time, in
-  the order of the steps that made them. It keeps when the lease it gave runs out: if a sleep outlasted it, the app
-  ends the call's quiet with `quiet off` instead of asking whether the call is over, since that question would start
-  a new quiet. A quiet it holds until turned off (Stay Quiet, Quiet Fans with no call) is saved in the app's
+  the order of the steps that made them, through a queue of at most 64: past that the oldest waiting command is
+  dropped and logged (one line, then a count every 10 minutes). A fancurve that hangs holds each command up to about
+  6.5 s, so the queue waits behind it: that is accepted, since order matters more than latency and a hung fancurve is
+  rare. It keeps when the lease it gave runs out: if a sleep outlasted it, or fancurve no longer
+  reports `quiet.active` (it restarted or was repaired mid-call), the app ends the call's quiet with `quiet off`
+  instead of asking whether the call is over, since that question would start a new quiet. A quiet it holds until turned off (Stay Quiet, Quiet Fans with no call) is saved in the app's
   preferences; after a relaunch the app renews it while `quiet.active` is still true, and forgets it otherwise.
 - **Fans.** The curve and manual mode are suspended and the fans are with Apple. What leads to maximum still does:
   max cooling (≥ 105 °C twice, until < 100 °C) and 3 failed readings go to max as without quiet, with every
@@ -188,13 +191,14 @@ and nothing about it is written to the settings, except the energy mode it found
   Power on a source it keeps it until quiet ends. The other source can be changed immediately. Switching fan
   profiles leaves both choices alone. A change made directly in System Settings during the call releases that
   source for the rest of the lease. A Low Power that the call before left on the source, because the write that
-  puts the saved mode back has not gone through yet, is not kept by a new call: the saved mode decides (a daemon
-  restart is not that case: the call it renews keeps its own Low Power). Quiet fan control continues. On a Mac without `powermode` only the fans part
+  puts the saved mode back has not gone through yet, is not kept by a new call: the saved mode decides, until a read
+  shows it gone or the new call chooses Low Power itself, also when the new call's own write of Automatic times out
+  (a daemon restart is not that case: the call it renews keeps its own Low Power). Quiet fan control continues. On a Mac without `powermode` only the fans part
   applies.
 - **Low Power step.** Awake, when the average reaches 90 °C or one reading reaches 100 °C, the call's mode becomes
   Low Power instead of the fans getting louder: on the source in use, and on the one the Mac switches to, until
   quiet ends, unless the user released the source that held it (a change in System Settings): the step then ends,
-  and the other source does not inherit it. The fans stay with Apple, and max cooling still goes to maximum on top of it. A renewal keeps it, the
+  and the other source does not inherit it, also when the Mac moves to it before the next read. The fans stay with Apple, and max cooling still goes to maximum on top of it. A renewal keeps it, the
   next lease starts without it. It is not taken on a released source, on one without `powermode`, or where the
   call already holds Low Power. `quiet.low_power_since` shows it.
 - It requires write access (see Socket); a renewal is not "a person at the Mac": it does not end `dark` and

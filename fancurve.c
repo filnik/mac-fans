@@ -597,11 +597,12 @@ int settings_format(char *buf, size_t n, const Settings *s) {
 // what macOS has when nothing is saved) or the user's choice; and whatever Low Power macOS has now (cur), whoever set
 // it, stays: even a stale saved mode after a restart never raises it. low: quiet's Low Power step is on (quiet_low_due).
 // cur: the mode macOS has now, -1 if not known. call_stale: the call before ended here with its own Low Power still in
-// macOS, its restore not written yet: that Low Power is not the user's, the saved mode decides until the new call has set its own.
+// macOS, its restore not written yet: that Low Power is not the user's, the saved mode decides until a read shows it gone
+// or the new call chooses Low Power itself (its own write of Automatic timing out leaves it in place).
 static int call_stale[2];
 static int call_mode(const Settings *set, int i, int cur, int low) {
   int before = set->saved_powermode[i] >= 0 ? set->saved_powermode[i] : cur;
-  int leftover = call_stale[i] && set->saved_powermode[i] >= 0 && set->call_powermode[i] == 1;
+  int leftover = call_stale[i] && set->saved_powermode[i] >= 0;
   return low || (cur == 1 && !leftover) || before == 1 || set->user_powermode[i] == 1;
 }
 // A mode a call may have left in macOS on source i: Automatic, or the one it recorded (call_powermode).
@@ -1604,6 +1605,9 @@ static void test_quiet(void) {
   call_stale[0] = 1;
   assert(call_mode(&set, 0, 1, 0) == 0 && desired_mode(&set, 0, 1, 1, 0) == 0 && call_mode(&set, 0, 1, 1) == 1);
   assert(call_mode(&set, 1, 1, 0) == 1);  // the other source has no leftover
+  set.call_powermode[0] = 0;  // the new call's own mode on disk (its write timed out): the leftover is still not the user's
+  assert(call_mode(&set, 0, 1, 0) == 0);
+  set.call_powermode[0] = 1;
   set.user_powermode[0] = 1;
   assert(call_mode(&set, 0, 1, 0) == 1);
   set = SETTINGS_DEFAULT; set.saved_powermode[0] = 1; set.call_powermode[0] = 1;
@@ -3377,7 +3381,7 @@ static void pm_tries_end(int i, int outcome, const PmTries *t) {
 // Quiet ended here: a source that still has the call's own Low Power and a mode to put back keeps it for the next call
 // no more than the saved mode says (call_mode). Not after a restart: a call renewed then goes on with its Low Power.
 static void call_ended(void) {
-  for (int i = 0; i < 2; i++) call_stale[i] = settings.saved_powermode[i] >= 0 && settings.call_powermode[i] == 1;
+  for (int i = 0; i < 2; i++) call_stale[i] = settings.saved_powermode[i] >= 0 && (settings.call_powermode[i] == 1 || call_stale[i]);
 }
 
 // Reconcile a complete read against the latest settings. A write of ours (even one that timed out)
@@ -3401,7 +3405,7 @@ static void energy_observed(void) {
     if (!own && last_call_mode[i] >= 0 && cur[i] != last_call_mode[i]) {
       energy_yield[i] = quiet.active;
       // The user turned the step down here: the other source does not inherit it (it may start there by its own reading).
-      if (quiet.active && quiet.low && i == cur_battery) { quiet.low = 0; quiet.low_wall = 0; }
+      if (quiet.active && quiet.low) { quiet.low = 0; quiet.low_wall = 0; }
       settings.saved_powermode[i] = settings.user_powermode[i] = settings.call_powermode[i] = -1;
       settings.pending[i] = 0; call = 0; branch = OBS_RELEASED;
       logf_("power mode (%s): changed outside fancurve to powermode %d: left as it is", source_name[i], cur[i]);
@@ -3436,7 +3440,8 @@ static void energy_observed(void) {
     if (call && target != cur[i] && settings.saved_powermode[i] < 0) settings.saved_powermode[i] = cur[i];
     // Saved with the mode found, before pmset is run: a restart must know the call's Low Power for its own.
     if (call && settings.saved_powermode[i] >= 0) settings.call_powermode[i] = target;
-    if (call) call_stale[i] = 0;  // the call has its own mode now
+    // The call before's leftover Low Power stays one until a read shows it gone, or this call chooses Low Power itself.
+    if (cur[i] != 1 || settings.saved_powermode[i] < 0 || (call && (quiet.low || settings.user_powermode[i] == 1))) call_stale[i] = 0;
     if (!call && target == cur[i]) { settings.pending[i] = 0; settings.saved_powermode[i] = settings.call_powermode[i] = -1; }
     energy_pending[i] = target == cur[i] || energy_refused[i] ? -1 : target;
     if (energy_pending[i] >= 0 && !later && next_write < 0) next_write = i;
