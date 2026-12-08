@@ -332,7 +332,7 @@ enum DiagnosticReport {
     /// names the process behind the fans.
     private static let statusFields: [String: StatusField] = {
         let modes = StatusField.object(["ac": .number, "battery": .number])
-        let override = StatusField.object(["by": .code, "after": .number, "released": .flag, "choice": .number])
+        let override = StatusField.object(["by": .code, "after": .number, "released": .flag, "choice": .number, "mode": .number])
         return [
             "version": .number, "pid": .number, "updated": .number, "state": .code, "warming": .flag, "warm_readings": .number,
             "average": .number, "reading": .number, "sensor": .code, "failed_readings": .number, "level": .number,
@@ -348,7 +348,7 @@ enum DiagnosticReport {
             "energy_mode": .object(["ac": .number, "battery": .number, "error": .text(DaemonLog.energyError)]),
             "manual": .object(["active": .flag, "percent": .number, "until": .number]),
             "keep_awake": .object(["enabled": .flag, "active": .flag]), "dark": .flag,
-            "quiet": .object(["active": .flag, "until": .number]),
+            "quiet": .object(["active": .flag, "until": .number, "low_power_since": .number]),
             "descent": .object(["reason": .code]),
             "energy_override": .object(["ac": override, "battery": override]),
             "keep_awake_blocked": .code, "energy_mode_pending": modes,
@@ -411,6 +411,7 @@ enum DiagnosticReport {
         if let match = line.wholeMatch(of: /profile_(?:ac|battery)=(.+)/) { return Profile(rawValue: String(match.1)) != nil }
         return line.wholeMatch(of: /(?:keep_awake|pending_powermode_(?:ac|battery))=[01]/) != nil
             || line.wholeMatch(of: /(?:user|saved)_powermode_(?:ac|battery)=(?:-1|[012])/) != nil
+            || line.wholeMatch(of: /call_powermode_(?:ac|battery)=(?:-1|[01])/) != nil
     }
 
     /// The last `count` whole lines; `partial` drops the first one, cut by reading from the middle of the file.

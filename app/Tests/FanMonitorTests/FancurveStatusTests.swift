@@ -55,6 +55,28 @@ struct FancurveStatusTests {
         #expect(status.v2?.energyMode?.error == "powermode refused")
     }
 
+    @Test func `quiet low power since and the mode a call holds decode with and without the keys`() throws {
+        let call: [String: Any] = ["active": true, "until": 1_764_680_150.0]
+        let hot = try #require(Samples.status(Samples.v2([
+            "quiet": call.merging(["low_power_since": 1_764_680_000.5]) { $1 },
+            "energy_override": ["ac": ["by": "quiet", "after": 2, "released": false, "mode": 1], "battery": NSNull()],
+        ])))
+        #expect(hot.v2?.quiet?.lowPowerSince == 1_764_680_000.5)
+        #expect(hot.v2?.energyOverride?.owner(of: .ac)?.mode == 1)
+        let cold = try #require(Samples.status(Samples.v2(["quiet": call.merging(["low_power_since": NSNull()]) { $1 }])))
+        #expect(cold.v2?.quiet?.lowPowerSince == nil && cold.v2?.isQuiet == true)
+        // A daemon from before the keys.
+        let older = try #require(Samples.status(Samples.v2([
+            "quiet": call, "energy_override": ["ac": ["by": "quiet", "after": 2], "battery": NSNull()],
+        ])))
+        #expect(older.v2 != nil && older.v2?.quiet?.lowPowerSince == nil && older.v2?.energyOverride?.owner(of: .ac)?.mode == nil)
+        // Released: the key is absent and the owner is gone.
+        let released = try #require(Samples.status(Samples.v2([
+            "energy_override": ["ac": ["by": "quiet", "after": 2, "released": true], "battery": NSNull()],
+        ])))
+        #expect(released.v2?.energyOverride?.owner(of: .ac) == nil)
+    }
+
     @Test func `version 2 fields the app cannot read fall back to version 1`() throws {
         let status = try #require(Samples.status(Samples.v2(["profile": "turbo"])))
         #expect(status.v2 == nil)

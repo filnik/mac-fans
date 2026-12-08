@@ -173,6 +173,8 @@ struct StatusV2: Decodable, Sendable, Equatable {
     struct Quiet: Decodable, Sendable, Equatable {
         var active: Bool
         var until: Double?
+        /// Unix time quiet's Low Power step started; nil when it is not on, and in daemons from before it.
+        var lowPowerSince: Double?
     }
     /// The running daemon's version and build, as the app's own at the time it was built.
     struct Service: Decodable, Sendable, Equatable {
@@ -220,6 +222,8 @@ struct StatusV2: Decodable, Sendable, Equatable {
             var released: Bool?
             /// The mode the user chose with `energy-mode`, kept or waiting on this source; nil when there is none.
             var choice: Int?
+            /// The mode the call holds here, 0 Automatic or 1 Low Power; nil once `released`, and in daemons that only held Automatic.
+            var mode: Int?
         }
         var ac: Owner?
         var battery: Owner?

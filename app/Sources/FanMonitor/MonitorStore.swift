@@ -59,7 +59,15 @@ final class MonitorStore {
         detector: detector,
         setting: defaults.string(forKey: CallSetting.defaultsKey).flatMap(CallSetting.init) ?? .ask,
         clock: { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9 },
+        heldBefore: defaults.bool(forKey: Self.heldKey),
+        persistHeld: { [defaults] in defaults.set($0, forKey: Self.heldKey) },
         perform: { [weak self] in self?.perform($0) })
+    /// Whether the quiet was held until it was turned off (Stay Quiet, Quiet Fans with no call) when the app last ran.
+    static let heldKey = "quietHeld"
+    /// Commands go to fancurve one at a time, in the order they were sent: the exchange itself runs off the main thread.
+    @ObservationIgnored private let outbox: AsyncStream<String>.Continuation
+    /// Commands waiting while fancurve is slow or gone; the oldest are dropped past this (one is sent a minute, or on a click).
+    static let outboxLimit = 64
 
     private nonisolated static func readSMC(_ sensors: Bool) async -> SMCSample {
         await SMCReader.shared.sample(sensors: sensors)
@@ -76,9 +84,17 @@ final class MonitorStore {
         self.sample = sample
         self.detector = detector
         self.rings = rings
+        let (requests, outbox) = AsyncStream.makeStream(of: String.self, bufferingPolicy: .bufferingNewest(Self.outboxLimit))
+        self.outbox = outbox
+        Task { [weak self] in
+            for await request in requests { await self?.deliver(request) }
+        }
     }
 
-    deinit { loop?.cancel() }
+    deinit {
+        loop?.cancel()
+        outbox.finish()
+    }
 
     var actions: PanelActions {
         PanelActions(
@@ -94,7 +110,9 @@ final class MonitorStore {
             askQuit: { [weak self] process, kind in self?.ask(process, kind) },
             answer: { [weak self] sheet, action in self?.answer(sheet, action) },
             answerCall: { [weak self] in self?.answerCall($0) },
+            answerEnd: { [weak self] in self?.answerEnd(stay: $0) },
             endQuiet: { [weak self] in self?.endQuiet() },
+            setQuiet: { [weak self] in self?.calls.setQuiet($0) },
             setCalls: { [weak self] in self?.setCalls($0) })
     }
 
@@ -106,10 +124,15 @@ final class MonitorStore {
     var currentStatus: FancurveStatus? { status }
 
     var callIdle: Bool { calls.reading == .free && calls.machine.phase == .idle }
+    /// Quiet is held until it is turned off (Stay Quiet, or Quiet Fans with no call), whatever the microphone says.
+    var quietHeld: Bool { calls.machine.phase == .held }
     var serviceStatus: StatusV2? { status?.v2 }
 
     /// "Quiet Fans" or "Not Now", from the card or the notification.
     func answerCall(_ quiet: Bool) { calls.answer(quiet: quiet) }
+
+    /// "Stay Quiet" or "Back to Normal", from the card or the notification at the end of a call.
+    func answerEnd(stay: Bool) { calls.answerEnd(stay: stay) }
 
     /// "End Now", and before the service is removed: no renewal for the rest of the call.
     func endQuiet() { calls.endNow() }
@@ -129,8 +152,24 @@ final class MonitorStore {
             } else {
                 CallNotice.post(app: app)
             }
+        // With the panel open its card asks; with it closed the notification does, unless a Focus is on.
+        case .confirm:
+            if panelOpen {
+                AppLog.calls.notice("no notification: the panel is open, its card asks")
+            } else {
+                notifyEnd(seconds: Int(CallQuiet.confirmFor))
+            }
         case .withdraw: CallNotice.withdraw()
         case .send(let command): send(command)
+        }
+    }
+
+    /// The question at the end of a call as a notification, for the seconds it has left; none with a Focus on.
+    private func notifyEnd(seconds: Int) {
+        if UserBusy.focusOn() {
+            AppLog.calls.notice("no notification: a Focus is on, the menu bar badge and the panel ask")
+        } else {
+            CallNotice.postEnd(seconds: seconds)
         }
     }
 
@@ -171,6 +210,8 @@ final class MonitorStore {
     func setPanelOpen(_ open: Bool) {
         guard open != panelOpen else { return }
         panelOpen = open
+        // The panel closed with the question still on its card: the notification takes it over for the time left.
+        if !open, let left = calls.card?.endsIn, left > 0 { notifyEnd(seconds: left) }
         start()
     }
 
@@ -179,7 +220,7 @@ final class MonitorStore {
         take(status, now: now)
         if let curve = status?.curve { self.curve = curve }
         notify(status)
-        calls.tick(available: status?.v2?.quiet != nil)
+        calls.tick(available: status?.v2?.quiet != nil, reported: status?.v2?.isQuiet == true)
         // With the panel open the SMC is read every other second: the ticks in between only move the countdown.
         if now.timeIntervalSince(lastSample) >= (panelOpen ? 1.9 : 0) {
             // With the panel closed and fancurve reporting its reading, the 138 sensors can stay unread.
@@ -208,7 +249,7 @@ final class MonitorStore {
         if status?.isSafetyMaximum != true { manualEnded = nil }
         model = PanelModel.make(
             status: status, smc: smc, fallbackCurve: curve, now: now, manualEnded: manualEnded, lastDuration: lastDuration,
-            call: calls.card, calls: calls.setting)
+            call: calls.card, calls: calls.setting, quiet: calls.machine.phase)
         onChange?()
     }
 
@@ -258,24 +299,27 @@ final class MonitorStore {
         }
     }
 
+    /// Queues a command: see `outbox`.
+    private func send(_ request: String) { outbox.yield(request) }
+
     /// Sends a command, then reads the status again until fancurve has written a new one (it applies the command in its
-    /// next cycle, up to about a second later), for 3 s at most.
-    private func send(_ request: String) {
-        Task { [client] in
-            do {
-                let before = status?.updated
-                try await client.command(request)
-                ClientLog.commandWent()
+    /// next cycle, up to about a second later), for 3 s at most. The next command does not wait for that.
+    private func deliver(_ request: String) async {
+        do {
+            let before = status?.updated
+            try await client.command(request)
+            ClientLog.commandWent()
+            Task {
                 let deadline = ContinuousClock.now + Self.confirmLimit
                 repeat {
                     try? await Task.sleep(for: .milliseconds(300))
                     take(loadStatus(.now, wokeAt), now: .now)
                     publish(.now)
                 } while status?.updated == before && ContinuousClock.now < deadline
-            } catch {
-                ClientLog.failed(request, error)
-                show(error)
             }
+        } catch {
+            ClientLog.failed(request, error)
+            show(error)
         }
     }
 

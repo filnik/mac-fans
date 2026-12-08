@@ -701,7 +701,7 @@ static void t_procs(const uint8_t *d, size_t n) {
 
 // --- text -------------------------------------------------------------------------------------------------------
 static void t_text(const uint8_t *d, size_t n) {
-  char *text = malloc(n + 1), again[256];
+  char *text = malloc(n + 1), again[512];
   memcpy(text, d, n); text[n] = 0;
   int mode[2] = {7, 7};
   parse_powermode(text, mode);
@@ -711,7 +711,8 @@ static void t_text(const uint8_t *d, size_t n) {
   for (int i = 0; i < 2; i++)
     if (a.profile[i] < 0 || a.profile[i] >= NPROFILES || !PROFILE_ID[a.profile[i]] ||
         (a.pending[i] != 0 && a.pending[i] != 1) || a.saved_powermode[i] < -1 || a.saved_powermode[i] > 2 ||
-        a.user_powermode[i] < -1 || a.user_powermode[i] > 2 || (a.keep_awake | 1) != 1) fz_fail("settings out of range");
+        a.user_powermode[i] < -1 || a.user_powermode[i] > 2 || a.call_powermode[i] < -1 || a.call_powermode[i] > 1 ||
+        (a.keep_awake | 1) != 1) fz_fail("settings out of range");
   if (settings_format(again, sizeof again, &a) < 0) fz_fail("settings that do not fit their own file");
   settings_parse(again, &b);
   if (memcmp(&a, &b, sizeof a)) fz_fail("settings that do not survive being written and read");

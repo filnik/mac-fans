@@ -191,6 +191,8 @@ struct AppUpdatesTests {
         #expect(text(.needsUpdate, .call, readable: false) == "waits: the microphone could not be read")
         #expect(text(.needsUpdate, .call, inCall: true) == "waits: a call, the microphone is in use")
         #expect(text(.needsUpdate, .call) == "waits: a call, ending once the microphone has been free for 15 s")
+        let held = ServiceUpdateDecision.text(link: .needsUpdate, wait: .call, hotSince: nil, microphoneReadable: true, inCall: false, quietHeld: true)
+        #expect(held == "waits: quiet is held until it is turned off (Stay Quiet or Quiet Fans)")
         #expect(text(.needsUpdate, .quiet) == "waits: quiet is on" && text(.needsUpdate, .noStatus) == "waits: no status from the service")
     }
 
@@ -218,6 +220,9 @@ struct AppUpdatesTests {
         #expect(wait(staged(callIdle: false), closedFor: 1) == .panelJustClosed)
         #expect(wait(staged(panelOpen: true)) == .panel)
         #expect(wait(staged(callIdle: false)) == .call)
+        var held = staged(callIdle: false)
+        held.quietHeld = true
+        #expect(wait(held) == .quiet)
         #expect(wait(staged(["quiet": ["active": true, "until": 1_764_680_150.0]])) == .quiet)
         #expect(wait(staged(["manual": ["active": true, "percent": 60, "until": NSNull()]])) == .manual)
         #expect(wait(staged(manualSent: now - 2)) == .manualJustSent && wait(staged(manualSent: now - 10)) == nil)

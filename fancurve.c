@@ -37,9 +37,9 @@
 // Before the Mac goes to sleep it gives the fans back to Apple, so they do not spin in a bag. On wake, also in DarkWake
 // (which sends no notifications), it resumes within a second.
 // When it stops it puts the fans back on automatic. If the SMC does not accept that, it sets their target to maximum.
-// Quiet during calls (the app's "quiet" command): fans to Apple and automatic power mode as long as the app
-// renews it; emergency and silent sensors still go to maximum.
-// Energy choices are queued independently of fan control. Only quiet can temporarily use Automatic instead.
+// Quiet during calls (the app's "quiet" command): fans to Apple and a power mode no higher than Automatic as long as
+// the app renews it, Low Power once the chip gets hot; emergency and silent sensors still go to maximum.
+// Energy choices are queued independently of fan control. Only quiet can temporarily use another mode instead.
 #include "smc.h"
 #include <math.h>
 #include <errno.h>
@@ -465,21 +465,36 @@ int decide(Manual *m, const State *s, int has_curve, int dark, int quiet_active,
 // The app asks for it for a time (QUIET_MIN..QUIET_MAX seconds) and renews it while the call lasts: if the app dies
 // nobody renews it, and at expiry everything goes back as it was. It is not a profile and is not saved: after a reboot
 // it is gone. until: expiry on the monotonic clock (counts sleep too); until_wall: the same as Unix time, for the app.
+// low: quiet's Low Power step is on, since low_wall (Unix time); it lasts until quiet ends (quiet_low_due).
 enum { QUIET_MIN = 30, QUIET_MAX = 600 };
-typedef struct { int active; double until, until_wall; } Quiet;
+typedef struct { int active, low; double until, until_wall, low_wall; } Quiet;
 // 1 if it starts here, 0 if it was already active and is only renewed.
 int quiet_on(Quiet *q, int seconds, double now, double wall) {
   int was = q->active;
+  if (!was) { q->low = 0; q->low_wall = 0; }
   q->active = 1; q->until = now + seconds; q->until_wall = wall + seconds;
   return !was;
 }
 // 1 if it was active.
-int quiet_off(Quiet *q) { int was = q->active; q->active = 0; return was; }
+int quiet_off(Quiet *q) { int was = q->active; q->active = 0; q->low = 0; q->low_wall = 0; return was; }
 // 1 if it expires here.
 int quiet_expired(Quiet *q, double now) { return q->active && now >= q->until ? quiet_off(q) : 0; }
+// What decide() takes from quiet. The Low Power step is not in it: it changes the energy mode, never the fan rules,
+// so Max cooling and the sensor failure hold with it on (the unit test passes it through here).
+int quiet_for_rules(const Quiet *q) { return q->active; }
 // 1 if in this cycle it is quiet that leaves the fans to Apple: without it, the curve or manual would drive.
 int quiet_rules(int quiet_active, int dark, int act, int has_curve, int manual_active) {
   return quiet_active && !dark && act == ACT_APPLE && (has_curve || manual_active);
+}
+// Quiet's Low Power step (8 Dec 2026). In quiet the fans stay with Apple, and Automatic does not cool a heavy load: on
+// 8 Dec a call ran at 97-108 °C with six bursts of max cooling, and Low Power set by hand took the chip from 108 to
+// 62 °C in 45 s at the fans' lowest speed. So from an average of QUIET_LOW_AVG or one reading of QUIET_LOW_READ the
+// call's power mode becomes Low Power instead of the fans getting louder, until quiet ends: the same load in Automatic
+// was back over 100 °C within a minute. Not in DarkWake, where quiet does not count. Max cooling is untouched (decide).
+// 1 when it starts at this reading (t < 0: failed; avg_ok: the average is ready).
+static const float QUIET_LOW_AVG = 90, QUIET_LOW_READ = 100;
+int quiet_low_due(const Quiet *q, int dark, float t, int avg_ok, float avg) {
+  return q->active && !q->low && !dark && t >= 0 && (t >= QUIET_LOW_READ || (avg_ok && avg >= QUIET_LOW_AVG));
 }
 
 // --- Keeping the Mac awake while it is hot ------------------------------------------------------------------------
@@ -516,12 +531,14 @@ int awake_step(Awake *a, int allowed, int avg_ok, float avg, double now) {
 // Index 0 = charger, 1 = battery.
 // A saved mode belongs to a call. A user choice belongs to macOS once confirmed.
 // pending distinguishes a durable, unconfirmed command from a choice changed in System Settings while we were down.
-typedef struct { int profile[2], keep_awake, saved_powermode[2], user_powermode[2], pending[2]; } Settings;
-static const Settings SETTINGS_DEFAULT = {{P_MODERATE, P_MODERATE}, 1, {-1, -1}, {-1, -1}, {0, 0}};
+// call_powermode: the mode the call holds on a source whose saved mode it keeps (0 or 1, -1 none), written before
+// pmset is: after a restart quiet's Low Power is not taken for somebody's choice.
+typedef struct { int profile[2], keep_awake, saved_powermode[2], user_powermode[2], pending[2], call_powermode[2]; } Settings;
+static const Settings SETTINGS_DEFAULT = {{P_MODERATE, P_MODERATE}, 1, {-1, -1}, {-1, -1}, {0, 0}, {-1, -1}};
 
 static void settings_set(Settings *s, const char *key, const char *val, int legacy[2]) {
   int src = !strcmp(key, "profile_battery") || !strcmp(key, "saved_powermode_battery") || !strcmp(key, "user_powermode_battery") ||
-            !strcmp(key, "pending_powermode_battery");
+            !strcmp(key, "pending_powermode_battery") || !strcmp(key, "call_powermode_battery");
   int user = !strncmp(key, "user_", 5);
   if (!strcmp(key, "profile_ac") || !strcmp(key, "profile_battery")) {
     int p = profile_index(val);
@@ -536,6 +553,9 @@ static void settings_set(Settings *s, const char *key, const char *val, int lega
     int *mode = user ? &s->user_powermode[src] : &s->saved_powermode[src];
     if (!strcmp(val, "-1")) *mode = -1;
     else if (val[0] >= '0' && val[0] <= '2' && !val[1]) *mode = val[0] - '0';
+  } else if (!strcmp(key, "call_powermode_ac") || !strcmp(key, "call_powermode_battery")) {
+    if (!strcmp(val, "-1")) s->call_powermode[src] = -1;
+    else if ((val[0] == '0' || val[0] == '1') && !val[1]) s->call_powermode[src] = val[0] - '0';
   }
 }
 // Settings file: key=value lines. Whatever is missing or invalid stays at the default.
@@ -557,7 +577,7 @@ int settings_parse(const char *text, Settings *out) {
     if (out->pending[i] < 0) out->pending[i] = out->user_powermode[i] >= 0;
     if (legacy[i]) {
       if (out->user_powermode[i] < 0) out->user_powermode[i] = legacy[i];
-      out->saved_powermode[i] = -1;
+      out->saved_powermode[i] = out->call_powermode[i] = -1;
     }
   }
   return legacy[0] || legacy[1];
@@ -565,16 +585,31 @@ int settings_parse(const char *text, Settings *out) {
 int settings_format(char *buf, size_t n, const Settings *s) {
   int w = snprintf(buf, n, "profile_ac=%s\nprofile_battery=%s\nkeep_awake=%d\nsaved_powermode_ac=%d\n"
                    "saved_powermode_battery=%d\nuser_powermode_ac=%d\nuser_powermode_battery=%d\n"
-                   "pending_powermode_ac=%d\npending_powermode_battery=%d\n",
+                   "pending_powermode_ac=%d\npending_powermode_battery=%d\ncall_powermode_ac=%d\ncall_powermode_battery=%d\n",
                    PROFILE_ID[s->profile[0]], PROFILE_ID[s->profile[1]], s->keep_awake, s->saved_powermode[0],
                    s->saved_powermode[1], s->user_powermode[0], s->user_powermode[1], s->pending[0],
-                   s->pending[1]);
+                   s->pending[1], s->call_powermode[0], s->call_powermode[1]);
   return w < 0 || (size_t)w >= n ? -1 : w;
 }
 
+// The mode a call holds on source i (decided on 8 Dec 2026): a call never raises performance. High Power becomes
+// Automatic, Automatic stays and Low Power stays Low Power, whether it is the mode found before the call (saved, or
+// what macOS has when nothing is saved) or the user's choice; and whatever Low Power macOS has now (cur), whoever set
+// it, stays: even a stale saved mode after a restart never raises it. low: quiet's Low Power step is on (quiet_low_due).
+// cur: the mode macOS has now, -1 if not known. call_stale: the call before ended here with its own Low Power still in
+// macOS, its restore not written yet: that Low Power is not the user's, the saved mode decides until the new call has set its own.
+static int call_stale[2];
+static int call_mode(const Settings *set, int i, int cur, int low) {
+  int before = set->saved_powermode[i] >= 0 ? set->saved_powermode[i] : cur;
+  int leftover = call_stale[i] && set->saved_powermode[i] >= 0 && set->call_powermode[i] == 1;
+  return low || (cur == 1 && !leftover) || before == 1 || set->user_powermode[i] == 1;
+}
+// A mode a call may have left in macOS on source i: Automatic, or the one it recorded (call_powermode).
+static int call_left(const Settings *set, int i, int cur) { return cur == 0 || (cur >= 0 && cur == set->call_powermode[i]); }
+
 // Only a call may change the mode temporarily. A confirmed choice on its own never triggers a write.
-static int desired_mode(const Settings *set, int i, int call) {
-  if (call) return 0;
+static int desired_mode(const Settings *set, int i, int call, int cur, int low) {
+  if (call) return call_mode(set, i, cur, low);
   if (set->pending[i] || set->saved_powermode[i] >= 0) {
     if (set->user_powermode[i] >= 0) return set->user_powermode[i];
     return set->saved_powermode[i];
@@ -1178,8 +1213,11 @@ int status_json(char *buf, size_t n, const Status *st) {
   if (st->man->active && st->man->until > 0) ADD("%.1f", st->man->until_wall); else ADD("null");
   ADD("},\"keep_awake\":{\"enabled\":%s,\"active\":%s},\"dark\":%s,", st->set->keep_awake ? "true" : "false",
       st->awake ? "true" : "false", st->dark ? "true" : "false");
-  if (st->quiet->active) ADD("\"quiet\":{\"active\":true,\"until\":%.1f},", st->quiet->until_wall);
-  else ADD("\"quiet\":{\"active\":false,\"until\":null},");
+  // low_power_since: quiet's Low Power step, while the call holds the source in use
+  if (st->quiet->active) ADD("\"quiet\":{\"active\":true,\"until\":%.1f,\"low_power_since\":", st->quiet->until_wall);
+  else ADD("\"quiet\":{\"active\":false,\"until\":null,\"low_power_since\":");
+  if (st->quiet->active && st->quiet->low && !st->energy_yield[st->on_battery ? 1 : 0]) ADD("%.1f},", st->quiet->low_wall);
+  else ADD("null},");
   // Who the fans are waiting for on the way down: only while the curve itself drives them above Apple.
   if (c && !warm && !max && st->act == ACT_CURVE && level > 0) {
     int mode = resp_mode(st->resp ? st->resp : &(Resp){0}, st->dark);
@@ -1206,6 +1244,7 @@ int status_json(char *buf, size_t n, const Status *st) {
       int after = released ? st->energy[i] : user >= 0 ? user : saved >= 0 ? saved : st->energy[i];
       ADD("{\"by\":\"quiet\",\"after\":%d,\"released\":%s", after, released ? "true" : "false");
       if (user >= 0) ADD(",\"choice\":%d", user);
+      if (!released) ADD(",\"mode\":%d", call_mode(st->set, i, st->energy[i], st->quiet->low));
       ADD("}");
     } else ADD("null");
   }
@@ -1531,12 +1570,69 @@ static void test_quiet(void) {
   start(&s, &MODERATE, now); warm_up(&s, 85, &now);
   assert(decide(&m, &s, 1, 1, 1, now, &ended) == ACT_CURVE);
 
+  // The call's mode never raises performance (8 Dec 2026). It used to be Automatic in every case, the user's Low
+  // Power included (asserted here as desired_mode(&set, 0, 1) == 0 with user_powermode 1).
   Settings set = SETTINGS_DEFAULT;
+  assert(desired_mode(&set, 0, 1, 2, 0) == 0 && desired_mode(&set, 0, 1, 0, 0) == 0);  // High Power -> Automatic; Automatic stays
+  assert(desired_mode(&set, 0, 1, 1, 0) == 1 && desired_mode(&set, 0, 1, -1, 0) == 0);  // Low Power stays; not known: Automatic
   set.saved_powermode[0] = 2;
-  assert(desired_mode(&set, 0, 1) == 0 && desired_mode(&set, 0, 0) == 2);
+  assert(desired_mode(&set, 0, 1, 0, 0) == 0 && desired_mode(&set, 0, 0, 0, 0) == 2);
+  set.saved_powermode[0] = 1;  // what was found counts, not what the call left in macOS
+  assert(desired_mode(&set, 0, 1, 0, 0) == 1);
+  set.saved_powermode[0] = 2; set.user_powermode[0] = 1;  // the user's Low Power holds during the call too
+  assert(desired_mode(&set, 0, 1, 0, 0) == 1 && desired_mode(&set, 0, 0, 1, 0) == 1);
+  set.user_powermode[0] = 2;  // a choice of High Power waits for the end of the call
+  assert(desired_mode(&set, 0, 1, 0, 0) == 0 && desired_mode(&set, 0, 0, 0, 0) == 2);
+  // the step: Low Power whatever was found or chosen, on the source in use only (call)
+  assert(desired_mode(&set, 0, 1, 0, 1) == 1 && desired_mode(&set, 0, 0, 1, 1) == 2 && desired_mode(&set, 1, 0, 0, 1) == -1);
+  // once the call holds Low Power it keeps it until the end: a later choice of High Power does not raise it back
+  set.call_powermode[0] = 1;
+  assert(desired_mode(&set, 0, 1, 1, 0) == 1 && desired_mode(&set, 0, 1, 0, 0) == 0 && desired_mode(&set, 0, 0, 1, 0) == 2);
+  assert(desired_mode(&set, 1, 0, -1, 0) == -1);
+  // what a call may have left in macOS: Automatic always, Low Power only when recorded
+  assert(call_left(&set, 0, 0) && call_left(&set, 0, 1) && !call_left(&set, 0, 2) && !call_left(&set, 0, -1));
+  set.call_powermode[0] = 0;
+  assert(call_left(&set, 0, 0) && !call_left(&set, 0, 1) && call_left(&set, 1, 0) && !call_left(&set, 1, 1));
+  // a restart during a call, Low Power chosen meanwhile, the call renewed before the first read: macOS has Low Power
+  // while a stale saved mode (2) and the call's Automatic are on disk. The call never raises it.
+  set = SETTINGS_DEFAULT; set.saved_powermode[0] = 2; set.call_powermode[0] = 0;
+  assert(call_mode(&set, 0, 1, 0) == 1 && desired_mode(&set, 0, 1, 1, 0) == 1 && call_mode(&set, 0, 2, 0) == 0);
+  // the Low Power the call before left (saved 2, call 1, restore not written yet) is not kept by a new call: the saved
+  // mode decides, unless the step is on or the user chose Low Power; with no mode saved, macOS's Low Power stays
+  set.call_powermode[0] = 1;
+  assert(call_mode(&set, 0, 1, 0) == 1);  // a restart during the call: the call's own Low Power stays
+  call_stale[0] = 1;
+  assert(call_mode(&set, 0, 1, 0) == 0 && desired_mode(&set, 0, 1, 1, 0) == 0 && call_mode(&set, 0, 1, 1) == 1);
+  assert(call_mode(&set, 1, 1, 0) == 1);  // the other source has no leftover
   set.user_powermode[0] = 1;
-  assert(desired_mode(&set, 0, 1) == 0 && desired_mode(&set, 0, 0) == 1);
-  assert(desired_mode(&set, 1, 0) == -1);
+  assert(call_mode(&set, 0, 1, 0) == 1);
+  set = SETTINGS_DEFAULT; set.saved_powermode[0] = 1; set.call_powermode[0] = 1;
+  assert(call_mode(&set, 0, 1, 0) == 1 && call_mode(&set, 0, 2, 0) == 1);
+  set = SETTINGS_DEFAULT; set.call_powermode[0] = 1;
+  assert(call_mode(&set, 0, 1, 0) == 1);  // nothing saved: macOS's Low Power is not the call's
+  call_stale[0] = 0;
+
+  // the step starts from an average of 90 °C or one reading of 100 °C, in quiet, not in DarkWake, once per quiet
+  Quiet lq = {0};
+  assert(!quiet_low_due(&lq, 0, 101, 1, 95));  // no quiet, no step
+  quiet_on(&lq, 150, now, 5000);
+  assert(!quiet_low_due(&lq, 0, 89.9f, 1, 89.9f) && !quiet_low_due(&lq, 0, 99.9f, 1, 89.9f));
+  assert(quiet_low_due(&lq, 0, 85, 1, 90) && quiet_low_due(&lq, 0, 100, 1, 80) && quiet_low_due(&lq, 0, 100, 0, 0));
+  assert(!quiet_low_due(&lq, 0, 85, 0, 95) && !quiet_low_due(&lq, 1, 106, 1, 95) && !quiet_low_due(&lq, 0, -1, 1, 95));
+  lq.low = 1; lq.low_wall = 5010;
+  assert(!quiet_low_due(&lq, 0, 106, 1, 95));
+  assert(quiet_on(&lq, 150, now + 60, 5060) == 0 && lq.low && lq.low_wall == 5010);  // a renewal keeps it
+  assert(quiet_off(&lq) && !lq.low && quiet_on(&lq, 150, now, 5000) && !lq.low);     // the end, and the next quiet, start over
+  lq.low = 1; assert(quiet_expired(&lq, now + 150) && !lq.low);
+  // the ceiling is unchanged: with the step on, 105 °C twice still gives the maximum, and the fans go back to Apple under 100
+  quiet_on(&lq, 150, now, 5000); lq.low = 1;
+  start(&s, &MODERATE, now); warm_up(&s, 95, &now);
+  assert(quiet_for_rules(&lq) == 1 && decide(&m, &s, 1, 0, quiet_for_rules(&lq), now, &ended) == ACT_APPLE);
+  step(&s, 106, now += 5); step(&s, 106, now += 5);
+  assert(decide(&m, &s, 1, 0, quiet_for_rules(&lq), now, &ended) == ACT_MAX);
+  assert(decide(&m, &s, 0, 0, quiet_for_rules(&lq), now, &ended) == ACT_MAX);
+  step(&s, 99, now += 5);
+  assert(decide(&m, &s, 1, 0, quiet_for_rules(&lq), now, &ended) == ACT_APPLE && lq.low);
 
   // the command: "quiet <seconds>" between 30 and 600, "quiet off"
   Command c;
@@ -1584,7 +1680,7 @@ static void test_awake(void) {
 }
 
 static void test_settings(void) {
-  Settings s; char buf[256];
+  Settings s; char buf[512];
   settings_parse("", &s);
   assert(s.profile[0] == P_MODERATE && s.profile[1] == P_MODERATE && s.keep_awake == 1);  // the safeguards apply on battery too
   assert(s.saved_powermode[0] == -1 && s.saved_powermode[1] == -1);
@@ -1618,6 +1714,20 @@ static void test_settings(void) {
   assert(settings_format(buf, sizeof buf, &s) > 0 && strstr(buf, "user_powermode_battery=-1\npending_powermode_ac=0\npending_powermode_battery=1\n"));
   settings_parse(buf, &back);
   assert(!memcmp(&s, &back, sizeof s));
+  // the call's mode (8 Dec): -1 when missing, as in the files of older daemons; only Automatic and Low Power
+  assert(s.call_powermode[0] == -1 && s.call_powermode[1] == -1);
+  settings_parse("call_powermode_ac=1\ncall_powermode_battery=0\nsaved_powermode_ac=2\n", &s);
+  assert(s.call_powermode[0] == 1 && s.call_powermode[1] == 0 && s.saved_powermode[0] == 2);
+  assert(settings_format(buf, sizeof buf, &s) > 0 && strstr(buf, "pending_powermode_battery=0\ncall_powermode_ac=1\ncall_powermode_battery=0\n"));
+  settings_parse(buf, &back);
+  assert(!memcmp(&s, &back, sizeof s));
+  settings_parse("call_powermode_ac=2\ncall_powermode_battery=01\n", &s);
+  assert(s.call_powermode[0] == -1 && s.call_powermode[1] == -1);
+  settings_parse("profile_ac=high-power\ncall_powermode_ac=1\nsaved_powermode_ac=2\n", &s);  // a retired profile drops both
+  assert(s.call_powermode[0] == -1 && s.saved_powermode[0] == -1 && s.user_powermode[0] == 2);
+  // the longest file still fits the daemon's buffer
+  Settings big = {{P_AGGRESSIVE, P_AGGRESSIVE}, 1, {-1, -1}, {-1, -1}, {1, 1}, {-1, -1}};
+  assert(settings_format(buf, sizeof buf, &big) > 0 && settings_format(buf, sizeof buf, &big) < 512 - 64);
   // the rpm in the log: values no fan reaches never write past the buffer, and are not speeds
   struct { char text[80]; char guard[8]; } rp;
   float wild[FAN_MAX_COUNT], fine[FAN_MAX_COUNT] = {1200, 1300, -1, 0, 0, 0, 0, 0, 0, 0};
@@ -2390,7 +2500,7 @@ int main(void) {
                     "\"energy_mode\":{\"ac\":0,\"battery\":0,\"error\":null},"
                     "\"manual\":{\"active\":false,\"percent\":0,\"until\":null},"
                     "\"keep_awake\":{\"enabled\":true,\"active\":false},\"dark\":false,"
-                    "\"quiet\":{\"active\":false,\"until\":null},"
+                    "\"quiet\":{\"active\":false,\"until\":null,\"low_power_since\":null},"
                     "\"descent\":null,\"energy_override\":{\"ac\":null,\"battery\":null},\"keep_awake_blocked\":null,"
                     "\"service\":{\"version\":\"" FANCURVE_VERSION "\",\"build\":0},"
                     "\"event\":{\"seq\":0,\"type\":\"\",\"time\":0.0}}\n") && !strcmp(FANCURVE_VERSION, "dev") && FANCURVE_BUILD == 0);
@@ -2452,13 +2562,18 @@ int main(void) {
   quiet_on(&qt, 150, now, 1.5e9);
   assert(status_json(js, sizeof js, &st) > 0);
   assert(strstr(js, "\"level\":0,\"curve_level\":3,\"target_rpm\":0,\"reason\":\"quiet\",\"down_in\":null,"));
+  // mode (8 Dec): the call's mode on that source, absent once released
   set.saved_powermode[0] = 2;
-  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"by\":\"quiet\",\"after\":2,\"released\":false},\"battery\":null"));
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"by\":\"quiet\",\"after\":2,\"released\":false,\"mode\":0},\"battery\":null"));
+  assert(strstr(js, "\"quiet\":{\"active\":true,\"until\":1500000150.0,\"low_power_since\":null},"));
   set.user_powermode[0] = 1;
-  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"by\":\"quiet\",\"after\":1,\"released\":false,\"choice\":1"));
-  st.energy_yield[0] = 1;
-  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"released\":true"));
-  st.energy_yield[0] = 0;
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"by\":\"quiet\",\"after\":1,\"released\":false,\"choice\":1,\"mode\":1}"));
+  set.user_powermode[0] = 2; qt.low = 1; qt.low_wall = 1500000061;  // the step: since when, and Low Power on the source in use
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"by\":\"quiet\",\"after\":2,\"released\":false,\"choice\":2,\"mode\":1}"));
+  assert(strstr(js, "\"quiet\":{\"active\":true,\"until\":1500000150.0,\"low_power_since\":1500000061.0},"));
+  st.energy_yield[0] = 1;  // released by a change in System Settings: the step no longer holds it
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"released\":true,\"choice\":2}") && strstr(js, "\"low_power_since\":null}"));
+  st.energy_yield[0] = 0; set.user_powermode[0] = 1; qt.low = 0;
   st.energy[0] = 0; st.energy[1] = 0; st.battery_low = 0; set = (Settings)SETTINGS_DEFAULT; set.profile[1] = P_APPLE; set.keep_awake = 0;
   st.act = ACT_MAX;  // emergency in quiet: the state says maximum, and quiet stays on
   assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"level\":6,\"curve_level\":3,\"target_rpm\":-1,\"reason\":\"emergency\""));
@@ -2737,7 +2852,7 @@ static void events_resume(void) {
 }
 
 // --- Settings ----------------------------------------------------------------------------------------------------
-static Settings settings = {{P_MODERATE, P_MODERATE}, 1, {-1, -1}, {-1, -1}, {0, 0}};  // = SETTINGS_DEFAULT (settings_load puts it back)
+static Settings settings = {{P_MODERATE, P_MODERATE}, 1, {-1, -1}, {-1, -1}, {0, 0}, {-1, -1}};  // = SETTINGS_DEFAULT (settings_load puts it back)
 static int settings_save(void);
 static int energy_settings_dirty;
 static void settings_load(void) {
@@ -3138,6 +3253,7 @@ static struct {
   int overflow;
 } pm;
 static const char *const source_name[] = {"ac", "battery"};
+static const char *const MODE_NAME[3] = {"Automatic", "Low Power", "High Power"};  // pmset's numbers as macOS names them
 static int verifying[2] = {-1, -1}, energy_refused[2], timed_out[2];  // timed_out: the write being verified was killed
 static double last_energy_read;
 static char pass_error[64];
@@ -3231,7 +3347,9 @@ static void energy_start_line(int i, int cur, int branch, int call, int target, 
     snprintf(why, sizeof why, "adopted as the choice: a call had saved powermode %d, and macOS has neither it nor Automatic", saved);
   else if (branch == OBS_FOLLOWED)
     snprintf(why, sizeof why, "adopted as the choice: changed in System Settings while fancurve was stopped (the choice was powermode %d)", user);
-  else if (call) snprintf(why, sizeof why, "a call is on: Automatic until it ends");
+  else if (call && target == 1 && before->pending[i] && user == 1)
+    snprintf(why, sizeof why, "a call is on: Low Power, the choice made in the app, until it ends");
+  else if (call) snprintf(why, sizeof why, "a call is on: %s until it ends", target == 1 ? "Low Power" : "Automatic");
   else if (target < 0) snprintf(why, sizeof why, user >= 0 ? "the choice, in effect" : "no choice made: left as it is");
   else if (target == cur) snprintf(why, sizeof why, "the choice, in effect");
   else if (before->pending[i] && target == user) snprintf(why, sizeof why, "the choice powermode %d was not confirmed before the stop: writing it", target);
@@ -3256,16 +3374,22 @@ static void pm_tries_end(int i, int outcome, const PmTries *t) {
           t->target, t->tries, t->timeouts, secs, why);
 }
 
+// Quiet ended here: a source that still has the call's own Low Power and a mode to put back keeps it for the next call
+// no more than the saved mode says (call_mode). Not after a restart: a call renewed then goes on with its Low Power.
+static void call_ended(void) {
+  for (int i = 0; i < 2; i++) call_stale[i] = settings.saved_powermode[i] >= 0 && settings.call_powermode[i] == 1;
+}
+
 // Reconcile a complete read against the latest settings. A write of ours (even one that timed out)
 // retains its source until we get a usable read-back. The other source can still change externally.
 static void energy_observed(void) {
   static int seen;  // a read was completed since the start
-  int cur[2], next_write = -1;
+  int cur[2], next_write = -1, calls[2] = {0, 0};
   parse_powermode(pm.output, cur);
   Settings before = settings;
   for (int i = 0; i < 2; i++) {
     int call = quiet.active && i == cur_battery && !energy_yield[i];
-    int target = desired_mode(&settings, i, call);
+    int target = desired_mode(&settings, i, call, cur[i], quiet.low);
     int own = verifying[i] >= 0, later = 0, branch = OBS_NONE;
     energy_absent[i] = cur[i] < 0;
     if (energy_absent[i]) {
@@ -3276,7 +3400,9 @@ static void energy_observed(void) {
     }
     if (!own && last_call_mode[i] >= 0 && cur[i] != last_call_mode[i]) {
       energy_yield[i] = quiet.active;
-      settings.saved_powermode[i] = settings.user_powermode[i] = -1;
+      // The user turned the step down here: the other source does not inherit it (it may start there by its own reading).
+      if (quiet.active && quiet.low && i == cur_battery) { quiet.low = 0; quiet.low_wall = 0; }
+      settings.saved_powermode[i] = settings.user_powermode[i] = settings.call_powermode[i] = -1;
       settings.pending[i] = 0; call = 0; branch = OBS_RELEASED;
       logf_("power mode (%s): changed outside fancurve to powermode %d: left as it is", source_name[i], cur[i]);
     } else if (own && timed_out[i] && cur[i] != verifying[i] && target == verifying[i]) {
@@ -3291,11 +3417,12 @@ static void energy_observed(void) {
         settings.pending[i] = 0;
         settings.user_powermode[i] = settings.saved_powermode[i] >= 0 ? settings.saved_powermode[i] : cur[i];
       } else energy_refused[i] = 1;
-    } else if (!own && !call && last_call_mode[i] < 0 && settings.saved_powermode[i] >= 0 && cur[i] != 0 &&
-               cur[i] != settings.saved_powermode[i]) {
-      // A mode is still saved from a call, and macOS has neither it nor the call's Automatic: the daemon died during
-      // the call and somebody chose this mode since. It stays, as the choice (it used to be written over).
-      settings.saved_powermode[i] = -1; settings.pending[i] = 0;
+    } else if (!own && (!call || !seen) && last_call_mode[i] < 0 && settings.saved_powermode[i] >= 0 &&
+               !call_left(&settings, i, cur[i]) && cur[i] != settings.saved_powermode[i]) {
+      // A mode is still saved from a call, and macOS has neither it nor a mode of the call (Automatic, or the Low Power
+      // recorded in call_powermode): the daemon died during the call and somebody chose this mode since. It stays, as
+      // the choice (it used to be written over).
+      settings.saved_powermode[i] = settings.call_powermode[i] = -1; settings.pending[i] = 0;
       settings.user_powermode[i] = cur[i]; branch = OBS_ADOPTED_CALL;
       logf_("power mode (%s): changed outside fancurve to powermode %d: left as it is", source_name[i], cur[i]);
     } else if (!own && !settings.pending[i] && settings.saved_powermode[i] < 0 && last_call_mode[i] < 0 &&
@@ -3304,10 +3431,13 @@ static void energy_observed(void) {
       branch = OBS_FOLLOWED;
     }
     verifying[i] = -1; timed_out[i] = 0;
-    energy_cur[i] = cur[i]; last_call_mode[i] = call ? cur[i] : -1;
-    target = desired_mode(&settings, i, call);
+    energy_cur[i] = cur[i]; last_call_mode[i] = call ? cur[i] : -1; calls[i] = call;
+    target = desired_mode(&settings, i, call, cur[i], quiet.low);
     if (call && target != cur[i] && settings.saved_powermode[i] < 0) settings.saved_powermode[i] = cur[i];
-    if (!call && target == cur[i]) { settings.pending[i] = 0; settings.saved_powermode[i] = -1; }
+    // Saved with the mode found, before pmset is run: a restart must know the call's Low Power for its own.
+    if (call && settings.saved_powermode[i] >= 0) settings.call_powermode[i] = target;
+    if (call) call_stale[i] = 0;  // the call has its own mode now
+    if (!call && target == cur[i]) { settings.pending[i] = 0; settings.saved_powermode[i] = settings.call_powermode[i] = -1; }
     energy_pending[i] = target == cur[i] || energy_refused[i] ? -1 : target;
     if (energy_pending[i] >= 0 && !later && next_write < 0) next_write = i;
     PmTries ended;
@@ -3331,10 +3461,19 @@ static void energy_observed(void) {
   } else {
     energy_settings_dirty = 0;
     if (next_write >= 0) {
-      int mode = energy_pending[next_write];
-      // The first attempt at a mode; the ones after a timeout are counted, and said when the run ends.
-      if (pm_tries_write(&pm_tries[next_write], mode, mono()))
-        logf_("power mode (%s): powermode %d, was %d", source_name[next_write], mode, cur[next_write]);
+      int mode = energy_pending[next_write], w = next_write;
+      // The first attempt at a mode; the ones after a timeout are counted, and said when the run ends. A call's write,
+      // and the one that puts a source back after a call, also say so in words.
+      if (pm_tries_write(&pm_tries[w], mode, mono())) {
+        if (calls[w] && mode == 1 && settings.pending[w] && settings.user_powermode[w] == 1)
+          logf_("quiet: power mode (%s) from %s to Low Power, the choice made in the app", source_name[w], MODE_NAME[cur[w]]);
+        else if (calls[w])
+          logf_("quiet: power mode (%s) from %s to %s until quiet ends", source_name[w], MODE_NAME[cur[w]], MODE_NAME[mode]);
+        else if (settings.saved_powermode[w] >= 0)
+          logf_("quiet: power mode (%s) back to %s, %s", source_name[w], MODE_NAME[mode],
+                settings.pending[w] && settings.user_powermode[w] == mode ? "the choice made meanwhile" : "the mode before quiet");
+        logf_("power mode (%s): powermode %d, was %d", source_name[w], mode, cur[w]);
+      }
       if (pm_start(next_write, mode)) snprintf(pass_error, sizeof pass_error, "pmset failed");
     }
   }
@@ -3698,6 +3837,7 @@ static int cycle(void) {
   cur_battery = source > 0;
   if (quiet_expired(&quiet, now)) {
     logf_("quiet ended: nobody renewed it, everything goes back as it was");
+    call_ended();
     event(EV_QUIET_OFF, 1); energy_due = 1;
   }
   // Source changed during quiet: automatic moves to the new one, and the one left behind resumes its mode.
@@ -3729,9 +3869,16 @@ static int cycle(void) {
   if (left) resp.state = RESP_NONE;
   else if (look) resp_pick(&resp, procs, nprocs);
   resp_said(&resp, left);
-  int ended = EV_NONE, act = decide(&manual, &ctl, c != NULL, dark_wake, quiet.active, now, &ended);
+  int ended = EV_NONE, act = decide(&manual, &ctl, c != NULL, dark_wake, quiet_for_rules(&quiet), now, &ended);
   if (!nfans) act = ACT_APPLE;  // nothing to put at maximum
   int hush = quiet_rules(quiet.active, dark_wake, act, c != NULL, manual.active);
+  // Quiet's Low Power step, on the source the call holds, when it changes the call's mode there (quiet_low_due).
+  if (quiet_low_due(&quiet, dark_wake, t, !warming(&ctl), ctl.avg) && !energy_yield[cur_battery] && !energy_absent[cur_battery] &&
+      !call_mode(&settings, cur_battery, energy_cur[cur_battery], 0)) {
+    quiet.low = 1; quiet.low_wall = wall(); energy_due = 1;
+    if (t >= QUIET_LOW_READ) logf_("quiet: reading %.1f °C (%s, %.0f °C or more): Low Power until quiet ends", t, which, QUIET_LOW_READ);
+    else logf_("quiet: average %.1f °C (%.0f °C or more): Low Power until quiet ends", ctl.avg, QUIET_LOW_AVG);
+  }
   first_step_said(t, c && act == ACT_APPLE && !hush, now);
   int maxc = act == ACT_MAX && ctl.emergency;
   if (ended == EV_MANUAL_OFF) { logf_("manual ended: time ran out"); event(EV_MANUAL_OFF, 0); }
@@ -4140,12 +4287,13 @@ static const char *command(const Command *c) {
     for (int i = 0; i < 2; i++) {
       if ((c->source != 2 && c->source != i) || energy_absent[i]) continue;
       int call = quiet.active && i == cur_battery && !energy_yield[i];
-      // During quiet the choice is for after the call. Only advertise Automatic as pending
-      // when the current reading or an outstanding write still needs reconciliation.
+      // During quiet the choice is for after the call (a choice of Low Power also holds during it, call_mode). Only
+      // advertise the call's mode as pending when the current reading or an outstanding write still needs reconciliation.
       energy_pending[i] = c->mode;
       if (call) {
-        int needs_readback = energy_cur[i] != 0 || (pm.pid && pm.source == i) || verifying[i] >= 0;
-        energy_pending[i] = needs_readback ? 0 : -1;
+        int want = call_mode(&settings, i, energy_cur[i], quiet.low);
+        int needs_readback = energy_cur[i] != want || (pm.pid && pm.source == i) || verifying[i] >= 0;
+        energy_pending[i] = needs_readback ? want : -1;
       }
     }
     write_status(asleep ? "asleep" : "running");
@@ -4158,11 +4306,12 @@ static const char *command(const Command *c) {
     if (c->seconds) {
       if (quiet_on(&quiet, c->seconds, mono(), wall())) {
         energy_yield[0] = energy_yield[1] = 0;  // a new call owns its source again
-        logf_("quiet for a call: fans to Apple and automatic power mode, for %d s unless the app renews it", c->seconds);
+        logf_("quiet for a call: fans to Apple and power mode no higher than Automatic, for %d s unless the app renews it", c->seconds);
         event(EV_QUIET_ON, 0); energy_due = 1;
       }
     } else if (quiet_off(&quiet)) {
       logf_("quiet ended: everything goes back as it was");
+      call_ended();
       event(EV_QUIET_OFF, 0); energy_due = 1;
     }
     return NULL;

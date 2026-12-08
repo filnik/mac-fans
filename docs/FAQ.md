@@ -10,6 +10,7 @@ Each entry is titled by what you see. Back to the [documentation](README.md).
 - [The fans are louder than I expected](#the-fans-are-louder-than-i-expected)
 - [The fans don't spin, or spin slowly](#the-fans-dont-spin-or-spin-slowly)
 - [The chip is hot but the fans are slow](#the-chip-is-hot-but-the-fans-are-slow)
+- [The Mac is slower and the screen dimmer during a call](#the-mac-is-slower-and-the-screen-dimmer-during-a-call)
 - [The fans run after sleep, or with the lid closed](#the-fans-run-after-sleep-or-with-the-lid-closed)
 - [macOS says Fan Monitor is damaged or can't be checked](#macos-says-fan-monitor-is-damaged-or-cant-be-checked)
 - [Opening Fan Monitor again shows no window, or I see two icons](#opening-fan-monitor-again-shows-no-window-or-i-see-two-icons)
@@ -91,11 +92,11 @@ macOS. To end By hand, press **Back to** the profile on the card.
 ## The fans don't spin, or spin slowly
 
 Below 68 °C (62 °C with Aggressive) `fancurve` leaves the fans to Apple, which keeps them at their minimum or stops
-them. Other reasons: the profile is **Apple**; a call is quiet (**Quiet for your call**); the service isn't running
+them. Other reasons: the profile is **Apple**; a call is quiet (**Quiet for your call**) or **Quiet Fans** is on (**Fans kept quiet**); the service isn't running
 (a triangle in the menu bar); on M3 and M4 laptops macOS refused to give up the fans, and `fancurve` waits 10
 minutes before trying again. A MacBook Air has no fans: the panel says **This Mac has no fans**.
 
-**Solution:** read the card on **Overview**. To end a quiet call press **End Now**; to start the curve earlier,
+**Solution:** read the card on **Overview**. To end a quiet call press **End Now** or turn **Quiet Fans** off; to start the curve earlier,
 **Settings › Energy › Profile by power source › Aggressive**.
 
 ## The chip is hot but the fans are slow
@@ -105,6 +106,16 @@ menu bar number stays plain, not orange.
 
 **Solution:** **Settings › Energy › Profile by power source**: choose **Moderate** (from 68 °C) or **Aggressive**
 (from 62 °C) for the power source you use. There is one setting for the power adapter and one for the battery.
+
+## The Mac is slower and the screen dimmer during a call
+
+During a quiet call the energy mode never goes up: **High Power** becomes **Automatic**. If the chip gets hot (the
+average at 90 °C, or a reading at 100 °C) it goes to **Low Power** until the call ends, which slows the Mac and dims
+the screen, instead of making the fans louder. The card on **Overview** says **Low Power since** the time, and
+**Settings › Energy** says **Low Power for the call**.
+
+**Solution:** to get the performance back, end the quiet: **End Now**, or **Quiet Fans** off on **Overview**. To keep
+fans and energy mode as they are during calls, **Settings › General › During calls › Quiet the fans › Off**.
 
 ## The fans run after sleep, or with the lid closed
 

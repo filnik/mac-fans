@@ -114,7 +114,7 @@ What happens when the service itself stops is in [the fan service](service.md#wh
 
 ## By hand
 
-<img src="../img/overview-by-hand-light.png" width="400" alt="Overview while set by hand: a blue card saying Manual: both fans at 60%, Moderate comes back in 58:12, with a Back to Moderate button; the curve shows Moderate's level dashed; both fans under Manual control; the By hand slider at 60% for 1 hour, back at 15:18">
+<img src="../img/overview-by-hand-light.png" width="400" alt="Overview while set by hand: a blue card saying Manual: both fans at 60%, Moderate comes back in 58:12, with a Back to Moderate button; the curve shows Moderate's level dashed; both fans under Manual control; the By hand slider at 60% for 1 hour, back at 15:18, and the Quiet Fans switch off">
 
 Drag the **By hand** slider on **Overview** to pin both fans at a percentage of their range: 0% is each fan's
 minimum, 100% its maximum. Pick how long in **For**: **15 minutes**, **1 hour**, **2 hours** or **Until I switch
@@ -130,4 +130,4 @@ By hand ends:
 
 By hand survives sleep, but not a restart of the service. During Power Nap it is suspended and the profile runs
 instead, so the fans are never left pinned in a closed Mac (**Manual resumes when the Mac wakes up fully.**). During a
-quiet call it waits too (**Manual resumes after the call.**).
+quiet call it waits too (**Manual resumes after the call.**, or **Manual resumes afterwards.** when Quiet Fans was turned on by hand).

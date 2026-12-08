@@ -21,7 +21,8 @@ hottest sensor's reading. Its colour says who runs the fans.
 | an orange number | `fancurve` runs the fans above Apple's speed |
 | a red number, or a red **—°** | full speed: **Max cooling**, or the sensors don't answer (**—°**) |
 | a blue number and a hand | **By hand**: you set the fans |
-| a red **1** | a browser or a call app uses the microphone, and **During calls** is **Ask**: the panel asks **Quiet the fans until the call ends?** |
+| a small tortoise | the fans are quiet, for a call, **Stay Quiet** or **Quiet Fans**, and the energy mode is no higher than Automatic. It takes the hand's place: manual mode waits during quiet |
+| a red **1** | a browser or a call app uses the microphone, and **During calls** is **Ask**: the panel asks **Quiet the fans until the call ends?**; or a quiet call seems over: **The call seems over** |
 | a triangle | `fancurve` isn't running: macOS has the fans |
 
 The item is redrawn only when what it shows changes. VoiceOver and the tooltip read the same state in words.
@@ -39,7 +40,7 @@ The panel is 420 × 640 points, the same for every tab. Its footer has:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../img/overview-dark.png">
-  <img src="../img/overview-light.png" width="400" alt="The Overview tab: 84.1 °C average over the last 30 seconds, 85.0 °C now on sensor TVD0, a card saying fancurve holds the fans at 4,000 rpm, the Moderate profile with its six levels, two fans at about 4,000 rpm and the By hand slider">
+  <img src="../img/overview-light.png" width="400" alt="The Overview tab: 84.1 °C average over the last 30 seconds, 85.0 °C now on sensor TVD0, a card saying fancurve holds the fans at 4,000 rpm, the Moderate profile with its six levels, two fans at about 4,000 rpm, the By hand slider and the Quiet Fans switch">
 </picture>
 
 From the top:
@@ -48,7 +49,7 @@ From the top:
   sensor (**Now on** TVD0). The sensor's name is the chip's, where Fan Monitor knows it.
 - **The card** says what is happening and what comes next. For example **fancurve holds the fans at 4,000 rpm**, with
   the band it is in and how the fans will come down; **Apple runs the fans**; **Max cooling**; **Measuring after
-  wake**; **Quiet for your call**; **Manual: both fans at 60%**; **fancurve isn't running**. A card that needs a
+  wake**; **Quiet for your call** or **Fans kept quiet**, which also says the energy mode (**Low Power since 10:01** when the chip got hot); **Manual: both fans at 60%**; **fancurve isn't running**. A card that needs a
   decision carries its button, such as **Back to Moderate** while you set the fans by hand.
 - **Keeping the Mac awake while it's hot**, when [that setting](behaviours.md#keep-the-mac-awake-while-its-hot) is
   holding off sleep.
@@ -62,6 +63,8 @@ From the top:
   under **Control**: `fancurve` with the curve's speed, **Apple** (automatic), or **Manual** with its target.
 - **By hand**: drag the slider to set both fans yourself, and pick how long in **For**. See
   [By hand](fans.md#by-hand).
+- **Quiet Fans**: a switch under By hand that hands the fans to Apple, as a quiet call does, until you turn it off.
+  See [Quiet Fans](behaviours.md#quiet-fans).
 
 A Mac without fans shows **This Mac has no fans** and no fan rows or slider.
 

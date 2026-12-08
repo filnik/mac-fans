@@ -267,7 +267,7 @@ extension SettingsView {
             }
         } note: {
             model.energyError ?? model.link.reason ?? (model.energyAvailable ? nil : String(localized: "Needs a newer fancurve."))
-                ?? String(localized: "The same setting as in System Settings › Battery. During a call, fancurve temporarily uses Automatic on the current power source.")
+                ?? String(localized: "The same setting as in System Settings › Battery. During a call, fancurve keeps it no higher than Automatic on the current power source.")
         }
     }
 

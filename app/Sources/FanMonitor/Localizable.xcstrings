@@ -154,7 +154,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Das Profil „%1$@“ pausiert, bis du zurückwechselst. Bei %2$@ °C schaltet die maximale Kühlung den manuellen Modus aus."
+            "value" : "Profil „%1$@“ pausiert, bis du zurückwechselst. Bei %2$@ °C beendet die maximale Kühlung Manuell."
           }
         },
         "en" : {
@@ -1694,6 +1694,29 @@
         }
       }
     },
+    "Back to Normal" : {
+      "comment" : "Give the fans and the energy mode back now that the call is over",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wieder normal"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revenir à la normale"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Torna normale"
+          }
+        }
+      }
+    },
     "Band %@–%@ °C." : {
       "localizations" : {
         "de" : {
@@ -2682,6 +2705,28 @@
         }
       }
     },
+    "Energy mode Automatic, or Low Power if the chip gets hot." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Energiemodus Automatisch, bei heißem Chip Leistung reduzieren."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mode d’énergie Automatique, ou Économie d’énergie si la puce chauffe."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modalità energetica «Automatica», o «Risparmio energetico» se il chip si scalda."
+          }
+        }
+      }
+    },
     "Energy mode: %@" : {
       "comment" : "An energy-mode error the app has no words for: the daemon's English code",
       "localizations" : {
@@ -2954,6 +2999,29 @@
         }
       }
     },
+    "Fans and energy mode go back to normal in %lld s." : {
+      "comment" : "Unless Stay Quiet is chosen",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lüfter und Energiemodus sind in %lld s wieder normal."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ventilateurs et mode d’énergie reviennent à la normale dans %lld s."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ventole e modalità energetica tornano normali tra %lld s."
+          }
+        }
+      }
+    },
     "Fans from 62 °C on a 15 s average: sooner, louder." : {
       "localizations" : {
         "de" : {
@@ -2998,6 +3066,29 @@
         }
       }
     },
+    "Fans kept quiet" : {
+      "comment" : "Quiet Fans is on, with no call",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lüfter bleiben leise"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ventilateurs au calme"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ventole in silenzio"
+          }
+        }
+      }
+    },
     "Fans with Apple until the call ends." : {
       "localizations" : {
         "de" : {
@@ -3020,46 +3111,24 @@
         }
       }
     },
-    "Fans with Apple, energy mode Automatic until the call ends." : {
+    "Fans with Apple until you turn Quiet Fans off." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Lüfter bei Apple, Energiemodus „Automatisch“ bis zum Ende des Anrufs."
+            "value" : "Lüfter bei Apple, bis „Lüfter leiser“ aus ist."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ventilateurs confiés à Apple et mode d’énergie Automatique jusqu’à la fin de l’appel."
+            "value" : "Ventilateurs confiés à Apple jusqu’à l’arrêt de « Calmer les ventilateurs »."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ventole ad Apple e modalità energetica «Automatica» fino alla fine della chiamata."
-          }
-        }
-      }
-    },
-    "Fans with Apple, energy mode Automatic until the call ends. Max cooling still applies." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lüfter bei Apple, Energiemodus „Automatisch“ bis zum Ende des Anrufs. Die maximale Kühlung gilt weiterhin."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pendant l’appel : ventilateurs gérés par Apple, mode Automatique. Le refroidissement maximal reste actif."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ventole ad Apple e modalità energetica «Automatica» fino alla fine della chiamata. Il raffreddamento massimo resta attivo."
+            "value" : "Ventole ad Apple finché non disattivi «Silenzia ventole»."
           }
         }
       }
@@ -4139,6 +4208,50 @@
         }
       }
     },
+    "Low Power for the call. %@ when it ends." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Leistung reduzieren während des Anrufs. %@, sobald er endet."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Économie d’énergie pendant l’appel. %@ quand il se termine."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Risparmio energetico per la chiamata. %@ quando finisce."
+          }
+        }
+      }
+    },
+    "Low Power since %@: the chip got hot." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Leistung reduziert seit %@: Der Chip wurde heiß."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Économie d’énergie depuis %@ : la puce a chauffé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Risparmio energetico dalle %@: il chip si è scaldato."
+          }
+        }
+      }
+    },
     "MB" : {
       "comment" : "Megabytes",
       "localizations" : {
@@ -4234,7 +4347,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der manuelle Modus geht nach dem Anruf weiter."
+            "value" : "Manuell geht nach dem Anruf weiter."
           }
         },
         "fr" : {
@@ -4247,6 +4360,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "La modalità manuale riprende dopo la chiamata."
+          }
+        }
+      }
+    },
+    "Manual resumes afterwards." : {
+      "comment" : "After Quiet Fans is turned off",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manuell geht danach weiter."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le mode manuel reprend ensuite."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La modalità manuale riprende dopo."
           }
         }
       }
@@ -4368,7 +4504,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die maximale Kühlung gilt weiterhin."
+            "value" : "Maximale Kühlung gilt weiter."
           }
         },
         "fr" : {
@@ -4876,28 +5012,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Non disponibile mentre il chip è a %1$@ °C o più. Torna disponibile quando scende sotto %2$@ °C."
-          }
-        }
-      }
-    },
-    "Not available while the fans are quiet for a call." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nicht verfügbar, solange die Lüfter für einen Anruf leise sind."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Indisponible pendant l’appel."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Non disponibile mentre le ventole sono silenziate per una chiamata."
           }
         }
       }
@@ -5768,6 +5882,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Silenzia ventole"
+          }
+        }
+      }
+    },
+    "Quiet Fans on" : {
+      "comment" : "Menu bar: spoken when quiet is on",
+      "localizations" : {
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ventole silenziate"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ventilateurs en mode calme"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lüfter leise gestellt"
           }
         }
       }
@@ -6747,6 +6884,29 @@
         }
       }
     },
+    "Stay Quiet" : {
+      "comment" : "Keep the fans quiet after the call, until turned off",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Leise bleiben"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rester au calme"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resta in silenzio"
+          }
+        }
+      }
+    },
     "Stop runaway commands" : {
       "localizations" : {
         "de" : {
@@ -6993,6 +7153,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "La media è abbastanza bassa, ma il sensore più caldo segna ancora %@ °C o più."
+          }
+        }
+      }
+    },
+    "The call seems over" : {
+      "comment" : "The microphone has been free for a while",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Anruf scheint beendet"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’appel semble terminé"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La chiamata sembra finita"
           }
         }
       }
@@ -7329,24 +7512,24 @@
         }
       }
     },
-    "The same setting as in System Settings › Battery. During a call, fancurve temporarily uses Automatic on the current power source." : {
+    "The same setting as in System Settings › Battery. During a call, fancurve keeps it no higher than Automatic on the current power source." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dieselbe Einstellung wie in Systemeinstellungen › Batterie. Während eines Anrufs verwendet fancurve für die aktuelle Stromquelle vorübergehend „Automatisch“."
+            "value" : "Dieselbe Einstellung wie in Systemeinstellungen › Batterie. Während eines Anrufs hält fancurve sie für die aktuelle Stromquelle höchstens auf „Automatisch“."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Le même réglage que dans Réglages Système › Batterie. Pendant un appel, fancurve utilise temporairement « Automatique » pour la source d’alimentation active."
+            "value" : "Le même réglage que dans Réglages Système › Batterie. Pendant un appel, fancurve ne le laisse pas au-dessus d’Automatique pour la source d’alimentation active."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "È la stessa impostazione di Impostazioni di Sistema › Batteria. Durante una chiamata, fancurve usa temporaneamente «Automatica» per la fonte di alimentazione in uso."
+            "value" : "È la stessa impostazione di Impostazioni di Sistema › Batteria. Durante una chiamata, fancurve non la porta oltre «Automatica» per la fonte di alimentazione in uso."
           }
         }
       }
@@ -7818,24 +8001,24 @@
         }
       }
     },
-    "While a browser or a call app uses the microphone, the fans stay with Apple and the energy mode is Automatic. Everything comes back when the call ends. Max cooling still applies." : {
+    "While a browser or a call app uses the microphone, the fans stay with Apple and the energy mode goes no higher than Automatic, or Low Power if the chip gets hot. Everything comes back when the call ends. Max cooling still applies." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Während ein Browser oder eine Anruf-App das Mikrofon verwendet, bleiben die Lüfter bei Apple und der Energiemodus ist „Automatisch“. Alles kehrt zurück, wenn der Anruf endet. Die maximale Kühlung gilt weiterhin."
+            "value" : "Während ein Browser oder eine Anruf-App das Mikrofon verwendet, bleiben die Lüfter bei Apple und der Energiemodus geht nicht über „Automatisch“, bei heißem Chip auf „Leistung reduzieren“. Alles kehrt zurück, wenn der Anruf endet. Die maximale Kühlung gilt weiterhin."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pendant qu’un navigateur ou une app d’appel utilise le micro, les ventilateurs restent confiés à Apple et le mode d’énergie est Automatique. Tout revient à la fin de l’appel. Le refroidissement maximal reste actif."
+            "value" : "Pendant qu’un navigateur ou une app d’appel utilise le micro, les ventilateurs restent confiés à Apple et le mode d’énergie ne dépasse pas Automatique, ou passe à Économie d’énergie si la puce chauffe. Tout revient à la fin de l’appel. Le refroidissement maximal reste actif."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mentre un browser o un’app di chiamate usa il microfono, le ventole restano ad Apple e la modalità energetica è «Automatica». A fine chiamata torna tutto com’era. Il raffreddamento massimo resta attivo."
+            "value" : "Mentre un browser o un’app di chiamate usa il microfono, le ventole restano ad Apple e la modalità energetica non supera «Automatica», o passa a «Risparmio energetico» se il chip si scalda. A fine chiamata torna tutto com’era. Il raffreddamento massimo resta attivo."
           }
         }
       }

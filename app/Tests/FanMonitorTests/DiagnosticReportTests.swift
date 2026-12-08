@@ -165,12 +165,14 @@ struct ScrubberTests {
     @Test func reportIncludesOnlyRecognizedSettingsAndValues() {
         var inputs = DiagnosticInputs()
         let known = ["profile_ac=apple", "profile_battery=apple", "keep_awake=1", "saved_powermode_ac=-1",
-                     "user_powermode_battery=2", "pending_powermode_ac=1"]
+                     "user_powermode_battery=2", "pending_powermode_ac=1", "call_powermode_ac=1", "call_powermode_battery=-1"]
         let personal = ["# private project", "client=private project", "profile_ac=private project", "keep_awake=1 # private project"]
         inputs.settings = (known + personal).joined(separator: "\n")
         let report = DiagnosticReport.text(inputs, description: "")
         #expect(known.allSatisfy { report.contains($0) })
         #expect(!report.contains("private project"))
+        inputs.settings = "call_powermode_ac=2\ncall_powermode_ac=01"
+        #expect(!DiagnosticReport.text(inputs, description: "").contains("call_powermode"))
     }
 
     @Test func scrubShortAccountAndHostAsWholeWords() {
@@ -314,6 +316,16 @@ struct DiagnosticReportTests {
         #expect(full.contains("\n```\n(7 fields omitted)\n") && !short.contains("(7 fields omitted)"))
         let link = GitHubIssue.link(title: DiagnosticReport.title(inputs, description: ""), full: full, short: short)
         #expect(!(link.url.absoluteString.removingPercentEncoding ?? marker).contains(marker))
+    }
+
+    @Test func `quiet low power since and the mode a call holds reach the report as numbers only`() async throws {
+        var object = try #require(try JSONSerialization.jsonObject(with: Data(statusJSON.utf8)) as? [String: Any])
+        object["quiet"] = ["active": true, "until": 1_796_467_200.0, "low_power_since": 1_796_467_100.0]
+        object["energy_override"] = ["ac": ["by": "quiet", "after": 2, "released": false, "mode": 1], "battery": NSNull()]
+        let status = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        let inputs = await DiagnosticReport.gather(sources(status: status), selectedCrash: nil)
+        let full = DiagnosticReport.text(inputs, description: "")
+        #expect(full.contains(#""low_power_since":1796467100"#) && full.contains(#""mode":1"#) && !full.contains("fields omitted)\n```"))
     }
 
     @Test func `a crash keeps the words crash reports use for its fields`() throws {

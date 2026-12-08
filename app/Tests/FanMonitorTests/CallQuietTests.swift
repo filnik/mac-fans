@@ -1,4 +1,5 @@
 import CoreAudio
+import AppKit
 import Foundation
 import Testing
 @testable import FanMonitor
@@ -55,14 +56,14 @@ struct CallQuietTests {
         #expect(machine.step(use: MicrophoneUse(app: "Zoom"), setting: .ask, available: true, now: 200) == [.ask(app: "Zoom")])
     }
 
-    @Test func `the call ends after the grace and not before`() {
+    @Test func `the end of the call is asked after the grace and not before`() {
         var machine = quiet()
         #expect(machine.step(use: nil, setting: .ask, available: true, now: 30).isEmpty)
         #expect(machine.step(use: nil, setting: .ask, available: true, now: 44.9).isEmpty)
         #expect(machine.phase == .quiet)
-        #expect(machine.step(use: nil, setting: .ask, available: true, now: 45) == [off])
-        #expect(machine.phase == .idle)
-        #expect(machine.app == nil)
+        #expect(machine.step(use: nil, setting: .ask, available: true, now: 45) == [.confirm, .send("quiet 30")])
+        #expect(machine.phase == .confirming && machine.isQuiet)
+        #expect(machine.confirmUntil == 55)
     }
 
     @Test func `a short drop keeps the quiet and starts the grace again`() {
@@ -71,7 +72,7 @@ struct CallQuietTests {
         #expect(machine.step(use: chrome, setting: .ask, available: true, now: 40).isEmpty)
         #expect(machine.step(use: nil, setting: .ask, available: true, now: 50).isEmpty)
         #expect(machine.step(use: nil, setting: .ask, available: true, now: 64).isEmpty)
-        #expect(machine.step(use: nil, setting: .ask, available: true, now: 65) == [off])
+        #expect(machine.step(use: nil, setting: .ask, available: true, now: 65) == [.confirm, .send("quiet 30")])
     }
 
     @Test func `an unanswered question goes away with the call`() {
@@ -110,7 +111,8 @@ struct CallQuietTests {
         #expect(machine.step(use: chrome, setting: .always, available: true, now: 0) == [lease])
         #expect(machine.phase == .quiet)
         #expect(machine.step(use: nil, setting: .always, available: true, now: 10).isEmpty)
-        #expect(machine.step(use: nil, setting: .always, available: true, now: 25) == [off])
+        #expect(machine.step(use: nil, setting: .always, available: true, now: 25) == [.confirm, .send("quiet 30")])
+        #expect(machine.step(use: nil, setting: .always, available: true, now: 35) == [.withdraw, off])
     }
 
     @Test func `Off does nothing`() {
@@ -157,7 +159,7 @@ struct CallQuietTests {
 
     @Test func `the lease outlives a missed renewal and the app that died`() {
         // The app never says goodbye: fancurve lets go by itself when the lease runs out.
-        #expect(Double(CallQuiet.lease) >= 2 * CallQuiet.renewEvery + CallQuiet.grace)
+        #expect(Double(CallQuiet.lease) >= 2 * CallQuiet.renewEvery + CallQuiet.grace + CallQuiet.confirmFor)
         #expect((30...600).contains(CallQuiet.lease))
         // Started again during the same call, the app knows nothing and asks.
         var relaunched = CallQuiet()
@@ -178,7 +180,7 @@ struct CallQuietTests {
         #expect(machine.step(use: nil, unknown: true, setting: .ask, available: true, now: 80).isEmpty)
         #expect(machine.step(use: nil, setting: .ask, available: true, now: 90).isEmpty)
         #expect(machine.step(use: nil, setting: .ask, available: true, now: 104.9).isEmpty)
-        #expect(machine.step(use: nil, setting: .ask, available: true, now: 105) == [off])
+        #expect(machine.step(use: nil, setting: .ask, available: true, now: 105) == [.confirm, .send("quiet 30")])
     }
 
     @Test func `the quiet command stays inside the bounds of fancurve`() {
@@ -207,7 +209,8 @@ struct CallControllerTests {
         let detector = FakeDetector()
         lazy var controller: CallController = {
             let controller = CallController(
-                detector: detector, setting: .ask, clock: { [unowned self] in now }, perform: { [unowned self] in effects.append($0) })
+                detector: detector, setting: .ask, clock: { [unowned self] in now }, sleep: { _ in try? await Task.sleep(for: .seconds(3600)) },
+                perform: { [unowned self] in effects.append($0) })
             controller.onChange = { [unowned self] in changes += 1 }
             controller.start()
             controller.tick(available: true)
@@ -228,7 +231,7 @@ struct CallControllerTests {
         #expect(world.changes == 2)
     }
 
-    @Test func `ticks renew the lease and end the call after the grace`() {
+    @Test func `ticks renew the lease and ask about the end of the call after the grace`() {
         let world = World()
         world.controller.setting = .always
         world.detector.onChange?(.use(MicrophoneUse(app: "Zoom")))
@@ -244,7 +247,10 @@ struct CallControllerTests {
         #expect(world.effects.count == 2)
         world.now = 140
         world.controller.tick(available: true)
-        #expect(world.effects.last == .send("quiet off"))
+        #expect(world.effects.suffix(2) == [.confirm, .send("quiet 30")])
+        world.now = 150
+        world.controller.tick(available: true)
+        #expect(world.effects.suffix(2) == [.withdraw, .send("quiet off")])
     }
 
     @Test func `after End Now the ticks of the same call renew nothing`() {
@@ -480,7 +486,7 @@ struct QuietStatusTests {
     @Test func `the quiet card ends the quiet and the slider waits`() {
         let model = model(quiet)
         #expect(model.card.title == "Quiet for your call")
-        #expect(model.card.detail == "Fans with Apple, energy mode Automatic until the call ends. Max cooling still applies.")
+        #expect(model.card.detail == "Fans with Apple until the call ends. Energy mode Automatic, or Low Power if the chip gets hot. Max cooling still applies.")
         #expect(model.card.button == "End Now")
         #expect(model.card.action == .endQuiet)
         #expect(model.card.icon == .call)
@@ -495,6 +501,32 @@ struct QuietStatusTests {
         let model = model(quiet.merging(["manual": ["active": true, "percent": 60, "until": NSNull()]]) { $1 })
         #expect(model.card.title == "Quiet for your call")
         #expect(model.card.detail.hasSuffix(" Manual resumes after the call."))
+    }
+
+    @Test func `the menu bar shows the tortoise while quiet is on and never with the hand`() {
+        let calm = model([:])
+        #expect(!calm.menu.quiet && !calm.menu.accessibilityLabel.contains("Quiet Fans on"))
+        let call = model(quiet)
+        #expect(call.menu.quiet && !call.menu.hand && call.menu.accessibilityLabel.hasSuffix(". Quiet Fans on"))
+        // Manual is suspended: the hand is not drawn, the tortoise is.
+        let manual = model(quiet.merging(["manual": ["active": true, "percent": 60, "until": NSNull()]]) { $1 })
+        #expect(manual.menu.quiet && !manual.menu.hand)
+        // Stay Quiet, or Quiet Fans with no call.
+        let held = PanelModel.make(
+            status: Samples.status(Samples.v2([:])), smc: Samples.smc(manual: false, rpm: 1400), fallbackCurve: .standard,
+            now: Samples.now, quiet: .held)
+        #expect(held.menu.quiet && !held.menu.hand)
+        #expect(MenuBarLabel.change(from: (calm.menu, false), to: call.menu, dark: false) == .redraw)
+    }
+
+    @MainActor @Test func `the menu bar draws the tortoise in the place of the hand`() {
+        let calm = model([:]).menu, call = model(quiet).menu
+        let title = MenuBarLabel.title(call, dark: false, plain: .black)
+        #expect(NSImage(systemSymbolName: MenuBarLabel.quietSymbol, accessibilityDescription: nil) != nil)
+        #expect(MenuBarLabel.image(calm, title: title) == nil && MenuBarLabel.image(call, title: title) != nil)
+        var both = call
+        both.hand = true
+        #expect(MenuBarLabel.image(both, title: title)?.size == MenuBarLabel.image(call, title: title)?.size)
     }
 
     @Test func `max cooling wins over the quiet card`() {

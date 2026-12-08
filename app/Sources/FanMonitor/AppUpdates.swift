@@ -119,6 +119,8 @@ struct ServiceUpdateDecision {
         /// The status is the one written before the last sleep, still in its grace after the wake: nothing is decided on it.
         var fromBeforeWake = false
         var callIdle: Bool
+        /// Quiet is held until turned off: it, not a call, is why `callIdle` is false.
+        var quietHeld = false
         /// The microphone has given its first reading; `readable`: the last one was not unknown; `inCall`: not free.
         var microphoneRead = true
         var microphoneReadable = true
@@ -145,7 +147,7 @@ struct ServiceUpdateDecision {
         guard inputs.microphoneRead else { return (nil, start) }
         let decision = Self.text(
             link: inputs.link, wait: v2 == nil ? .noStatus : wait, hotSince: hotSince,
-            microphoneReadable: inputs.microphoneReadable, inCall: inputs.inCall)
+            microphoneReadable: inputs.microphoneReadable, inCall: inputs.inCall, quietHeld: inputs.quietHeld)
         guard said.changed(decision), !decision.isEmpty else { return (nil, start) }
         let detail = wait == .heat ? inputs.status?.heatDetail ?? "" : ""
         return ("automatic service update " + decision + detail, start)
@@ -160,7 +162,7 @@ struct ServiceUpdateDecision {
 
     /// The decision in words; empty when nothing holds the update back, since `updateAutomatically` then says whether
     /// it begins or why it is skipped.
-    static func text(link: DaemonLink, wait: ServiceUpdateWait?, hotSince: Date?, microphoneReadable: Bool, inCall: Bool) -> String {
+    static func text(link: DaemonLink, wait: ServiceUpdateWait?, hotSince: Date?, microphoneReadable: Bool, inCall: Bool, quietHeld: Bool = false) -> String {
         let cap = Int(StatusV2.heatCap / 60)
         switch link {
         case .ready: return "not needed: the service is up to date"
@@ -170,6 +172,7 @@ struct ServiceUpdateDecision {
             switch wait {
             // Said once, when the cap let it go.
             case nil: return hotSince == nil ? "" : "goes ahead: still hot after \(cap) min of waiting"
+            case .call? where quietHeld: return "waits: quiet is held until it is turned off (Stay Quiet or Quiet Fans)"
             case .call?:
                 return "waits: " + (!microphoneReadable ? "the microphone could not be read"
                     : inCall ? "a call, the microphone is in use" : "a call, ending once the microphone has been free for 15 s")
@@ -205,6 +208,8 @@ struct StagedUpdateDecision {
         /// As for the service update, nothing is decided on the status from before the sleep.
         var fromBeforeWake = false
         var callIdle: Bool
+        /// Quiet is held until turned off: it, not a call, is why `callIdle` is false.
+        var quietHeld = false
         /// Before the first microphone reading the call wait means only "not read yet": nothing is logged.
         var microphoneRead = true
         var manualSent: Date?
@@ -224,7 +229,7 @@ struct StagedUpdateDecision {
         guard !inputs.panelOpen else { return .panel }
         // A clock set back counts the same way, here and for the heat: it does not hold the update for hours.
         guard let closedSince, abs(now.timeIntervalSince(closedSince)) >= panelGrace else { return .panelJustClosed }
-        guard inputs.callIdle else { return .call }
+        guard inputs.callIdle else { return inputs.quietHeld ? .quiet : .call }
         if let v2 = inputs.status?.v2 {
             guard !v2.isQuiet else { return .quiet }
             guard !v2.manual.active else { return .manual }

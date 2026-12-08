@@ -12,6 +12,8 @@ struct MenuBarState: Sendable, Equatable {
     var hand = false
     /// A call waits for an answer: a small "1" next to the temperature.
     var badge = false
+    /// Quiet is on, for a call or until turned off: a tortoise beside the temperature, in the place of the hand.
+    var quiet = false
 
     static func make(status: FancurveStatus?, hottest: Double?) -> MenuBarState {
         func degrees(_ value: Double?) -> String { value.map { Format.degrees($0) + "°" } ?? "—°" }
@@ -85,6 +87,13 @@ struct HandControl: Sendable, Equatable {
     func confirms(_ pending: Int) -> Bool { isManual && percent == pending }
 }
 
+/// Quiet Fans, the switch under By hand: the call's quiet, turned on and off by hand.
+struct QuietControl: Sendable, Equatable {
+    /// Quiet asked by this app, or held by fancurve, from a call or by hand.
+    var on = false
+    var enabled = false
+}
+
 /// How long a manual request lasts.
 enum ManualTimer: Sendable, Equatable {
     case choice(ManualDuration)
@@ -140,7 +149,12 @@ struct EnergyRow: Sendable, Equatable {
         if let owner = v2.energyOverride?.owner(of: source) {
             row.choice = owner.choice ?? owner.after
             let after = name(owner.after)
-            row.caption = String(localized: "Automatic for the call. \(after) when it ends.")
+            // Low Power is claimed only once macOS reports it on this source: until then the applying or error text speaks.
+            if owner.mode != 1 {
+                row.caption = String(localized: "Automatic for the call. \(after) when it ends.")
+            } else if mode == 1 {
+                row.caption = String(localized: "Low Power for the call. \(after) when it ends.")
+            }
         }
         if let target = v2.energyModePending?.mode(on: source) {
             if v2.energyOverride?.owner(of: source) == nil { row.choice = target }
@@ -241,6 +255,7 @@ struct PanelModel: Sendable, Equatable {
     var level: Int?
     var profile = ProfileRow(selected: .moderate)
     var hand = HandControl(percent: 0)
+    var quiet = QuietControl()
     var settings = SettingsModel()
     var link = DaemonLink.notRunning
     /// fancurve holds the "chip is hot" sleep assertion.
@@ -257,7 +272,7 @@ struct PanelModel: Sendable, Equatable {
     static func make(
         status: FancurveStatus?, smc: SMCSample, fallbackCurve: Curve, now: Date, manualEnded: Date? = nil,
         lastDuration: ManualDuration = .untilSwitchBack, calendar: Calendar = .current, call: CallCard? = nil,
-        calls: CallSetting = .ask, app: AppVersion? = .bundle
+        calls: CallSetting = .ask, quiet phase: CallQuiet.Phase = .idle, app: AppVersion? = .bundle
     ) -> PanelModel {
         let v2 = status?.v2
         let active = v2?.profile ?? .moderate
@@ -272,6 +287,10 @@ struct PanelModel: Sendable, Equatable {
         let manual = status?.isSafetyMaximum == true ? nil : status?.manual
         var profile = ProfileRow(selected: active, disabled: !link.takesCommands)
         var hand = HandControl(percent: ManualSpeed.percent(of: smc.fans), enabled: link.takesCommands, caption: link.reason ?? "")
+        // Held: Stay Quiet, or Quiet Fans turned on without a call. It lasts until it is turned off, not until a call ends.
+        let held = phase == .held
+        let quiet = QuietControl(
+            on: phase == .quiet || phase == .confirming || held || v2?.isQuiet == true, enabled: v2?.quiet != nil && link.takesCommands)
         if let v2 {
             profile.source = v2.powerSource == .battery ? String(localized: "Battery") : String(localized: "Power adapter")
             profile.onBattery = v2.powerSource == .battery
@@ -364,29 +383,37 @@ struct PanelModel: Sendable, Equatable {
                     detail: String(localized: "\(FancurveStatus.warmTarget) readings, 1 s apart. Then fancurve sets the fans from their average."),
                     dots: min(max(status.warmReadings, 0), FancurveStatus.warmTarget))
             } else if let v2, v2.isQuiet, !v2.isDark {
-                // A call is on: the fans are with Apple until the app lets go. fancurve asks for Automatic; the card
-                // says the energy mode macOS reports for this power source.
+                // A call is on: the fans are with Apple until the app lets go. fancurve lowers the energy mode to Automatic
+                // and to Low Power when the chip is hot; the card says what macOS reports for this power source.
                 ladder.style = .would
                 ladder.level = curve.clamped(status.curveLevel)
                 level = nil
                 profile.paused = true
                 let mode = v2.energyMode?.mode(on: v2.powerSource)
                 let target = v2.energyModePending?.mode(on: v2.powerSource)
-                let detail: String
-                if mode == 0 && target == nil {
-                    detail = runsFans ? String(localized: "Fans with Apple, energy mode Automatic until the call ends. Max cooling still applies.")
-                        : String(localized: "Fans with Apple, energy mode Automatic until the call ends.")
+                let energy: String?
+                let lowSince = v2.quiet?.lowPowerSince
+                if let since = lowSince, mode == 1 {
+                    energy = String(localized: "Low Power since \(Format.time(Date(timeIntervalSince1970: since), calendar)): the chip got hot.")
+                } else if lowSince != nil, target == nil, let error = v2.energyMode?.error {
+                    energy = EnergyModeError.message(error)
+                } else if mode == 0 && target == nil {
+                    energy = String(localized: "Energy mode Automatic, or Low Power if the chip gets hot.")
+                } else if let target {
+                    energy = String(localized: "Applying \(EnergyRow.name(target))…")
                 } else {
-                    let pending = target.map { String(localized: "Applying \(EnergyRow.name($0))…") }
-                    let stays = mode == 1 ? String(localized: "Low Power Mode stays on.")
+                    energy = mode == 1 ? String(localized: "Low Power Mode stays on.")
                         : mode == 2 ? String(localized: "High Power Mode stays on.") : nil
-                    detail = [
-                        String(localized: "Fans with Apple until the call ends."), pending ?? stays,
-                        runsFans ? String(localized: "Max cooling still applies.") : nil,
-                    ].compactMap(\.self).joined(separator: " ")
                 }
+                let detail = [
+                    held ? String(localized: "Fans with Apple until you turn Quiet Fans off.") : String(localized: "Fans with Apple until the call ends."),
+                    energy,
+                    runsFans ? String(localized: "Max cooling still applies.") : nil,
+                ].compactMap(\.self).joined(separator: " ")
                 card = StatusCard(
-                    tone: .neutral, icon: .call, title: String(localized: "Quiet for your call"), detail: detail,
+                    tone: .neutral, icon: .call,
+                    title: held ? String(localized: "Fans kept quiet", comment: "Quiet Fans is on, with no call") : String(localized: "Quiet for your call"),
+                    detail: detail,
                     button: String(localized: "End Now"), action: .endQuiet)
             } else if let manual {
                 let left = manual.until.map { max(0, $0 - now.timeIntervalSince1970) }
@@ -525,26 +552,31 @@ struct PanelModel: Sendable, Equatable {
                 detail: would.map { $0 > 0 ? owner + " " + String(localized: "fancurve would run them at \(speed(curve.rpm[$0])).") : owner } ?? owner)
         }
 
-        // The fans are quiet for a call whatever the card says: a manual set now would start when the call ends.
+        // The fans are quiet whatever the card says: a manual set now would start when the quiet ends. Quiet Fans, on
+        // right under the slider, says why; the caption's line goes to it, at the panel's fixed height.
         if v2?.isQuiet == true, hand.enabled {
             hand.enabled = false
-            hand.caption = String(localized: "Not available while the fans are quiet for a call.")
+            hand.caption = ""
         }
         // An older fancurve runs the fans as before; what it lacks (quiet during calls) waits for the update.
         if link == .needsUpdate { footer = String(localized: "fancurve update pending") }
         if status?.manualSuspended == true {
             card.detail += " " + (v2?.isDark == true ? String(localized: "Manual resumes when the Mac wakes up fully.")
-                : String(localized: "Manual resumes after the call."))
+                : held ? String(localized: "Manual resumes afterwards.", comment: "After Quiet Fans is turned off") : String(localized: "Manual resumes after the call."))
         }
         card.report = status.map { $0.fans.contains(where: \.error) } ?? true
         if hand.tone == .gray, card.tone == .orange { hand.tone = .orange }
         menu.badge = call != nil
+        // Manual mode is suspended during quiet: the tortoise takes the hand's place, never both.
+        menu.quiet = quiet.on
+        if menu.quiet { menu.hand = false }
         menu.accessibilityLabel = String(localized: "Chip \(menu.text). \(card.title)") + (call.map { ". " + $0.title } ?? "")
+            + (menu.quiet ? ". " + String(localized: "Quiet Fans on", comment: "Menu bar: spoken when quiet is on") : "")
         return PanelModel(
             now: now, menu: menu, hero: hero, side: side, card: card, ladder: ladder,
             fans: smc.fans.enumerated().map { fanRow($0.offset, $0.element, status: status, manual: manual != nil) },
             footer: footer, footerIsWarning: status == nil, fanless: smc.fans.isEmpty && (status?.fans.isEmpty ?? true),
-            sensors: smc.sensors, sensorsCaption: caption, curve: curve, level: level, profile: profile, hand: hand,
+            sensors: smc.sensors, sensorsCaption: caption, curve: curve, level: level, profile: profile, hand: hand, quiet: quiet,
             settings: SettingsModel(
                 ac: v2?.profileAc ?? .moderate, battery: v2?.profileBattery ?? .moderate, keepAwake: v2?.keepAwake.enabled ?? true,
                 link: link, energyError: v2?.energyMode?.error.map(EnergyModeError.message), calls: calls,

@@ -145,6 +145,33 @@ struct CallLogTests {
         #expect(lines([.withdraw], .asking, .idle, .clock) == ["question withdrawn: the microphone has been free for 15 s"])
     }
 
+    @Test func `the end of a call is asked and answered and runs out each with its reason`() {
+        #expect(lines([.confirm], .quiet, .confirming, .clock)
+            == ["call seems over: the microphone has been free for 15 s: asking whether to stay quiet, back to normal in 10 s without an answer"])
+        #expect(lines([.confirm, .send("quiet 30")], .quiet, .confirming, .clock).last
+            == "quiet lease shortened to 30 s while the question is open")
+        #expect(lines([.withdraw, .send("quiet 150")], .confirming, .held, .stay(true))
+            == ["quiet asked for 150 s: Stay Quiet answered, until turned off"])
+        #expect(lines([.withdraw, .send("quiet off")], .confirming, .idle, .stay(false)) == ["quiet ended: Back to Normal answered"])
+        #expect(lines([.withdraw, .send("quiet off")], .confirming, .idle, .clock)
+            == ["question withdrawn: no answer in 10 s", "quiet ended: no answer in 10 s"])
+        #expect(lines([.withdraw], .confirming, .quiet, .microphone)
+            == ["question withdrawn: the microphone is in use again, the same call goes on"])
+        #expect(lines([.send("quiet 150")], .held, .held, .clock) == ["quiet renewed for 150 s"])
+    }
+
+    @Test func `the Quiet Fans switch says whether the quiet ends with the call`() {
+        #expect(lines([.send("quiet 150")], .idle, .held, .control(on: true)) == ["quiet asked for 150 s: Quiet Fans turned on, until turned off"])
+        #expect(lines([.send("quiet 150")], .declined, .quiet, .control(on: true))
+            == ["quiet asked for 150 s: Quiet Fans turned on, until the call ends"])
+        #expect(lines([.send("quiet off")], .held, .idle, .control(on: false)) == ["quiet ended: Quiet Fans turned off"])
+        // A call the app took for over at the moment the microphone came back: the end comes first, then the new question.
+        #expect(lines([.ask(app: "Zoom")], .declined, .asking, .microphone)
+            == ["call over: the microphone has been free for 15 s", "call: Zoom is using the microphone: asking whether to quiet the fans"])
+        #expect(lines([.send("quiet 150")], .idle, .held, .resume)
+            == ["quiet asked for 150 s: the app started again, the quiet held until turned off is still on"])
+    }
+
     @Test func `a call that asks nothing says why`() {
         let zoom = MicrophoneUse(app: "Zoom")
         #expect(lines([], .idle, .idle, .microphone, setting: .off, use: zoom)

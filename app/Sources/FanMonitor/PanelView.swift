@@ -34,7 +34,11 @@ struct PanelActions {
     var service: (ServiceModel.Action) -> Void = { _ in }
     /// "Quiet Fans" (true) or "Not Now" for the call that waits.
     var answerCall: (Bool) -> Void = { _ in }
+    /// "Stay Quiet" (true) or "Back to Normal" when the call seems over.
+    var answerEnd: (Bool) -> Void = { _ in }
     var endQuiet: () -> Void = {}
+    /// The Quiet Fans switch: on quiets the fans, off is End Now.
+    var setQuiet: (Bool) -> Void = { _ in }
     var setCalls: (CallSetting) -> Void = { _ in }
     var report: () -> Void = {}
     var answerCrash: (CrashChoice) -> Void = { _ in }
@@ -146,7 +150,7 @@ struct PanelView: View {
         }
         // Under the panel's tabs, or under Settings' tab bar, which it would hide while the call waits for an answer.
         .overlay(alignment: .top) {
-            if let call = model.call { CallBanner(card: call, t: t, answer: actions.answerCall).padding(.top, settings ? 122 : 48) }
+            if let call = model.call { CallBanner(card: call, t: t, answer: call.endsIn == nil ? actions.answerCall : actions.answerEnd).padding(.top, settings ? 122 : 48) }
         }
         // A failed Install, Remove, Update or Repair explains itself on the About tab: show it, wherever the user went.
         .onChange(of: service.report) { _, failed in

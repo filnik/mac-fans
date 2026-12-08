@@ -113,6 +113,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().delegate = self }
         MaxCoolingNotice.requestPermission()
         CallNotice.register()
+        // A question an earlier run left in Notification Center: nothing is waiting for its answer now.
+        CallNotice.withdraw()
         updates.announceInstalledUpdate()
         if !crashes.disabled {
             Task { [diagnosticSources] in
@@ -156,8 +158,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private func updateOlderService() {
         let inputs = ServiceUpdateDecision.Inputs(
             link: store.model.link, status: store.currentStatus, fromBeforeWake: store.statusFromBeforeWake,
-            callIdle: store.callIdle, microphoneRead: store.microphoneRead, microphoneReadable: store.hasMicrophoneReading,
-            inCall: store.inCall, manualSent: store.manualSent, app: .bundle)
+            callIdle: store.callIdle, quietHeld: store.quietHeld, microphoneRead: store.microphoneRead,
+            microphoneReadable: store.hasMicrophoneReading, inCall: store.inCall, manualSent: store.manualSent, app: .bundle)
         let (line, start) = updateDecision.step(inputs, now: .now)
         if let line { AppLog.service.notice("\(line, privacy: .public)") }
         guard start else { return }
@@ -179,13 +181,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let inputs = StagedUpdateDecision.Inputs(
             automatic: updates.settings.preferences.automatic, panelOpen: panel?.isVisible == true,
             status: store.currentStatus, fromBeforeWake: store.statusFromBeforeWake, callIdle: store.callIdle,
-            microphoneRead: store.microphoneRead, manualSent: store.manualSent)
+            quietHeld: store.quietHeld, microphoneRead: store.microphoneRead, manualSent: store.manualSent)
         let (line, install) = stagedDecision.step(inputs, now: .now)
         if let line { AppLog.updates.notice("\(line, privacy: .public)") }
         if install { updates.installStaged() }
     }
 
-    /// "Quiet Fans" or "Not Now" on the call notification; a click on the notification itself opens the panel.
+    /// "Quiet Fans" or "Not Now" on the call notification, "Stay Quiet" on the one at its end; a click on either
+    /// notification itself opens the panel.
     /// "Don’t Show Again" on the update notification.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let category = response.notification.request.content.categoryIdentifier
@@ -194,9 +197,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             await MainActor.run { updates.answerNotice(action: action) }
             return
         }
-        guard category == CallNotice.category else { return }
+        guard category == CallNotice.category || category == CallNotice.endCategory else { return }
         await MainActor.run {
-            if let quiet = CallNotice.answer(action: action) {
+            if category == CallNotice.endCategory, action == CallNotice.stay {
+                store.answerEnd(stay: true)
+            } else if category == CallNotice.category, let quiet = CallNotice.answer(action: action) {
                 store.answerCall(quiet)
             } else if action == UNNotificationDefaultActionIdentifier, panel?.isVisible != true {
                 showPanel()

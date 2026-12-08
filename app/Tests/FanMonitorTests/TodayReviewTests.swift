@@ -48,7 +48,7 @@ struct EnergyModeCardTests {
 
     @Test func `the quiet card says Automatic only when macOS reports it`() {
         func detail(_ changes: [String: Any]) -> String { panel(quiet.merging(changes) { $1 }).card.detail }
-        #expect(detail([:]) == "Fans with Apple, energy mode Automatic until the call ends. Max cooling still applies.")
+        #expect(detail([:]) == "Fans with Apple until the call ends. Energy mode Automatic, or Low Power if the chip gets hot. Max cooling still applies.")
         #expect(detail(["energy_mode": ["ac": 2, "battery": 0, "error": NSNull()]])
             == "Fans with Apple until the call ends. High Power Mode stays on. Max cooling still applies.")
         #expect(detail(["power_source": "battery", "energy_mode": ["ac": 0, "battery": 1, "error": "pmset timed out"]])
@@ -56,13 +56,30 @@ struct EnergyModeCardTests {
         #expect(detail(["energy_mode": ["ac": -1, "battery": 0, "error": NSNull()]])
             == "Fans with Apple until the call ends. Max cooling still applies.")
     }
+
+    @Test func `the quiet card says Low Power and since when once the chip got hot`() {
+        func detail(_ changes: [String: Any]) -> String { panel(quiet.merging(changes) { $1 }).card.detail }
+        let since = 1_764_680_000.0
+        let time = Format.time(Date(timeIntervalSince1970: since), .current)
+        let hot: [String: Any] = ["quiet": ["active": true, "until": 1_764_680_100, "low_power_since": since],
+                                  "energy_mode": ["ac": 1, "battery": 0, "error": NSNull()]]
+        #expect(detail(hot) == "Fans with Apple until the call ends. Low Power since \(time): the chip got hot. Max cooling still applies.")
+        // Without the key, or with null, the card does not claim it.
+        let cold = ["quiet": ["active": true, "until": 1_764_680_100, "low_power_since": NSNull()]]
+        #expect(!detail(cold).contains("Low Power since"))
+        // macOS does not report Low Power on this source yet, or refused it: the applying or error text, never the claim.
+        let applying = hot.merging(["energy_mode": ["ac": 0, "battery": 0, "error": NSNull()], "energy_mode_pending": ["ac": 1, "battery": NSNull()]]) { $1 }
+        #expect(detail(applying) == "Fans with Apple until the call ends. Applying Low Power… Max cooling still applies.")
+        let refused = hot.merging(["energy_mode": ["ac": 0, "battery": 0, "error": "powermode 1 not in effect on ac"]]) { $1 }
+        #expect(detail(refused) == "Fans with Apple until the call ends. macOS did not apply the energy mode. Max cooling still applies.")
+    }
 }
 
 struct QuietHandTests {
     @Test func `by hand stays off while the fans are quiet for a call whatever the card shows`() {
         let warming = panel(quiet.merging(["warming": true, "warm_readings": 2]) { $1 })
         #expect(warming.card.title == "Measuring after wake")
-        #expect(!warming.hand.enabled && warming.hand.caption == "Not available while the fans are quiet for a call.")
+        #expect(!warming.hand.enabled && warming.hand.caption.isEmpty && warming.quiet.on)
         // Max cooling keeps its own reason.
         let hot = panel(quiet.merging(["reason": "emergency", "level": 6, "curve_level": 6, "target_rpm": -1]) { $1 })
         #expect(!hot.hand.enabled && hot.hand.caption.hasPrefix("Not available while the chip is at 105 °C or more."))
@@ -172,7 +189,7 @@ struct OverviewLayoutTests {
         let model = PanelModel.make(
             status: status, smc: SMCSample(fans: fans, sensors: Samples.smc(manual: true).sensors), fallbackCurve: .standard, now: Samples.now)
         #expect(model.fans.count == count)
-        let host = NSHostingController(rootView: OverviewView(model: model, t: .light).frame(width: room.width))
+        let host = NSHostingController(rootView: OverviewView(model: model, t: .light, scrollsWhenTight: false).frame(width: room.width))
         return host.sizeThatFits(in: room).height
     }
 
@@ -183,11 +200,46 @@ struct OverviewLayoutTests {
             try #require(LocalizationTests.entries.first { $0.key == key }?.texts["fr"]?.first)
         }
         model.card.title = try french(model.card.title)
-        model.card.detail = try french(model.card.detail)
+        // The detail is made of sentences that are each in the catalog.
+        model.card.detail = try [
+            "Fans with Apple until the call ends.", "Energy mode Automatic, or Low Power if the chip gets hot.", "Max cooling still applies.",
+        ].map(french).joined(separator: " ")
         model.card.button = try french(#require(model.card.button))
-        model.hand.caption = try french(model.hand.caption)
-        let host = NSHostingController(rootView: OverviewView(model: model, t: .light).frame(width: room.width))
+        // Quiet Fans, on under By hand, takes the line of its caption.
+        #expect(model.hand.caption.isEmpty && model.quiet.on)
+        let host = NSHostingController(rootView: OverviewView(model: model, t: .light, scrollsWhenTight: false).frame(width: room.width))
         #expect(host.sizeThatFits(in: room).height <= room.height)
+    }
+
+    @Test func `manual until you switch back fits the German panel with both fans and Quiet Fans`() throws {
+        let status = Samples.status(Samples.v2([
+            "keep_awake": ["enabled": true, "active": true], "manual": ["active": true, "percent": 45, "until": NSNull()], "level": 2, "curve_level": 2,
+        ]))
+        var model = PanelModel.make(status: status, smc: Samples.smc(manual: true), fallbackCurve: .standard, now: Samples.now)
+        let key = "%@ is paused until you switch back. Max cooling at %@ °C turns manual mode off."
+        let german = try #require(LocalizationTests.entries.first { $0.key == key }?.texts["de"]?.first)
+        model.card.detail = german.replacingOccurrences(of: "%1$@", with: "Moderat").replacingOccurrences(of: "%2$@", with: "105")
+        #expect(model.fans.count == 2 && model.quiet.enabled)
+        let host = NSHostingController(rootView: OverviewView(model: model, t: .light, scrollsWhenTight: false).frame(width: room.width))
+        #expect(host.sizeThatFits(in: room).height <= room.height)
+    }
+
+    @Test func `Quiet Fans under By hand fits the tallest Overview in manual mode and in a quiet call`() {
+        let awake = ["enabled": true, "active": true]
+        let manual = Samples.status(Samples.v2([
+            "keep_awake": awake, "manual": ["active": true, "percent": 60, "until": 1_764_683_492.0], "level": 2, "curve_level": 2,
+        ]))
+        let suspended = Samples.status(Samples.v2([
+            "keep_awake": awake, "reason": "quiet", "quiet": ["active": true, "until": 1_764_680_100], "level": 0, "curve_level": 3,
+            "target_rpm": 0, "manual": ["active": true, "percent": 60, "until": NSNull()],
+        ]))
+        for (status, phase) in [(manual, CallQuiet.Phase.idle), (suspended, .quiet), (suspended, .held)] {
+            let model = PanelModel.make(
+                status: status, smc: Samples.smc(manual: phase == .idle), fallbackCurve: .standard, now: Samples.now, quiet: phase)
+            #expect(model.keepingAwake)
+            let host = NSHostingController(rootView: OverviewView(model: model, t: .light, scrollsWhenTight: false).frame(width: room.width))
+            #expect(host.sizeThatFits(in: room).height <= room.height, "\(phase)")
+        }
     }
 
     @Test func `the Overview of a Mac with ten fans fits the panel`() {

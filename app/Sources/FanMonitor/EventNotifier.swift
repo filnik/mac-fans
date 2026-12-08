@@ -102,18 +102,33 @@ enum CallNotice {
     static let category = "call"
     static let accept = "call.quiet"
     static let decline = "call.not-now"
+    /// The question at the end of a call: only Stay Quiet, since doing nothing goes back to normal.
+    static let endCategory = "call-end"
+    static let stay = "call.stay"
+    /// Both questions share it: one replaces the other, and `withdraw` takes back either.
     private static let identifier = "call"
 
-    /// Once at launch: the buttons belong to the categories, this one's and the update's.
+    /// Once at launch: the buttons belong to the categories, the calls' and the update's.
     static func register() {
         let actions = [
             UNNotificationAction(identifier: accept, title: CallCard.accept, options: []),
             UNNotificationAction(identifier: decline, title: CallCard.decline, options: []),
         ]
+        let stayAction = UNNotificationAction(identifier: stay, title: CallCard.stay, options: [])
         MaxCoolingNotice.center?.setNotificationCategories([
             UNNotificationCategory(identifier: category, actions: actions, intentIdentifiers: [], options: []),
+            UNNotificationCategory(identifier: endCategory, actions: [stayAction], intentIdentifiers: [], options: []),
             UpdatedNotice.notificationCategory,
         ])
+    }
+
+    /// "The call seems over", saying when everything goes back by itself.
+    static func postEnd(seconds: Int) {
+        let content = UNMutableNotificationContent()
+        content.title = CallCard.endTitle
+        content.body = CallCard.backToNormal(in: seconds)
+        content.categoryIdentifier = endCategory
+        MaxCoolingNotice.center?.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
     }
 
     static func post(app: String?) {

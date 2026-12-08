@@ -6,12 +6,29 @@ struct OverviewView: View {
     var actions = PanelActions()
     /// "Report…" after the card's text.
     var report = false
+    /// Off in the layout tests, which check that the panel fits without the fan rows scrolling.
+    var scrollsWhenTight = true
     var openSettings: () -> Void = {}
     /// The slider's value while the pointer holds it, and until fancurve confirms it.
     @State private var pending: Int?
+    /// Quiet Fans as last switched, until the model shows it.
+    @State private var pendingQuiet: Bool?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        // A longer translation can leave less room than the panel has: then the fan rows scroll, as with many fans.
+        if scrollsWhenTight {
+            ViewThatFits(in: .vertical) {
+                layout(scrolling: false)
+                layout(scrolling: true)
+            }
+        } else {
+            layout(scrolling: false)
+        }
+    }
+
+    private func layout(scrolling: Bool) -> some View {
+        // 14 apart, not 16: Quiet Fans fits under By hand at the panel's fixed height, also in manual mode.
+        VStack(alignment: .leading, spacing: 14) {
             readings
             VStack(alignment: .leading, spacing: 8) {
                 card
@@ -23,12 +40,15 @@ struct OverviewView: View {
             }
             profile
             if !model.fanless {
-                fans
-                hand
+                fans(scrolling: scrolling || model.fans.count > 2)
+                VStack(alignment: .leading, spacing: 10) {
+                    hand
+                    quiet
+                }
             }
         }
         // The scrolling fan rows take all the room there is: this keeps By hand off the footer.
-        .padding(.bottom, model.fans.count > 2 ? 12 : 0)
+        .padding(.bottom, scrolling || model.fans.count > 2 ? 12 : 0)
     }
 
     /// Keep-awake under the card: held while the chip is hot, or held back by a low battery.
@@ -120,7 +140,7 @@ struct OverviewView: View {
                     Text(control.until).font(.ui(12)).monospacedDigit().foregroundStyle(t.fg2)
                 }
                 .frame(minHeight: 22)
-            } else {
+            } else if !control.caption.isEmpty {
                 Text(control.caption).font(.ui(12)).lineSpacing(1.5).foregroundStyle(t.fg2).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -130,6 +150,27 @@ struct OverviewView: View {
             guard pending != nil else { return }
             try? await Task.sleep(for: .seconds(3))
             if !Task.isCancelled { pending = nil }
+        }
+    }
+
+    /// Quiet Fans, under By hand: on quiets the fans as a call does, off is End Now.
+    private var quiet: some View {
+        let on = pendingQuiet ?? model.quiet.on
+        return HStack {
+            Text(CallCard.accept).font(.ui(13, .semibold)).foregroundStyle(t.fg)
+            Spacer()
+            SettingsSwitch(on: on, label: CallCard.accept, disabled: !model.quiet.enabled, t: t) {
+                pendingQuiet = !on
+                actions.setQuiet(!on)
+            }
+        }
+        .frame(minHeight: 20)
+        .onChange(of: model.quiet) { if model.quiet.on == pendingQuiet { pendingQuiet = nil } }
+        .task(id: pendingQuiet) {
+            // If fancurve never confirms, show what the model says.
+            guard pendingQuiet != nil else { return }
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { pendingQuiet = nil }
         }
     }
 
@@ -270,7 +311,7 @@ struct OverviewView: View {
         .accessibilityHidden(true)
     }
 
-    private var fans: some View {
+    private func fans(scrolling: Bool) -> some View {
         VStack(spacing: 0) {
             row(height: nil) {
                 Text("Fan")
@@ -282,7 +323,7 @@ struct OverviewView: View {
             .font(.ui(11)).foregroundStyle(t.fg2)
             .padding(.bottom, 6)
             t.sep.frame(height: 0.5)
-            if model.fans.count > 2 {
+            if scrolling {
                 // More fans than the panel has room for: the rows scroll in what is left, and the tabs, the
                 // readings, By hand and the footer stay where they are.
                 ScrollView { fanRows }

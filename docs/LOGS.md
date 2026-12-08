@@ -49,6 +49,27 @@ The other lines say what happened and why:
 - `stopping: signal N` says who stopped the service: 15 is macOS or an update, 2 and 18 are Ctrl-C and Ctrl-Z on a
   copy started by hand.
 
+During a call with Quiet Fans the energy mode goes no higher than Automatic, and to Low Power once the chip gets hot
+(8 Dec; see [PROTOCOL.md](../PROTOCOL.md#quiet-during-calls)):
+
+```
+08/12 10:01:12 quiet for a call: fans to Apple and power mode no higher than Automatic, for 150 s unless the app renews it
+08/12 10:01:12 quiet: power mode (ac) from High Power to Automatic until quiet ends
+08/12 10:01:12 power mode (ac): powermode 0, was 2
+08/12 10:09:40 quiet: average 90.4 °C (90 °C or more): Low Power until quiet ends
+08/12 10:09:40 quiet: power mode (ac) from Automatic to Low Power until quiet ends
+08/12 10:09:41 power mode (ac): powermode 1, was 0
+08/12 10:42:03 quiet ended: everything goes back as it was
+08/12 10:42:03 quiet: power mode (ac) back to High Power, the mode before quiet
+08/12 10:42:04 power mode (ac): powermode 2, was 1
+```
+
+- The Low Power step names what started it: `quiet: average N °C (90 °C or more)` or `quiet: reading N °C
+  (<sensor>, 100 °C or more)`, once per call. A call that found Low Power keeps it and logs no change.
+- `back to <mode>, the mode before quiet` puts back the mode found at the start; `…, the choice made meanwhile` the
+  one chosen in Fan Monitor during the call. A source changed in System Settings during the call is left alone and
+  says `changed outside fancurve to powermode N: left as it is` instead.
+
 `fancurve` also keeps its current state in `/var/run/fancurve.json`, a single ~1 KB file replaced at every cycle,
 for the menu bar app.
 
@@ -90,10 +111,11 @@ The runaway-process guard keeps its own file, `~/Library/Logs/FanMonitor/guard.l
 | DarkWake detection (T01) | `fancurve.log` | `start: System Capabilities …`, `woke after … (System Capabilities …)`, `full wake: System Capabilities … at the notification`, then `System Capabilities 15, graphics on, N s after the full-wake notification` or `System Capabilities still …` |
 | Log caps | `fancurve.log`, `fancurve.err` | `fancurve.log was N bytes: it is now fancurve.log.old…` or `…could not become fancurve.log.old (<error>): emptied`; the same with `fancurve.err` |
 | A pmset write that timed out (E01) | `fancurve.log` | `power mode (ac): pmset timed out writing powermode N (attempt 1)…`, then `…in effect after N attempts (M timed out)…` or `…stopped writing powermode N…: <why>` |
-| The first read after a restart (E02) | `fancurve.log` | `power mode (ac) at start: macOS has powermode N: <what and why>` |
+| The first read after a restart (E02) | `fancurve.log` | `power mode (ac) at start: macOS has powermode N: <what and why>`; during a call `…: a call is on: Automatic until it ends` or `…: Low Power until it ends` (`…: a call is on: Low Power, the choice made in the app, until it ends` when that Low Power was the user's choice, not yet confirmed at the stop); after a crash in quiet's Low Power, `…: macOS has powermode 1: putting back powermode 2, saved before a call`, never `adopted as the choice` |
+| Energy mode in quiet (8 Dec) | `fancurve.log` | `quiet: power mode (ac) from High Power to Automatic until quiet ends`; `quiet: average N °C (90 °C or more): Low Power until quiet ends` or `quiet: reading N °C (<sensor>, 100 °C or more): …`, then `quiet: power mode (ac) from Automatic to Low Power until quiet ends` (`quiet: power mode (ac) from Automatic to Low Power, the choice made in the app` when the Low Power is the user's own choice made in the app); at the end `quiet: power mode (ac) back to High Power, the mode before quiet` or `…, the choice made meanwhile` |
 | The first step and keep-awake waits (7 Dec) | `fancurve.log` | `a reading of N °C (<sensor>) took the average to N °C, the next one back to N °C (first threshold N °C): fans not started`; `chip hot: keeping the Mac awake (average N °C, 68 °C or more for 30 s)`, never within 30 s of the average reaching 68 °C |
 | Microphone and Core Audio (S02) | `audio` | `Core Audio read failed: <what>, OSStatus N`, `microphone reading unknown (was …)`, `microphone reading known again: … after N s unknown` |
-| Calls | `calls` | `microphone in use: Zoom (us.zoom)`, `microphone free: …`, `call: Zoom is using the microphone: asking whether to quiet the fans` or `…: nothing to do, <why>`, `answer: Not Now…`, `quiet asked for 150 s: <why>`, `quiet renewed for 150 s` (info level, once a minute), `quiet ended: <why>`, `question withdrawn: <why>`, `call over: …` |
-| Service install and updates (S01) | `service` | `register ok: status enabled` or `register failed: SMAppService N, status …` (right after an unregister macOS may refuse for a few seconds: the app retries), `fans back to macOS: confirmed (modes 0 0, no Ftst on this Mac)`, `automatic service update waits: <why>` (a call, quiet, manual mode, or `the fans are above Apple's speed or the chip is hot, up to 15 min (level N, average N °C)`), `automatic service update: begins`, `automatic service update: registered again`, `automatic service update skipped: <why>` |
-| Sparkle | `updates` | `check started …`, `update found: build N`, `installing build N`, `download of build N failed: …`; for an automatic update, `build N downloaded: installs at a quiet moment, or on quit`, `downloaded update waits: <why>` (the panel is open, `the panel closed less than 2 min ago`, a call, quiet, manual mode, `Automatic updates is off`, or the heat, up to 15 min), `downloaded update installs now`, `installing downloaded build N at a quiet moment` |
+| Calls | `calls` | `microphone in use: Zoom (us.zoom)`, `microphone free: …`, `call: Zoom is using the microphone: asking whether to quiet the fans` or `…: nothing to do, <why>`, `answer: Not Now…`, `quiet asked for 150 s: <why>` (`Quiet Fans answered`, `During calls is Always`, `Stay Quiet answered, until turned off`, `the app started again, the quiet held until turned off is still on` (a relaunch that found it still on in `fancurve`), `Quiet Fans turned on, until the call ends` or `Quiet Fans turned on, until turned off`), `quiet renewed for 150 s` (info level, once a minute), `call seems over: the microphone has been free for 15 s: asking whether to stay quiet, back to normal in 10 s without an answer`, `quiet lease shortened to 30 s while the question is open` (the question takes a 30 s lease; the next `quiet renewed for 150 s` or `quiet asked for 150 s: Stay Quiet answered…` restores the normal one), `no notification: the panel is open, its card asks` (or `…: a Focus is on, the menu bar badge and the panel ask`), `quiet ended: <why>` (`Back to Normal answered`, `no answer in 10 s`, `Quiet Fans turned off`, `End Now`, `the microphone has been free for 15 s`), `question withdrawn: <why>` (`no answer in 10 s`, or `the microphone is in use again, the same call goes on`), `call over: …` (before the lines of what the same step does next) |
+| Service install and updates (S01) | `service` | `register ok: status enabled` or `register failed: SMAppService N, status …` (right after an unregister macOS may refuse for a few seconds: the app retries), `fans back to macOS: confirmed (modes 0 0, no Ftst on this Mac)`, `automatic service update waits: <why>` (a call, `quiet is held until it is turned off (Stay Quiet or Quiet Fans)`, quiet, manual mode, or `the fans are above Apple's speed or the chip is hot, up to 15 min (level N, average N °C)`), `automatic service update: begins`, `automatic service update: registered again`, `automatic service update skipped: <why>` |
+| Sparkle | `updates` | `check started …`, `update found: build N`, `installing build N`, `download of build N failed: …`; for an automatic update, `build N downloaded: installs at a quiet moment, or on quit`, `downloaded update waits: <why>` (the panel is open, `the panel closed less than 2 min ago`, a call, quiet (also when held with Stay Quiet or Quiet Fans), manual mode, `Automatic updates is off`, or the heat, up to 15 min), `downloaded update installs now`, `installing downloaded build N at a quiet moment` |
 | Commands to fancurve | `daemon` | `<command>: late reply…` or `…not delivered…`, then a count every 10 minutes and `fancurve answers again after N timeouts…`; `<command> failed: refused (<code>)`, `…a reply that could not be read` or `…nobody listening on the socket`, then a count every 10 minutes and `commands go through again after N failures…` |

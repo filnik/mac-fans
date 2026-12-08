@@ -61,9 +61,12 @@ enum Preview {
             sensors: SMCSample.sorted(sensors))
     }
 
-    static func model(_ changes: [String: Any]?, _ smc: SMCSample, version: Int = 2, duration: ManualDuration = .untilSwitchBack) -> PanelModel {
+    static func model(
+        _ changes: [String: Any]?, _ smc: SMCSample, version: Int = 2, duration: ManualDuration = .untilSwitchBack, quiet: CallQuiet.Phase = .idle
+    ) -> PanelModel {
         PanelModel.make(
-            status: changes.flatMap { status($0, version: version) }, smc: smc, fallbackCurve: .standard, now: now, lastDuration: duration)
+            status: changes.flatMap { status($0, version: version) }, smc: smc, fallbackCurve: .standard, now: now, lastDuration: duration,
+            quiet: quiet)
     }
 
     /// The Sensors sample: a long translated name, a GPU sensor and an unknown key in the first few rows.
@@ -568,6 +571,15 @@ enum Preview {
         shots.append(Shot(name: "call-quiet", model: quiet))
         shots.append(Shot(name: "call-quiet-manual-suspended", model: model(
             with(quietStatus, ["manual": ["active": true, "percent": 60, "until": NSNull()]]), smc([1420, 1533], manual: false, top: 79.0))))
+        // The call seems over: the question at the end, still quiet. Then Stay Quiet, or Quiet Fans on with no call.
+        var ending = model(quietStatus, smc([1420, 1533], manual: false, top: 79.0), quiet: .confirming)
+        ending.call = CallCard(app: "Google Chrome", endsIn: 7)
+        ending.menu.badge = true
+        shots.append(Shot(name: "call-end", model: ending))
+        shots.append(Shot(name: "call-quiet-held", model: model(quietStatus, smc([1420, 1533], manual: false, top: 79.0), quiet: .held)))
+        shots.append(Shot(name: "call-quiet-held-manual-suspended", model: model(
+            with(quietStatus, ["manual": ["active": true, "percent": 60, "until": NSNull()]]), smc([1420, 1533], manual: false, top: 79.0),
+            quiet: .held)))
         var always = working
         always.settings.calls = .always
         shots.append(Shot(name: "call-settings-always", model: always, settings: true))

@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// The question over the top of the panel while a call waits for an answer, on every tab.
+/// The question over the top of the panel while a call waits for an answer, on every tab: at its start, or when it
+/// seems over.
 struct CallBanner: View {
     let card: CallCard
     let t: Theme
@@ -15,10 +16,10 @@ struct CallBanner: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(card.title).font(.ui(13, .semibold)).foregroundStyle(t.fg).frame(minHeight: 18)
-                Text(CallCard.question).font(.ui(12)).foregroundStyle(t.fg2)
+                Text(card.detail).font(.ui(12)).monospacedDigit().foregroundStyle(t.fg2)
                 HStack(spacing: 8) {
-                    button(CallCard.accept, primary: true) { answer(true) }
-                    button(CallCard.decline, primary: false) { answer(false) }
+                    button(card.primary, primary: true) { answer(true) }
+                    button(card.secondary, primary: false) { answer(false) }
                 }
                 .padding(.top, 8)
             }
@@ -61,7 +62,7 @@ extension SettingsView {
                 .accessibilityLabel("Quiet the fans during calls")
             }
         } note: {
-            model.link.isOld ? String(localized: "Needs a newer fancurve.") : String(localized: "While a browser or a call app uses the microphone, the fans stay with Apple and the energy mode is Automatic. Everything comes back when the call ends. Max cooling still applies.")
+            model.link.isOld ? String(localized: "Needs a newer fancurve.") : String(localized: "While a browser or a call app uses the microphone, the fans stay with Apple and the energy mode goes no higher than Automatic, or Low Power if the chip gets hot. Everything comes back when the call ends. Max cooling still applies.")
         }
     }
 }

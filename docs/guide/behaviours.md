@@ -6,12 +6,12 @@ reports. Back to the [guide](../README.md#user-guide).
 ## Calls
 
 A fan at 4,000 rpm is loud on a call. While a browser or a call app uses the microphone, Fan Monitor can hand the fans
-to Apple and set the energy mode of the power source in use to **Automatic**, then put everything back when the call
-ends. Choose in **Settings › General › During calls › Quiet the fans**:
+to Apple and keep the energy mode of the power source in use from going above **Automatic**, then put everything back
+when the call ends. Choose in **Settings › General › During calls › Quiet the fans**:
 
 - **Ask** (the default): the menu bar shows a red **1**, a card at the top of the panel and a notification ask
   **Quiet the fans until the call ends?** with **Quiet Fans** and **Not Now**. Not Now is not asked again for the
-  same call. With a Focus on, only the badge and the card ask.
+  same call, but the **Quiet Fans** switch still turns quiet on. With a Focus on, only the badge and the card ask.
 - **Always**: the fans go quiet as soon as the call starts, without asking.
 - **Off**: calls change nothing.
 
@@ -25,14 +25,61 @@ During a quiet call:
 - the card says **Quiet for your call**, with **End Now** to give the fans back to the profile at once;
 - the profile's curve and **By hand** wait; By hand resumes after the call if its time hasn't run out;
 - **Max cooling** and sensors that stop answering still send the fans to maximum;
-- an energy mode you pick in Settings for the power source in use waits until the call ends. Changing it in System
-  Settings › Battery instead takes effect at once, and the call leaves that power source alone from then on.
+- the energy mode never goes up: **High Power** becomes **Automatic**, **Automatic** and **Low Power** stay as they are.
+  A Low Power that macOS already has stays too, also after a restart of the service during the call, whoever chose it.
+  The exception is the Low Power that the call before left on that source, while its mode was still being put back:
+  a new call does not keep it;
+- if the chip gets hot, the average at 90 °C or a reading at 100 °C, the energy mode goes to **Low Power** until the
+  call ends, instead of the fans getting louder, and the card says **Low Power since** the time. That is why the Mac is
+  slower and the screen dimmer. **Max cooling** still sends the fans to maximum on top of it. The card and Settings
+  say **Low Power** only once macOS reports it on that power source; until then they say the mode is being applied, or
+  why it was not. If you change the mode in System Settings › Battery meanwhile, the call lets that source go and the
+  other power source does not take Low Power from it;
+- an energy mode you pick in Settings for the power source in use waits until the call ends, except **Low Power**,
+  which applies at once. Changing it in System Settings › Battery instead takes effect at once, and the call leaves
+  that power source alone from then on.
 
-The call ends 15 seconds after the microphone is free. The profile, By hand and the energy mode come back by themselves.
+When the microphone has been free for 15 seconds, the call seems over, and Fan Monitor asks before it lets go: the
+red **1** and a card, **The call seems over**, with **Stay Quiet** and **Back to Normal**. With the panel closed a
+notification asks instead, with **Stay Quiet**; if you close the panel while its card is asking, the notification takes
+over for the seconds that are left. A notification an earlier run left behind is removed when the app starts. A pause counts from the moment the microphone went free, even when the
+panel is closed.
+
+- **Back to Normal**, or no answer within 10 seconds: quiet ends, and the profile, By hand and the energy mode come
+  back by themselves.
+- **Stay Quiet**: the fans stay quiet until you turn **Quiet Fans** off or press **End Now**. The card then says
+  **Fans kept quiet**. While it is held, the automatic update of the service waits and says why in the log.
+- While the question is open the app asks `fancurve` for a 30 second lease, so if Fan Monitor crashes then, quiet ends
+  within 30 seconds. **Stay Quiet** or the call going on bring the normal lease back at once.
+- The microphone in use again within those 10 seconds: it is the same call going on, the question goes away and the
+  fans stay quiet.
+- If the Mac slept through the call and `fancurve` let go by itself (the lease ran out), the question is not asked when
+  the Mac wakes: there is nothing left to keep quiet, and asking would start a new quiet.
+
+### Quiet Fans
+
+The **Quiet Fans** switch on **Overview**, under **By hand**, does the same by hand, at any time:
+
+- on during a call, it quiets that call, which then ends like any other (with the question above). This is how you
+  bring quiet back after **Not Now** or **End Now**. Changing **During calls** afterwards, to **Off** for one, does not
+  end it: that setting governs a quiet started for a call, not one you turned on;
+- on without a call, or with **During calls** set to **Off**, the fans stay quiet until you turn it off;
+- it shows on whenever the fans are quiet, and turning it off is the same as **End Now**;
+- it needs a running `fancurve` that knows quiet, like the rest of this section.
+
+While the fans are quiet, the **By hand** slider waits, and the switch under it says why. The menu bar shows a small
+tortoise beside the temperature, in the place of the hand.
+
+If the Mac slept through a call and a new one starts with **During calls** on **Always**, the app just renews the
+quiet: the energy mode is not given back for a moment and lowered again.
+
+A quiet kept with **Stay Quiet**, or turned on with **Quiet Fans** and no call, survives quitting and opening Fan
+Monitor again, as long as `fancurve` still reports it: the app goes on renewing it. If `fancurve` no longer reports it,
+the app forgets it.
 
 The quiet state is a lease the app renews every minute: if Fan Monitor quits or crashes, `fancurve` puts everything
 back by itself within 150 seconds. The energy mode from before the call is saved on disk first, so a crash or a
-restart of the service still restores it.
+restart of the service still restores it, also after Low Power.
 
 Fan Monitor only reads which apps Core Audio lists as recording (macOS 14.2 or later; on 14.0 and 14.1 it only knows
 that some app is recording). It never opens the microphone, so macOS asks for no permission and shows no orange dot
@@ -64,7 +111,9 @@ shows the mode macOS reports, read again every minute. A choice that is still be
 shows as pending, and if macOS refuses a mode, Settings says so.
 
 - A profile changes the fans only; switching profile leaves the energy mode alone.
-- During a quiet call `fancurve` uses Automatic on the power source in use, and puts your mode back after.
+- During a quiet call `fancurve` keeps the mode on the power source in use no higher than Automatic, and Low Power if
+  the chip gets hot, and puts your mode back after. Settings says **Automatic for the call** or **Low Power for the
+  call**, and what comes back when it ends.
 - High Power mode uses the fans for performance, not cooling: in tests the chip stayed around 102 °C even with the
   fans at maximum. Choose **Apple** to let macOS set the fan speed, or a curve to use its speeds in this energy mode.
 
@@ -100,6 +149,7 @@ At its first launch Fan Monitor asks to send notifications. It sends them for:
 
 - **Max cooling on**, when Max cooling turns By hand off;
 - a call, when **During calls** is **Ask**;
+- a quiet call that seems over, while the panel is closed (**Stay Quiet**; back to normal in 10 seconds otherwise);
 - runaway processes, when one of those switches is on;
 - **Fan Monitor updated**, after an automatic update ([updates](#updates)).
 

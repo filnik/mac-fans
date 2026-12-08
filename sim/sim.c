@@ -1044,6 +1044,8 @@ static void test_lowtg(pthread_t th) {
 
 // Quiet during calls ("quiet"): fans to Apple and automatic power mode as long as the app renews it; at the
 // end everything goes back as it was. Aggressive profile with High Power set by hand on the charger, chip at 77 °C (4300 rpm).
+// (8 Dec) quiet carries low_power_since, its Low Power step: null while it is not on
+#define QUIET_OFF "\"quiet\":{\"active\":false,\"until\":null,\"low_power_since\":null}"
 static int quiet_is(const char *reason, int ac, int battery) {
   char want[96];
   snprintf(want, sizeof want, "\"energy_mode\":{\"ac\":%d,\"battery\":%d,\"error\":null}", ac, battery);
@@ -1056,7 +1058,7 @@ static void test_quiet(void) {
   CHECK(!strcmp(ask("profile ac aggressive"), "ok\n"));
   wait_s(70);
   CHECK(md(0) == 1 && md(1) == 1 && tg(0) == 4300 && tg(1) == 4300 && quiet_is("curve", 2, 0));
-  CHECK(has("\"quiet\":{\"active\":false,\"until\":null}") && strstr(settings_file(), "saved_powermode_ac=-1\n"));
+  CHECK(has(QUIET_OFF) && strstr(settings_file(), "saved_powermode_ac=-1\n"));
   // 1. only an administrator, and only between 30 and 600 seconds
   set_unsigned(1);  // (5 Dec) it was "not an administrator": now who may change is Fan Monitor's code, whoever runs it
   CHECK(!strcmp(ask("quiet 150"), "error permission denied\n") && !strcmp(ask("quiet off"), "error permission denied\n"));
@@ -1065,15 +1067,19 @@ static void test_quiet(void) {
   CHECK(!strcmp(ask("quiet"), "error malformed\n") && !strcmp(ask("quiet off"), "ok\n"));  // off from off: nothing
   wait_s(4);
   CHECK(tg(0) == 4300 && has("\"quiet\":{\"active\":false") && logged("quiet") == 0);
-  // 2. it starts: fans to Apple at once, automatic mode, the previous one saved on disk before changing it
+  // 2. it starts: fans to Apple at once, High Power down to automatic mode, the previous one saved on disk before
+  // changing it, with the call's mode next to it (8 Dec)
   CHECK(!strcmp(ask("quiet 150"), "ok\n"));
   wait_s(4);
   CHECK(md(0) == 0 && md(1) == 0 && quiet_is("quiet", 0, 0) && has("\"level\":0,\"curve_level\":3,\"target_rpm\":0,"));
   CHECK(has("\"quiet\":{\"active\":true,\"until\":18") && has("\"type\":\"quiet_on\"") && has("\"profile\":\"aggressive\""));
-  CHECK(strstr(settings_file(), "profile_ac=aggressive\n") && strstr(status, "saved_powermode_ac=2\n"));
-  CHECK(strstr(read_file(RUN_DIR "/pm_log"), "-c powermode 0 saved:saved_powermode_ac=2 ") && read_file(RUN_DIR "/pm_ac")[0] == '0');
-  // (the line said "until the app renews it", the opposite of what happens)
-  CHECK(logged("quiet for a call: fans to Apple and automatic power mode, for 150 s unless the app renews it") == 1);
+  CHECK(has("\"low_power_since\":null}") && has("\"energy_override\":{\"ac\":{\"by\":\"quiet\",\"after\":2,\"released\":false,\"mode\":0},"));
+  CHECK(strstr(settings_file(), "profile_ac=aggressive\n") && strstr(status, "saved_powermode_ac=2\n") && strstr(status, "call_powermode_ac=0\n"));
+  CHECK(strstr(read_file(RUN_DIR "/pm_log"), "-c powermode 0 saved:saved_powermode_ac=2 saved_powermode_battery=-1 call_powermode_ac=0 "));
+  CHECK(read_file(RUN_DIR "/pm_ac")[0] == '0' && logged("quiet: power mode (ac) from High Power to Automatic until quiet ends") == 1);
+  // (the line said "until the app renews it", the opposite of what happens; and since 8 Dec "automatic power mode"
+  // is "power mode no higher than Automatic")
+  CHECK(logged("quiet for a call: fans to Apple and power mode no higher than Automatic, for 150 s unless the app renews it") == 1);
   CHECK(logged("quiet for a call") == 1 && logged("(quiet: curve suspended)") == 1);
   // 3. renewed every 100 s: after 300 s it is still there (it would last 150), without restarting and without extra cycles
   for (int i = 0; i < 3; i++) { wait_s(100); CHECK(!strcmp(ask("quiet 150"), "ok\n")); }
@@ -1083,8 +1089,9 @@ static void test_quiet(void) {
   CHECK(!strcmp(ask("quiet off"), "ok\n"));
   wait_s(4);
   CHECK(md(0) == 1 && tg(0) == 4300 && tg(1) == 4300 && quiet_is("curve", 2, 0) && has("\"type\":\"quiet_off\""));
-  CHECK(has("\"quiet\":{\"active\":false,\"until\":null}") && strstr(settings_file(), "saved_powermode_ac=-1\n"));
+  CHECK(has(QUIET_OFF) && strstr(settings_file(), "saved_powermode_ac=-1\n") && strstr(status, "call_powermode_ac=-1\n"));
   CHECK(read_file(RUN_DIR "/pm_ac")[0] == '2' && logged("quiet ended: everything goes back as it was") == 1);
+  CHECK(logged("quiet: power mode (ac) back to High Power, the mode before quiet") == 1);
   // 5. the app dies and nobody renews: at expiry the daemon puts everything back by itself
   CHECK(!strcmp(ask("quiet 30"), "ok\n"));
   wait_s(26);
@@ -1092,31 +1099,105 @@ static void test_quiet(void) {
   wait_s(10);
   CHECK(md(0) == 1 && tg(0) == 4300 && quiet_is("curve", 2, 0) && has("\"quiet\":{\"active\":false"));
   CHECK(strstr(settings_file(), "saved_powermode_ac=-1\n") && logged("nobody renewed it") == 1);
-  // 6. emergency in quiet: maximum until it drops below 100, then Apple again; quiet stays on
+  // 6. emergency in quiet: maximum until it drops below 100, then Apple again; quiet stays on. (8 Dec) The first
+  // reading at 106 °C also puts the charger in Low Power (it used to stay Automatic: "energy_mode" ac 0 here and
+  // below), with the call's Low Power on disk before pmset runs; Low Power stays when the chip cools, until quiet ends.
+  // The ceiling still raises the fans on top of it
   CHECK(!strcmp(ask("quiet 150"), "ok\n"));
   wait_s(4);
   sim_temp = 106; wait_s(12);
   CHECK(md(0) == 1 && tg(0) == 5700 && tg(1) == 6100 && has("\"reason\":\"emergency\"") && has("\"quiet\":{\"active\":true"));
-  CHECK(has("\"energy_mode\":{\"ac\":0,"));
+  CHECK(has("\"energy_mode\":{\"ac\":1,") && has("\"low_power_since\":18") && has("\"by\":\"quiet\",\"after\":2,\"released\":false,\"mode\":1}"));
+  CHECK(strstr(settings_file(), "saved_powermode_ac=2\n") && strstr(status, "call_powermode_ac=1\n"));
+  CHECK(strstr(read_file(RUN_DIR "/pm_log"), "-c powermode 1 saved:saved_powermode_ac=2 saved_powermode_battery=-1 call_powermode_ac=1 "));
+  CHECK(logged("quiet: reading 106.0 °C (Tp01, 100 °C or more): Low Power until quiet ends") == 1);
+  CHECK(logged("quiet: power mode (ac) from Automatic to Low Power until quiet ends") == 1);
   sim_temp = 77; wait_s(7);
-  CHECK(md(0) == 0 && md(1) == 0 && quiet_is("quiet", 0, 0));
+  CHECK(md(0) == 0 && md(1) == 0 && quiet_is("quiet", 1, 0));
   // silent sensors in quiet: maximum until they come back
   sim_fail = 1; wait_s(17);
   CHECK(tg(0) == 5700 && tg(1) == 6100 && has("\"reason\":\"sensors\"") && has("\"quiet\":{\"active\":true"));
   sim_fail = 0; wait_s(7);
-  CHECK(md(0) == 0 && md(1) == 0 && quiet_is("quiet", 0, 0));
+  CHECK(md(0) == 0 && md(1) == 0 && quiet_is("quiet", 1, 0) && logged("): Low Power until quiet ends") == 1);  // once a quiet
   CHECK(!strcmp(ask("quiet off"), "ok\n"));
   sim_temp = 50; wait_s(100); sim_temp = 77; wait_s(70);  // the average goes back to 77 °C
-  CHECK(tg(0) == 4300 && quiet_is("curve", 2, 0));
+  CHECK(tg(0) == 4300 && quiet_is("curve", 2, 0) && has(QUIET_OFF) && strstr(settings_file(), "call_powermode_ac=-1\n"));
+  CHECK(logged("quiet: power mode (ac) back to High Power, the mode before quiet") == 3);
+  // 6b. (8 Dec) the average: at 92 °C it reaches 90 on the fifth reading (89.0 on the fourth), no reading reaches
+  // 100, and Low Power comes from the average. Then the user sets High Power in System Settings: theirs, the step
+  // lets go of that source, and at the end nothing is written over it
+  CHECK(!strcmp(ask("quiet 150"), "ok\n"));
+  wait_s(4);
+  CHECK(quiet_is("quiet", 0, 0) && has("\"low_power_since\":null}"));
+  sim_temp = 92; wait_s(15);
+  CHECK(quiet_is("quiet", 0, 0) && logged("(90 °C or more): Low Power until quiet ends") == 0);
+  wait_s(15);
+  CHECK(quiet_is("quiet", 1, 0) && has("\"low_power_since\":18") && logged("quiet: average 9") == 1);
+  CHECK(logged("(90 °C or more): Low Power until quiet ends") == 1 && logged("(Tp01, 100 °C or more)") == 1);
+  pm_set("2\n"); wait_s(65);
+  CHECK(has("\"energy_mode\":{\"ac\":2,\"battery\":0,\"error\":null}") && has("\"low_power_since\":null}") && has("\"released\":true}"));
+  CHECK(strstr(settings_file(), "saved_powermode_ac=-1\n") && strstr(status, "call_powermode_ac=-1\n") && md(0) == 0);
+  CHECK(logged("power mode (ac): changed outside fancurve to powermode 2: left as it is") == 1);
+  // the user turned the step down on the charger: the battery the Mac moves to does not inherit it (the chip is cool
+  // here, so the step does not start there by its own reading either)
+  sim_temp = 50; wait_s(50); CHECK(!strcmp(ask("quiet 150"), "ok\n")); wait_s(50); CHECK(!strcmp(ask("quiet 150"), "ok\n"));
+  sim_battery = 1; wait_s(7);
+  CHECK(quiet_is("quiet", 2, 0) && has("\"power_source\":\"battery\"") && has("\"low_power_since\":null}"));
+  sim_battery = 0; wait_s(7);
+  CHECK(quiet_is("quiet", 2, 0) && logged("quiet: power mode (battery) from Automatic to Low Power") == 0);
+  CHECK(!strcmp(ask("quiet off"), "ok\n"));
+  sim_temp = 50; wait_s(100); sim_temp = 77; wait_s(70);
+  CHECK(tg(0) == 4300 && quiet_is("curve", 2, 0) && logged("quiet: power mode (ac) back to") == 3);
+  // 6c. (8 Dec) one reading at 101 °C with the average far from 90: Low Power at once, a single reading is enough
+  // (it only costs speed). Then per source: unplugged during the step, the battery (Automatic) gets Low Power too,
+  // with its mode saved, and the charger gets High Power back; plugged in again, the opposite; at the end each
+  // source has its own mode again
+  CHECK(!strcmp(ask("quiet 150"), "ok\n"));
+  wait_s(4);
+  sim_temp = 101; wait_s(5); sim_temp = 77; wait_s(5);
+  CHECK(quiet_is("quiet", 1, 0) && logged("quiet: reading 101.0 °C (Tp01, 100 °C or more): Low Power until quiet ends") == 1);
+  CHECK(has("\"reason\":\"quiet\"") && md(0) == 0 && md(1) == 0);  // 101 once is not max cooling
+  sim_battery = 1; wait_s(7);
+  CHECK(quiet_is("quiet", 2, 1) && has("\"power_source\":\"battery\"") && has("\"low_power_since\":18"));
+  CHECK(strstr(settings_file(), "saved_powermode_ac=-1\nsaved_powermode_battery=0\n") && strstr(status, "call_powermode_ac=-1\ncall_powermode_battery=1\n"));
+  CHECK(logged("quiet: power mode (ac) back to High Power, the mode before quiet") == 4);
+  CHECK(logged("quiet: power mode (battery) from Automatic to Low Power until quiet ends") == 1);
+  sim_battery = 0; wait_s(7);
+  CHECK(quiet_is("quiet", 1, 0) && strstr(settings_file(), "saved_powermode_ac=2\nsaved_powermode_battery=-1\n"));
+  CHECK(strstr(status, "call_powermode_ac=1\ncall_powermode_battery=-1\n") && logged("quiet: power mode (battery) back to Automatic, the mode before quiet") == 1);
+  CHECK(!strcmp(ask("quiet off"), "ok\n"));
+  wait_s(4);
+  CHECK(quiet_is("curve", 2, 0) && has(QUIET_OFF) && strstr(settings_file(), "saved_powermode_ac=-1\nsaved_powermode_battery=-1\n"));
+  CHECK(strstr(status, "call_powermode_ac=-1\ncall_powermode_battery=-1\n") && logged("quiet: power mode (ac) back to High Power") == 5);
+  // 6d. (8 Dec) the step put Low Power on the charger and quiet ended, but the write that puts High Power back timed
+  // out: macOS still has the call's Low Power, with the saved mode on disk. A quiet that starts in that minute does
+  // not take it for the user's own: with a cool chip it goes back to Automatic, then to High Power at the end
+  CHECK(!strcmp(ask("quiet 150"), "ok\n"));
+  wait_s(4);
+  sim_temp = 101; wait_s(5); sim_temp = 77; wait_s(5);
+  CHECK(quiet_is("quiet", 1, 0) && has("\"low_power_since\":18"));
+  fclose(fopen(RUN_DIR "/pm_hang_write", "w"));
+  CHECK(!strcmp(ask("quiet off"), "ok\n"));
+  wait_s(8);
+  CHECK(access(RUN_DIR "/pm_hang_write", F_OK) && has("\"energy_mode\":{\"ac\":1,") && has(QUIET_OFF));
+  CHECK(strstr(settings_file(), "saved_powermode_ac=2\n") && strstr(status, "call_powermode_ac=1\n"));
+  CHECK(!strcmp(ask("quiet 150"), "ok\n"));
+  wait_s(5);
+  CHECK(quiet_is("quiet", 0, 0) && has("\"low_power_since\":null}") && has("\"after\":2,\"released\":false,\"mode\":0}"));
+  CHECK(!strcmp(ask("quiet off"), "ok\n"));
+  wait_s(5);
+  CHECK(quiet_is("curve", 2, 0) && has(QUIET_OFF) && strstr(settings_file(), "saved_powermode_ac=-1\n") && strstr(status, "call_powermode_ac=-1\n"));
   // 7. charger unplugged in quiet (battery: moderate profile, Low Power set by hand): the charger goes straight
-  // back as it was, the battery goes to automatic with its mode saved; at the end that one comes back too
+  // back as it was; the battery keeps its Low Power (8 Dec: a call never raises performance; it used to go to
+  // Automatic with its mode saved), so nothing is saved for it; at the end the charger's mode comes back too
   pm_set_battery("1\n");
   CHECK(!strcmp(ask("quiet 150"), "ok\n"));
   wait_s(4);
   CHECK(quiet_is("quiet", 0, 1) && strstr(settings_file(), "saved_powermode_ac=2\nsaved_powermode_battery=-1\n"));
   sim_battery = 1; wait_s(7);
-  CHECK(md(0) == 0 && quiet_is("quiet", 2, 0) && has("\"power_source\":\"battery\"") && has("\"profile\":\"moderate\""));
-  CHECK(strstr(settings_file(), "saved_powermode_ac=-1\nsaved_powermode_battery=1\n"));
+  CHECK(md(0) == 0 && quiet_is("quiet", 2, 1) && has("\"power_source\":\"battery\"") && has("\"profile\":\"moderate\""));
+  CHECK(strstr(settings_file(), "saved_powermode_ac=-1\nsaved_powermode_battery=-1\n") && has("\"low_power_since\":null}"));
+  CHECK(has("\"battery\":{\"by\":\"quiet\",\"after\":1,\"released\":false,\"mode\":1}}"));
   sim_battery = 0; wait_s(7);  // and plugged back in: the opposite
   CHECK(quiet_is("quiet", 0, 1) && strstr(settings_file(), "saved_powermode_ac=2\nsaved_powermode_battery=-1\n"));
   sim_battery = 1; wait_s(7);
@@ -1175,17 +1256,24 @@ static void test_quiet(void) {
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
   wait_s(7);
   CHECK(has("\"dark\":false") && md(0) == 0 && quiet_is("quiet", 0, 0));
-  // long sleep: at wake the time has run out and everything goes back as it was
+  // long sleep: at wake the time has run out and everything goes back as it was. (8 Dec) It sleeps in quiet's Low
+  // Power, and High Power comes back all the same
+  sim_temp = 101; wait_s(5); sim_temp = 77; wait_s(5);
+  CHECK(quiet_is("quiet", 1, 0) && strstr(settings_file(), "saved_powermode_ac=2\n") && strstr(status, "call_powermode_ac=1\n"));
   on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
   sim_slept += 600; wait_s(12);
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
   wait_s(12);
   CHECK(has("\"quiet\":{\"active\":false") && md(0) == 1 && tg(0) == 4300 && quiet_is("curve", 2, 0));
   CHECK(logged("nobody renewed it") == 2 && strstr(settings_file(), "saved_powermode_ac=-1\n"));
-  // 12. the daemon dies in the middle of a call (the process exits without stopping): the mode to restore stays on disk
+  // 12. the daemon dies in the middle of a call (the process exits without stopping): the mode to restore stays on disk.
+  // (8 Dec) It dies in quiet's Low Power, with call_powermode_ac=1 next to the saved High Power: quiet2 checks that
+  // the restart does not take that Low Power for the user's choice (the old rule adopted any mode but Automatic)
   CHECK(!strcmp(ask("quiet 150"), "ok\n"));
   wait_s(4);
   CHECK(quiet_is("quiet", 0, 0) && strstr(settings_file(), "saved_powermode_ac=2\n") && read_file(RUN_DIR "/pm_ac")[0] == '0');
+  sim_temp = 101; wait_s(5); sim_temp = 77; wait_s(5);
+  CHECK(quiet_is("quiet", 1, 0) && strstr(settings_file(), "saved_powermode_ac=2\n") && strstr(status, "call_powermode_ac=1\n"));
   printf("quiet: %d checks, %d failed\n", checks, failures);
   fflush(stdout);
   _exit(failures != 0);
@@ -1194,10 +1282,14 @@ static void test_quiet(void) {
 static void test_quiet2(pthread_t th) {
   struct stat sb;
   sim_temp = 77; wait_s(12);
-  CHECK(has("\"quiet\":{\"active\":false,\"until\":null}") && has("\"profile\":\"aggressive\"") && quiet_is("curve", 2, 0));
+  CHECK(has(QUIET_OFF) && has("\"profile\":\"aggressive\"") && quiet_is("curve", 2, 0));
   CHECK(md(0) == 1 && tg(0) == 4300 && strstr(settings_file(), "saved_powermode_ac=-1\n") && read_file(RUN_DIR "/pm_ac")[0] == '2');
-  // (6 Dec, log audit, E02) macOS has the call's Automatic: the mode saved before the call goes back, and the log says why
-  CHECK(logged("power mode (ac) at start: macOS has powermode 0: putting back powermode 2, saved before a call") == 1);
+  // (6 Dec, log audit, E02) macOS has the call's mode: the mode saved before the call goes back, and the log says why.
+  // (8 Dec) That mode is the call's Low Power (it was Automatic): recognized from call_powermode_ac, not adopted
+  CHECK(logged("power mode (ac) at start: macOS has powermode 1: putting back powermode 2, saved before a call") == 1);
+  // (user_powermode_ac=2 is the choice of point 9; adopted, the Low Power would have replaced it)
+  CHECK(logged("adopted as the choice") == 0 && strstr(settings_file(), "user_powermode_ac=2\n") && strstr(status, "call_powermode_ac=-1\n"));
+  CHECK(logged("quiet: power mode (ac) back to High Power, the mode before quiet") == 13);  // 12 in the quiet scenario
   CHECK(!strcmp(ask("quiet 150"), "ok\n"));
   wait_s(4);
   CHECK(md(0) == 0 && quiet_is("quiet", 0, 0) && strstr(settings_file(), "saved_powermode_ac=2\n"));
@@ -1214,7 +1306,8 @@ static void test_quiet2(pthread_t th) {
     on += r[12] == 8; off += r[12] == 9; expired += r[12] == 9 && r[14] == 1;
   }
   printf("quiet: %d starts, %d ends (%d by expiry)\n", on, off, expired);
-  CHECK(on == 10 && off == 9 && expired == 2);  // the quiet of point 12 has no end: the daemon died
+  // the quiet of point 12 has no end: the daemon died. (8 Dec) Four more since points 6b, 6c and 6d: it was 10 and 9
+  CHECK(on == 14 && off == 13 && expired == 2);
 }
 
 // Energy commands, call overrides and changes made directly in macOS.
@@ -1292,21 +1385,25 @@ static void test_energy(void) {
   wait_s(4);
   CHECK(pm_is('2', '0') && !strcmp(ask("quiet 600"), "ok\n"));
   wait_s(4);
-  CHECK(pm_is('0', '0') && keys_are("2", "-1", "2", "0") && has("\"energy_override\":{\"ac\":{\"by\":\"quiet\",\"after\":2,\"released\":false,\"choice\":2},\"battery\":null}"));
+  CHECK(pm_is('0', '0') && keys_are("2", "-1", "2", "0") && has("\"energy_override\":{\"ac\":{\"by\":\"quiet\",\"after\":2,\"released\":false,\"choice\":2,\"mode\":0},\"battery\":null}"));
+  // (8 Dec) Low Power chosen during the call holds during it too, since a call never raises performance: the charger
+  // gets it at once and shows it pending (it used to wait for the end of the call, Automatic until then)
   CHECK(!strcmp(ask("energy-mode all 1"), "ok pending\n"));
-  CHECK(has("\"by\":\"quiet\",\"after\":1") && !has("\"energy_mode_pending\":{\"ac\":1"));
+  CHECK(has("\"by\":\"quiet\",\"after\":1") && has("\"energy_mode_pending\":{\"ac\":1"));
   wait_s(4);
-  CHECK(pm_is('0', '1') && keys_are("2", "-1", "1", "1") && has("\"energy_override\":{\"ac\":{\"by\":\"quiet\",\"after\":1,\"released\":false,\"choice\":1},\"battery\":null}"));
-  // the charger is unplugged during the call: the charger gets the choice that was waiting, the battery goes to
-  // automatic with its own mode saved
+  CHECK(pm_is('1', '1') && keys_are("2", "-1", "1", "1") && has("\"energy_override\":{\"ac\":{\"by\":\"quiet\",\"after\":1,\"released\":false,\"choice\":1,\"mode\":1},\"battery\":null}"));
+  // the charger is unplugged during the call: the charger keeps its choice, now confirmed, and the battery keeps its
+  // Low Power (8 Dec; it used to go to Automatic with its own mode saved)
   sim_battery = 1; wait_s(7);
-  CHECK(pm_is('1', '0') && keys_are("-1", "1", "1", "1") && has("\"energy_override\":{\"ac\":null,\"battery\":{\"by\":\"quiet\",\"after\":1,\"released\":false,\"choice\":1}}"));
+  CHECK(pm_is('1', '1') && keys_are("-1", "-1", "1", "1") && has("\"energy_override\":{\"ac\":null,\"battery\":{\"by\":\"quiet\",\"after\":1,\"released\":false,\"choice\":1,\"mode\":1}}"));
+  // High Power chosen for the battery during the call waits for its end: the call keeps the Low Power it found
   CHECK(!strcmp(ask("energy-mode battery 2"), "ok pending\n") && !strcmp(ask("quiet 600"), "ok\n"));
   wait_s(4);
-  CHECK(pm_is('1', '0') && keys_are("-1", "1", "1", "2"));
-  // plugged back in: the battery gets its choice, the charger goes to automatic with the mode chosen before saved
+  CHECK(pm_is('1', '1') && keys_are("-1", "-1", "1", "2"));
+  // plugged back in: the battery gets its choice, the charger keeps its Low Power with nothing saved (8 Dec; it used
+  // to go to automatic with the mode chosen before saved)
   sim_battery = 0; wait_s(7);
-  CHECK(pm_is('0', '2') && keys_are("1", "-1", "1", "2") && has("\"energy_override\":{\"ac\":{\"by\":\"quiet\",\"after\":1,\"released\":false,\"choice\":1},\"battery\":null}"));
+  CHECK(pm_is('1', '2') && keys_are("-1", "-1", "1", "2") && has("\"energy_override\":{\"ac\":{\"by\":\"quiet\",\"after\":1,\"released\":false,\"choice\":1,\"mode\":1},\"battery\":null}"));
   CHECK(!strcmp(ask("quiet off"), "ok\n"));
   wait_s(4);
   CHECK(pm_is('1', '2') && keys_are("-1", "-1", "1", "2") && has(FREE));
@@ -1318,12 +1415,12 @@ static void test_energy(void) {
   wait_s(4);
   CHECK(pm_is('0', '2') && !strcmp(ask("energy-mode ac 1"), "ok pending\n"));
   wait_s(4);
-  CHECK(pm_is('0', '2') && keys_are("2", "-1", "1", "2"));
+  CHECK(pm_is('1', '2') && keys_are("2", "-1", "1", "2"));  // (8 Dec) Low Power at once: it was pm_is('0', '2')
   pm_set("2\n"); wait_s(65);
   CHECK(pm_is('2', '2') && keys_are("-1", "-1", "-1", "2") && has("\"energy_mode\":{\"ac\":2,\"battery\":2,\"error\":null}"));
   CHECK(has("\"energy_override\":{\"ac\":{\"by\":\"quiet\",\"after\":2,\"released\":true},\"battery\":null}") && has("\"reason\":\"quiet\""));
   sim_battery = 1; wait_s(7);
-  CHECK(pm_is('2', '0') && keys_are("-1", "2", "-1", "2") && has("\"energy_override\":{\"ac\":null,\"battery\":{\"by\":\"quiet\",\"after\":2,\"released\":false,\"choice\":2}}"));
+  CHECK(pm_is('2', '0') && keys_are("-1", "2", "-1", "2") && has("\"energy_override\":{\"ac\":null,\"battery\":{\"by\":\"quiet\",\"after\":2,\"released\":false,\"choice\":2,\"mode\":0}}"));
   sim_battery = 0; wait_s(7);
   CHECK(pm_is('2', '2') && keys_are("-1", "-1", "-1", "2") && has("\"energy_override\":{\"ac\":{\"by\":\"quiet\",\"after\":2,\"released\":true},\"battery\":null}"));
   CHECK(!strcmp(ask("quiet 600"), "ok\n"));  // a renewal is not a new call
@@ -1333,7 +1430,7 @@ static void test_energy(void) {
   CHECK(pm_is('2', '2') && keys_are("-1", "-1", "-1", "2") && has(FREE));
   CHECK(!strcmp(ask("quiet 600"), "ok\n"));  // a new call owns its source again
   wait_s(4);
-  CHECK(pm_is('0', '2') && keys_are("2", "-1", "-1", "2") && has("\"energy_override\":{\"ac\":{\"by\":\"quiet\",\"after\":2,\"released\":false},"));
+  CHECK(pm_is('0', '2') && keys_are("2", "-1", "-1", "2") && has("\"energy_override\":{\"ac\":{\"by\":\"quiet\",\"after\":2,\"released\":false,\"mode\":0},"));
   CHECK(!strcmp(ask("quiet off"), "ok\n"));
   wait_s(4);
   // 7d. pmset refuses Automatic for the call (the state says so), then the user changes the mode: theirs all the same
@@ -1358,14 +1455,13 @@ static void test_energy(void) {
   CHECK(pm_is('2', '2') && keys_are("-1", "-1", "-1", "2"));
   // Only the two external changes during a call were classified as external.
   CHECK(logged("changed outside fancurve") == 2);
-  // 8. the daemon dies in the middle of a call with a choice waiting: both modes are on disk
-  CHECK(!strcmp(ask("energy-mode ac 1"), "ok pending\n"));
-  wait_s(4);
-  CHECK(pm_is('1', '2') && !strcmp(ask("quiet 600"), "ok\n"));
+  // 8. the daemon dies in the middle of a call with a choice waiting: both modes are on disk. (8 Dec) A call no longer
+  // lowers Low Power, so the call starts from the High Power found here (it was Low Power chosen first, saved as 1)
+  CHECK(pm_is('2', '2') && !strcmp(ask("quiet 600"), "ok\n"));
   wait_s(4);
   CHECK(!strcmp(ask("energy-mode ac 2"), "ok pending\n"));
   wait_s(4);
-  CHECK(pm_is('0', '2') && keys_are("1", "-1", "2", "2"));
+  CHECK(pm_is('0', '2') && keys_are("2", "-1", "2", "2") && strstr(settings_file(), "pending_powermode_ac=1\n"));
   printf("energy: %d checks, %d failed\n", checks, failures);
   fflush(stdout);
   _exit(failures != 0);
@@ -1377,41 +1473,50 @@ static void test_energy2(pthread_t th) {
   CHECK(pm_is('2', '2') && keys_are("-1", "-1", "2", "2") && has("\"energy_override\":{\"ac\":null,\"battery\":null}"));
   // (6 Dec, log audit, E02) the first read after the restart says it kept the user's choice, and why
   CHECK(logged("power mode (ac) at start: macOS has powermode 0: the choice powermode 2 was not confirmed before the stop: writing it") == 1);
-  CHECK(has("\"quiet\":{\"active\":false,\"until\":null}") && !strcmp(ask("quiet 600"), "ok\n"));
+  CHECK(has(QUIET_OFF) && !strcmp(ask("quiet 600"), "ok\n"));
   wait_s(4);
   CHECK(pm_is('0', '2') && keys_are("2", "-1", "2", "2") && !strcmp(ask("energy-mode all 1"), "ok pending\n"));
   wait_s(4);
-  CHECK(pm_is('0', '1') && keys_are("2", "-1", "1", "1"));
+  CHECK(pm_is('1', '1') && keys_are("2", "-1", "1", "1"));  // (8 Dec) Low Power at once on the charger too: it was '0'
   stop = 1; pthread_join(th, NULL);
   CHECK(pm_is('1', '1') && keys_are("-1", "-1", "1", "1") && has("\"state\":\"stopped\"") && has("\"energy_mode\":{\"ac\":1,\"battery\":1,"));
   CHECK(logged("stopped in quiet") == 1 && md(0) == 0 && md(1) == 0);
 }
 
 // A choice made in a call survives an incomplete read. An external change just before release wins.
+// (8 Dec) A choice of Low Power made in a call holds during it too, and a call no longer lowers Low Power: the steps
+// below that relied on a choice waiting for the end, or on the call's Automatic, choose High Power (it was Low Power,
+// so the second call started from it), or Automatic after Low Power.
 static void test_release(pthread_t th) {
   wait_s(12);
   CHECK(!strcmp(ask("energy-mode battery 2"), "ok pending\n")); wait_s(4);
-  CHECK(!strcmp(ask("quiet 600"), "ok\n") && !strcmp(ask("energy-mode ac 1"), "ok pending\n"));
+  CHECK(!strcmp(ask("quiet 600"), "ok\n") && !strcmp(ask("energy-mode ac 2"), "ok pending\n"));
   fclose(fopen(RUN_DIR "/pm_noline", "w")); wait_s(65);
-  CHECK(keys_are("-1", "-1", "1", "2"));
+  CHECK(keys_are("-1", "-1", "2", "2"));
   unlink(RUN_DIR "/pm_noline"); wait_s(65);
   CHECK(pm_is('0', '2') && !strcmp(ask("quiet off"), "ok\n")); wait_s(4);
-  CHECK(pm_is('1', '2') && keys_are("-1", "-1", "1", "2"));
+  CHECK(pm_is('2', '2') && keys_are("-1", "-1", "2", "2"));
   CHECK(!strcmp(ask("quiet 600"), "ok\n")); wait_s(4);
-  CHECK(pm_is('0', '2') && keys_are("1", "-1", "1", "2"));
+  CHECK(pm_is('0', '2') && keys_are("2", "-1", "2", "2"));
   fclose(fopen(RUN_DIR "/pm_noline", "w")); wait_s(65);
-  CHECK(has("\"energy_mode\":{\"ac\":-1,") && keys_are("1", "-1", "1", "2"));
+  CHECK(has("\"energy_mode\":{\"ac\":-1,") && keys_are("2", "-1", "2", "2"));
   pm_set("2\n"); unlink(RUN_DIR "/pm_noline");
   CHECK(!strcmp(ask("quiet off"), "ok\n")); wait_s(4);
   CHECK(pm_is('2', '2') && keys_are("-1", "-1", "-1", "2"));
   CHECK(logged("power mode (ac): changed outside fancurve to powermode 2") == 1);
   // A refused user choice on call exit falls back to the snapshot. If that too is refused,
-  // keep it on disk and retry after the next periodic read.
+  // keep it on disk and retry after the next periodic read. (8 Dec) The choice refused is Automatic, made after a
+  // choice of Low Power that the call keeps until it ends (it was Low Power, which now holds during the call)
   CHECK(!strcmp(ask("quiet 600"), "ok\n")); wait_s(4);
   CHECK(pm_is('0', '2') && !strcmp(ask("energy-mode ac 1"), "ok pending\n")); wait_s(4);
+  CHECK(pm_is('1', '2') && logged("quiet: power mode (ac) from Automatic to Low Power, the choice made in the app") == 1);
+  CHECK(logged("to Low Power until quiet ends") == 0 && !strcmp(ask("energy-mode ac 0"), "ok pending\n")); wait_s(4);
+  CHECK(pm_is('1', '2') && keys_are("2", "-1", "0", "2"));
   fclose(fopen(RUN_DIR "/pm_refuse", "w"));
   CHECK(!strcmp(ask("quiet off"), "ok\n")); wait_s(4);
-  CHECK(pm_is('0', '2') && keys_are("2", "-1", "2", "2") && has("powermode 1 not in effect on ac"));
+  CHECK(pm_is('1', '2') && keys_are("2", "-1", "2", "2") && has("powermode 0 not in effect on ac"));
+  CHECK(logged("quiet: power mode (ac) back to Automatic, the choice made meanwhile") == 1);
+  CHECK(logged("quiet: power mode (ac) back to High Power, the mode before quiet") == 1);
   unlink(RUN_DIR "/pm_refuse"); wait_s(65);
   CHECK(pm_is('2', '2') && keys_are("-1", "-1", "2", "2") && has("\"error\":null"));
   stop = 1; pthread_join(th, NULL);
@@ -1446,7 +1551,7 @@ static void test_choice(pthread_t th) {
   CHECK(!strcmp(ask("quiet 600"), "ok\n")); wait_s(4);
   CHECK(pm_is('0', '2') && keys_are("2", "-1", "2", "2"));
   CHECK(!strcmp(ask("energy-mode ac 1"), "ok pending\n")); wait_s(4);
-  CHECK(pm_is('0', '2') && keys_are("2", "-1", "1", "2"));
+  CHECK(pm_is('1', '2') && keys_are("2", "-1", "1", "2"));  // (8 Dec) Low Power holds during the call too: it was '0'
   term(th);
   CHECK(pm_is('1', '2') && keys_are("-1", "-1", "1", "2") && md(0) == 0);
 }
@@ -1668,17 +1773,20 @@ static void test_term2(pthread_t th) {
   wait_s(12);
   CHECK(!strcmp(ask("quiet 600"), "ok\n")); wait_s(4);
   CHECK(pm_is('0', '2') && !strcmp(ask("energy-mode all 1"), "ok pending\n")); wait_s(4);
-  CHECK(pm_is('0', '1') && keys_are("2", "-1", "1", "1"));
+  CHECK(pm_is('1', '1') && keys_are("2", "-1", "1", "1"));  // (8 Dec) Low Power at once on the charger too: it was '0'
   term(th);
   CHECK(pm_is('1', '1') && keys_are("-1", "-1", "1", "1") && logged("stopped in quiet") == 1);
 }
+// (8 Dec) A call no longer lowers the Low Power term2 left, so the charger goes to High Power first: the call then
+// has a mode to save and to fail to restore (it used to start the call from Low Power, saved as 1)
 static void test_term3(pthread_t th) {
   wait_s(12);
+  CHECK(!strcmp(ask("energy-mode ac 2"), "ok pending\n")); wait_s(4);
   CHECK(!strcmp(ask("quiet 600"), "ok\n")); wait_s(4);
-  CHECK(pm_is('0', '1') && keys_are("1", "-1", "1", "1"));
+  CHECK(pm_is('0', '1') && keys_are("2", "-1", "2", "1"));
   fclose(fopen(RUN_DIR "/pm_refuse", "w"));
   term(th);
-  CHECK(pm_is('0', '1') && keys_are("1", "-1", "1", "1") && md(0) == 0);
+  CHECK(pm_is('0', '1') && keys_are("2", "-1", "2", "1") && md(0) == 0);
   unlink(RUN_DIR "/pm_refuse");
 }
 static void test_term_owned(pthread_t th, int restart) {
@@ -2561,6 +2669,30 @@ static void test_energy_crash(pthread_t th) {
   CHECK(pm_is('1', '0') && pm_sets() == 0 && keys_are("-1", "-1", "1", "-1"));
 }
 
+// (8 Dec, F1) The same death, but the app renews the call before the first read ends (the read hangs for 2 s): the
+// call is on when the daemon first sees Low Power. It stays Low Power, becomes the choice, and the end of the call
+// does not write High Power over it.
+static void energy_crash_call_fixture(void) {
+  FILE *f = fopen(SETTINGS_DIR "/settings", "w");
+  if (f) { fputs("user_powermode_ac=2\nsaved_powermode_ac=2\npending_powermode_ac=0\ncall_powermode_ac=0\n", f); fclose(f); }
+  pm_set("1\n");
+  fclose(fopen(RUN_DIR "/pm_hang", "w"));
+}
+static void test_energy_crash_call(pthread_t th) {
+  wait_s(0.5);
+  CHECK(!strcmp(ask("quiet 150"), "ok\n"));
+  wait_s(2.5);
+  unlink(RUN_DIR "/pm_hang");
+  wait_s(10);
+  CHECK(pm_is('1', '0') && pm_sets() == 0 && keys_are("-1", "-1", "1", "-1") && strstr(settings_file(), "call_powermode_ac=-1\n"));
+  CHECK(logged("power mode (ac) at start: macOS has powermode 1: adopted as the choice") == 1);
+  CHECK(!strcmp(ask("quiet off"), "ok\n"));
+  wait_s(5);
+  CHECK(pm_is('1', '0') && pm_sets() == 0 && !strstr(read_file(RUN_DIR "/pm_log"), "powermode 2"));
+  term(th);
+  CHECK(pm_is('1', '0') && pm_sets() == 0);
+}
+
 // (6 Dec) The app's plist sends stderr to fancurve.err and no newsyslog rule comes with it: over 1 MB at start the
 // file becomes .old, replacing the one before, and stderr starts a new one. "link": fancurve.err is a link to the
 // file stderr writes to, and nothing is touched. "dir": .old cannot be replaced, and the file is emptied where it is.
@@ -2720,6 +2852,7 @@ int main(int argc, char **argv) {
   if (machine && !strcmp(machine, "choice")) choice_old_settings();
   if (machine && !strncmp(machine, "wake-", 5)) wake_start_fixture(!strcmp(machine, "wake-unsure"));
   if (machine && !strcmp(machine, "energy-crash")) energy_crash_fixture();
+  if (machine && !strcmp(machine, "energy-crash-call")) energy_crash_call_fixture();
   if (machine && !strncmp(machine, "logcap", 6)) logcap_fixture(!strcmp(machine, "logcap-fail"));
   if (machine && !strcmp(machine, "m5x")) sim_fans = 1;
   if (machine && !strcmp(machine, "term")) sim_temp = 90;  // fans on the curve: the stop has them to hand back
@@ -2760,6 +2893,7 @@ int main(int argc, char **argv) {
     }
     else if (!strcmp(machine, "wake-start") || !strcmp(machine, "wake-unsure")) test_wake_start(th, !strcmp(machine, "wake-unsure"));
     else if (!strcmp(machine, "energy-crash")) test_energy_crash(th);
+    else if (!strcmp(machine, "energy-crash-call")) test_energy_crash_call(th);
     else if (!strcmp(machine, "day") || !strcmp(machine, "day-faults")) test_day(th, machine[3] != 0);
     else if (!strncmp(machine, "errcap", 6)) test_errcap(th, machine[6] ? machine + 7 : "");
     else if (!strcmp(machine, "logcap") || !strcmp(machine, "logcap-fail")) test_logcap(th, !strcmp(machine, "logcap-fail"));

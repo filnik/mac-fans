@@ -1,0 +1,14 @@
+profile_ac=aggressive
+profile_battery=aggressive
+keep_awake=1
+saved_powermode_ac=2
+saved_powermode_battery=0
+user_powermode_ac=-1
+user_powermode_battery=2
+pending_powermode_ac=1
+pending_powermode_battery=1
+call_powermode_ac=1
+call_powermode_battery=0
+call_powermode_ac=2
+call_powermode_battery=-1
+call_powermode_ac=01

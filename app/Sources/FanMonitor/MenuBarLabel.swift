@@ -51,10 +51,10 @@ enum MenuBarLabel {
 
     static let warningImage = symbol("exclamationmark.triangle")
 
-    /// The triangle wins; a call waiting in manual mode shows both the hand and the "1".
+    /// The triangle wins; a call waiting in manual mode shows both the hand and the "1". Quiet takes the hand's place.
     static func image(_ state: MenuBarState, title: NSAttributedString) -> NSImage? {
         if state.warning { return warningImage }
-        let hand = state.hand ? handImage(title) : nil
+        let hand = state.quiet ? signImage(quietSymbol, title) : state.hand ? signImage("hand.raised", title) : nil
         guard state.badge, let badge = badgeImage else { return hand }
         guard let hand else { return badge }
         return sideBySide(hand.isTemplate ? hand.withSymbolConfiguration(.init(paletteColors: [.labelColor])) ?? hand : hand, badge)
@@ -81,10 +81,13 @@ enum MenuBarLabel {
         return image
     }()
 
-    /// Manual mode: a hand in the colour of the number.
-    static func handImage(_ title: NSAttributedString) -> NSImage? {
-        guard let image = symbol("hand.raised"), title.length > 0,
-              let color = title.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor else { return symbol("hand.raised") }
+    /// Quiet: a tortoise, slow and calm. SF Symbols has had it since macOS 11.
+    static let quietSymbol = "tortoise"
+
+    /// Manual mode's hand or quiet's tortoise, in the colour of the number.
+    static func signImage(_ name: String, _ title: NSAttributedString) -> NSImage? {
+        guard let image = symbol(name), title.length > 0,
+              let color = title.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor else { return symbol(name) }
         let tinted = image.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [color]))
         tinted?.isTemplate = false
         return tinted

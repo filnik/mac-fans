@@ -4,6 +4,8 @@ import Foundation
 enum DaemonLog {
     private static let profile = "apple|moderate|aggressive"
     private static let source = "ac|battery"
+    /// MODE_NAME in fancurve.c.
+    private static let modeName = "Automatic|Low Power|High Power"
     private static let fanMode = "on automatic|in MANUAL|in an unreadable state"
     /// fancurve's ring files by name, never a path, and the steps on one that can fail.
     private static let ring = #"(?:temps-5s|temps-1m|fans-5s|fans-1m|events|procs-1m)\.ring"#
@@ -32,7 +34,7 @@ enum DaemonLog {
     /// Why the first read after a start did what it did with a source's power mode (energy_start_line).
     private static let startReason = #"adopted as the choice: a call had saved powermode [0-2], and macOS has neither it nor Automatic"#
         + #"|adopted as the choice: changed in System Settings while fancurve was stopped \(the choice was powermode [0-2]\)"#
-        + #"|a call is on: Automatic until it ends|the choice, in effect|no choice made: left as it is"#
+        + #"|a call is on: (?:Automatic|Low Power) until it ends|a call is on: Low Power, the choice made in the app, until it ends|the choice, in effect|no choice made: left as it is"#
         + #"|the choice powermode [0-2] was not confirmed before the stop: writing it"#
         + #"|putting back powermode [0-2], saved before a call|writing powermode [0-2]"#
     private static let action = #"maximum \((?:sensors unreadable|emergency|heavy load)\)|manual at \d{1,3} %"#
@@ -148,6 +150,12 @@ enum DaemonLog {
         ("power mode chosen for %s: powermode %d", ["both sources|the battery|the charger"]),
         ("quiet for a call: fans to Apple and automatic power mode, until the app renews it", []),
         ("quiet for a call: fans to Apple and automatic power mode, for %d s unless the app renews it", []),
+        ("quiet for a call: fans to Apple and power mode no higher than Automatic, for %d s unless the app renews it", []),
+        ("quiet: power mode (%s) from %s to %s until quiet ends", [source, modeName, modeName]),
+        ("quiet: power mode (%s) from %s to Low Power, the choice made in the app", [source, modeName]),
+        ("quiet: power mode (%s) back to %s, %s", [source, modeName, "the choice made meanwhile|the mode before quiet"]),
+        ("quiet: average %.1f °C (%.0f °C or more): Low Power until quiet ends", []),
+        ("quiet: reading %.1f °C (%s, %.0f °C or more): Low Power until quiet ends", ["[A-Za-z0-9-]{4}"]),
         ("quiet ended: everything goes back as it was", []),
         ("--log with another file ignored: as root the log is %s", [#"/var/log/fancurve\.log"#]),
         ("AppleSMC cannot be opened", []),

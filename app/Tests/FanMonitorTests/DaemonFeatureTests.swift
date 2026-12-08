@@ -136,6 +136,22 @@ struct EnergyModeSettingsTests {
         #expect(quiet[0] == EnergyRow(source: .ac, mode: 0, choice: 2, caption: "Automatic for the call. High Power when it ends."))
     }
 
+    @Test func `a call that holds Low Power says so`() {
+        let call: [String: Any] = ["quiet": ["active": true, "until": 1_764_680_150.0], "reason": "quiet", "level": 0, "target_rpm": 0]
+        let held = rows(call.merging(["energy_mode": mode(ac: 1), "energy_override": ["ac": ["by": "quiet", "after": 2, "mode": 1], "battery": NSNull()]]) { $1 })
+        #expect(held[0] == EnergyRow(source: .ac, mode: 1, choice: 2, caption: "Low Power for the call. High Power when it ends."))
+    }
+
+    @Test func `a call says Low Power only once macOS reports it on that source`() {
+        let call: [String: Any] = ["quiet": ["active": true, "until": 1_764_680_150.0], "reason": "quiet", "level": 0, "target_rpm": 0]
+        let override: [String: Any] = ["ac": ["by": "quiet", "after": 2, "mode": 1], "battery": NSNull()]
+        let waiting = rows(call.merging(["energy_mode": mode(ac: 0), "energy_override": override,
+                                         "energy_mode_pending": ["ac": 1, "battery": NSNull()]]) { $1 })
+        #expect(waiting[0] == EnergyRow(source: .ac, mode: 0, choice: 2, caption: "Applying Low Power…"))
+        let refused = rows(call.merging(["energy_mode": mode(ac: 0), "energy_override": override]) { $1 })
+        #expect(refused[0] == EnergyRow(source: .ac, mode: 0, choice: 2, caption: nil))
+    }
+
     @Test func `the call releases an external change`() {
         // A call that let go says nothing: the mode is simply the one set.
         let call = rows(["energy_mode": mode(ac: 1), "energy_override": ["ac": ["by": "quiet", "after": 1, "released": true], "battery": NSNull()]])

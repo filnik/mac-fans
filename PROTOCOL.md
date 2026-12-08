@@ -159,12 +159,18 @@ Curves (average temperature → rpm; `-1` = each fan's maximum):
 
 A temporary override the app asks for while a browser or a call app uses the microphone (the app decides when; the
 daemon knows nothing about calls). It is not a profile change: `profile_ac` and `profile_battery` stay as they are
-and nothing about it is written to the settings, except the energy mode it found (below).
+and nothing about it is written to the settings, except the energy mode it found and the one it set (below).
 
 - **Lease.** `quiet <seconds>` (30–600) starts it, or renews it when it is already on: it then lasts until that many
-  seconds from now, on the clock that also counts sleep. `quiet off` ends it. The app renews every 60 s with 150 s;
-  when nobody renews (the app quit or crashed), the daemon ends it by itself at the deadline and puts everything
-  back. A daemon restart forgets it: the next renewal starts it again.
+  seconds from now, on the clock that also counts sleep. `quiet off` ends it. The app renews every 60 s with 150 s,
+  and while the end-of-call question is open it sends `quiet 30`, so that an app that crashes then lets go within 30 s
+  (a renewal replaces the deadline, shorter or longer; the app goes back to 150 s as soon as the question is answered
+  or the call goes on); when nobody renews (the app quit or crashed), the daemon ends it by itself at the deadline and puts everything
+  back. A daemon restart forgets it: the next renewal starts it again. The app sends its commands one at a time, in
+  the order of the steps that made them. It keeps when the lease it gave runs out: if a sleep outlasted it, the app
+  ends the call's quiet with `quiet off` instead of asking whether the call is over, since that question would start
+  a new quiet. A quiet it holds until turned off (Stay Quiet, Quiet Fans with no call) is saved in the app's
+  preferences; after a relaunch the app renews it while `quiet.active` is still true, and forgets it otherwise.
 - **Fans.** The curve and manual mode are suspended and the fans are with Apple. What leads to maximum still does:
   max cooling (≥ 105 °C twice, until < 100 °C) and 3 failed readings go to max as without quiet, with every
   profile (the Apple ones too) and from a suspended manual (in doubt, louder). Short of that, with an Apple profile
@@ -174,12 +180,23 @@ and nothing about it is written to the settings, except the energy mode it found
     `manual` and `auto` are accepted during quiet and take effect when it ends.
   - Power Nap (`dark`): the curve runs as described under Profiles, quiet or not; nobody is on a call with the
     lid closed, and that is where macOS lets the Mac get hot.
-- **Energy mode.** Quiet requests Automatic on the active source. Before changing it, the daemon
-  saves the observed mode durably. A choice made in Settings during the call waits until quiet ends
-  or that source is unplugged. The other source can be changed immediately. Switching fan profiles
-  leaves both choices alone. A change made directly in System Settings during the call releases that
-  source for the rest of the lease. Quiet fan control continues. On a Mac without `powermode` only
-  the fans part applies.
+- **Energy mode.** A call never raises performance (since 8 Dec 2026; it used to request Automatic in every
+  case): on the active source High Power becomes Automatic, Automatic stays and Low Power stays Low Power, whether
+  it is the mode found there or the user's choice. Before changing it, the daemon durably saves the observed mode
+  and the mode it sets (`call_powermode_<source>`, see Settings). A choice made in Settings during the call waits
+  until quiet ends or that source is unplugged, except Low Power, which applies at once; once the call holds Low
+  Power on a source it keeps it until quiet ends. The other source can be changed immediately. Switching fan
+  profiles leaves both choices alone. A change made directly in System Settings during the call releases that
+  source for the rest of the lease. A Low Power that the call before left on the source, because the write that
+  puts the saved mode back has not gone through yet, is not kept by a new call: the saved mode decides (a daemon
+  restart is not that case: the call it renews keeps its own Low Power). Quiet fan control continues. On a Mac without `powermode` only the fans part
+  applies.
+- **Low Power step.** Awake, when the average reaches 90 °C or one reading reaches 100 °C, the call's mode becomes
+  Low Power instead of the fans getting louder: on the source in use, and on the one the Mac switches to, until
+  quiet ends, unless the user released the source that held it (a change in System Settings): the step then ends,
+  and the other source does not inherit it. The fans stay with Apple, and max cooling still goes to maximum on top of it. A renewal keeps it, the
+  next lease starts without it. It is not taken on a released source, on one without `powermode`, or where the
+  call already holds Low Power. `quiet.low_power_since` shows it.
 - It requires write access (see Socket); a renewal is not "a person at the Mac": it does not end `dark` and
   does not start an extra cycle.
 - Events `quiet_on` and `quiet_off` (arg 1 when the lease ran out, 0 when asked); a renewal raises none.
@@ -201,8 +218,8 @@ deadline it sends SIGKILL to a still-running child and reports a timeout.
 It waits for the reap before starting another child. A write is followed by a fresh read of both modes, even
 if the write failed. The latest desired value per source replaces intermediate requests during this exchange.
 
-Precedence on each source is Automatic for an active, unreleased call, then a pending user choice, then the
-mode saved before the call. A confirmed choice needs no further write. The daemon keeps the pre-call mode
+Precedence on each source is the call's mode (Automatic or Low Power, see Quiet during calls) for an active,
+unreleased call, then a pending user choice, then the mode saved before the call. A confirmed choice needs no further write. The daemon keeps the pre-call mode
 until read-back confirms the restoration. If macOS refuses a choice, the status names the source and mode,
 and a saved mode is still available to restore. Failed restores are retried on the next minute's read.
 A write killed at the deadline is not a refusal: the choice stays queued, the status says `pmset timed out`
@@ -219,7 +236,7 @@ A missing `powermode` line means unknown (-1) and leaves outstanding work on dis
 The daemon reads both modes at startup, after energy or call changes, on a source switch during a call and
 at least once per minute while awake and idle. An observed change on a source previously held for a call
 releases that source for the rest of that call, including after an unplug/replug. Its saved and queued modes
-are discarded. A new call may request Automatic again. An explicit choice in Settings can be applied on a
+are discarded. A new call may lower it again. An explicit choice in Settings can be applied on a
 released source. A source just entering quiet saves the mode actually observed there.
 
 Each write retains its source and target until a successful read-back of that source. This includes timed-out
@@ -228,11 +245,14 @@ so a later external change is recognized on release. The other source is tracked
 Confirmed preferences follow subsequent changes in System Settings, including changes while the daemon was
 stopped. A change between a read and a write on the same source can be overwritten by the write.
 
-A daemon that died during a call starts with that call's mode still saved. Its first read decides: with the
-call's Automatic or the saved mode in macOS, the saved mode is put back as before. Any other mode was chosen by
-somebody meanwhile: it stays, as the user's choice, and the saved one is discarded. The settings file needs no
-field for this. When the app renews the call before that first read, the call goes on with its saved mode, and a
-mode chosen meanwhile is not recognized. The first read logs one line per source with what macOS has and what the
+A daemon that died during a call starts with the mode saved before that call still on disk, next to the mode the
+call set (`call_powermode_<source>`, written before pmset ran). Its first read decides: with Automatic, the call's
+recorded mode or the saved mode in macOS, the saved mode is put back as before. Any other mode was chosen by
+somebody meanwhile: it stays, as the user's choice, and the saved one is discarded. So a restart during quiet's Low
+Power step does not take that Low Power for the user's choice (before 8 Dec a call only set Automatic and the file
+had no field for this). Automatic set by hand while the daemon was down still counts as the call's. The same holds when the app
+renews the call before that first read: a Low Power chosen meanwhile is adopted as the choice, never written over,
+and a call never raises Low Power, whatever mode is saved (`call_mode`). The first read logs one line per source with what macOS has and what the
 daemon does with it, and why: `power mode (ac) at start: macOS has powermode 1: adopted as the choice: a call had
 saved powermode 2, and macOS has neither it nor Automatic`, or `…: putting back powermode 2, saved before a call`.
 
@@ -423,7 +443,7 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
  "energy_mode": {"ac": 0, "battery": 0, "error": null},
  "manual": {"active": false, "percent": 0, "until": null},
  "keep_awake": {"enabled": true, "active": false},
- "quiet": {"active": false, "until": null},
+ "quiet": {"active": false, "until": null, "low_power_since": null},
  "descent": {"reason": "process_busy", "process": {"pid": 812, "name": "java", "hint": "Gradle daemon", "cpu": 612}},
  "energy_override": {"ac": null, "battery": null},
  "energy_mode_pending": {"ac": 2, "battery": null},
@@ -447,11 +467,13 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
   the app does with those before showing or sending them (Report a Problem) applies to this one too. The daemon's
   log names it as well, on its `behind the heat` lines (see Profiles): the same applies to those.
 - `energy_override.<source>` is null, or a call on the source in use with `by: "quiet"`, the mode `after`
-  the call, `released` (an external change released the source), and an optional user `choice`.
+  the call, `released` (an external change released the source), and an optional user `choice`. Since 8 Dec it
+  also has `mode`, the mode the call holds there (0 Automatic, 1 Low Power), absent once `released` and in older
+  daemons, whose calls always held Automatic.
 - `energy_mode_pending` is optional for older clients and daemons. For each of `ac` and `battery` it
   contains the latest target awaiting verification or null. `energy_mode` remains the last read-back,
   with -1 for an unknown reading. During a call the saved choice appears in the override even while
-  Automatic is confirmed. Errors are reported independently of the command acknowledgment.
+  the call's mode is confirmed. Errors are reported independently of the command acknowledgment.
 - `service` (new; absent in daemons before it): `version` and `build` of the running daemon, the app's
   `CFBundleShortVersionString` and `CFBundleVersion` at the time it was built. Both come from
   `app/scripts/bundle.sh` (`VERSION`, `BUILD`), passed to the compiler as `-DFANCURVE_VERSION` and
@@ -488,7 +510,9 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
 - `quiet` (new; absent in daemons that do not know the command, which is how the app tells): `active`, and `until`,
   the Unix time the lease runs out unless renewed (`null` when not active). With an Apple profile and no manual
   `reason` stays `apple`; with failed sensors or max cooling it is `sensors` / `emergency` and `quiet.active` stays
-  true; while `dark` the table's quiet row does not apply.
+  true; while `dark` the table's quiet row does not apply. `low_power_since` (8 Dec; absent in older daemons): the
+  Unix time quiet's Low Power step started (see Quiet during calls), `null` when it is not on, when quiet is not
+  active, or when the source in use was released.
 - `event`: the last event; `seq` increases by one per event (0 = none yet: then `type` is `""` and `time` 0). The
   app notifies once per new `seq` of type `manual_off_max_cooling`. Other types: `profile`, `manual_on`,
   `manual_off`, `max_cooling_on`, `max_cooling_off`, `sleep`, `wake`, `quiet_on`, `quiet_off`.
@@ -563,7 +587,7 @@ Sizes: about 830 KB + 480 KB + 64 KB + 4 MB, fixed; with more than two fans, 830
 
 ## Settings `/Library/Application Support/fancurve/settings`
 
-The root-owned file contains `profile_ac`, `profile_battery`, `keep_awake` (0 or 1) and three energy fields per
+The root-owned file contains `profile_ac`, `profile_battery`, `keep_awake` (0 or 1) and four energy fields per
 source (`ac` and `battery`). It is replaced atomically and the file and directory are synced before a write to macOS.
 
 | Key | Meaning |
@@ -571,6 +595,7 @@ source (`ac` and `battery`). It is replaced atomically and the file and director
 | `user_powermode_<source>` | User choice (0, 1, 2), or -1 when none is recorded. |
 | `pending_powermode_<source>` | 1 until the queued user command is confirmed, otherwise 0. A confirmed choice may be changed directly in macOS. |
 | `saved_powermode_<source>` | Mode observed before a quiet call changed it, or -1. Cleared after successful restoration or external release. |
+| `call_powermode_<source>` | Mode the call holds on a source whose mode it saved (0 or 1), or -1. Written before pmset runs, cleared with the saved mode; missing in older files, which reads as -1. |
 
 Legacy `profile_<source>=low-power` and `high-power` migrate to `apple`. The corresponding user mode becomes
 1 or 2 unless an explicit 0, 1 or 2 already exists, in which case that choice wins. The old saved mode for that
