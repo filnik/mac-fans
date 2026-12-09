@@ -611,7 +611,7 @@ struct CommandScopeTests {
         defer { try? input.fileHandleForWriting.close(); git.waitUntilExit() }
         var sampler = GuardSampler()
         let child = try #require(sampler.sample().first { $0.pid == git.processIdentifier })
-        #expect(child.path == Self.xcodeGit && !child.hasProtectedPath)
+        #expect(child.path == URL(fileURLWithPath: Self.xcodeGit).resolvingSymlinksInPath().path && !child.hasProtectedPath)
         #expect(GuardProtection.check(child) { _ in .headless } == .stoppable)
     }
 
@@ -623,6 +623,7 @@ struct CommandScopeTests {
         "/Applications/Xcode.app/Contents/Developer/Platforms/Some.platform/Library/Service.xpc/Contents/MacOS/Service",
         "/Applications/Tool.app/Contents/Helpers/Inner.app/Contents/Developer/usr/bin/tool",
         "/Applications/Xcode.app/Contents/SharedFrameworks/Example.framework/Versions/A/XPCServices/Example.xpc/Contents/MacOS/Example",
+        "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Library/Extension.appex/Contents/MacOS/Extension",
     ])
     func appsAndTheirHelpersStayProtectedAndAreOnlyWarnedAbout(_ path: String) {
         var guarder = engine(warn: true)

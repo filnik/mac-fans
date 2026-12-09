@@ -60,7 +60,7 @@ extension GuardProcess {
         guard let app = path.range(of: ".app/"), path[app.upperBound...].hasPrefix("contents/developer/") else { return false }
         let inside = path[app.upperBound...].dropFirst("contents/developer/".count)
         return ["usr/bin/", "toolchains/", "platforms/"].contains { inside.hasPrefix($0) }
-            && !inside.contains(".app/") && !inside.contains(".xpc/")
+            && !inside.contains(".app/") && !inside.contains(".appex/") && !inside.contains(".xpc/")
     }
 
     var hasProtectedPath: Bool {
