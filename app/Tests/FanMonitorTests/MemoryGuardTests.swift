@@ -579,6 +579,73 @@ struct CommandScopeTests {
         #expect(agentsOnly.scan(session(1) + [process(70, parent: 100, path, gb: 40)], now: 0).verdicts.isEmpty)
     }
 
+    static let xcodeGit = "/Applications/Xcode.app/Contents/Developer/usr/bin/git"
+
+    @Test(arguments: [
+        xcodeGit, "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend",
+        "/Applications/Xcode-beta.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/bin/tool",
+    ])
+    func xcodeToolchainCommandsAreStoppedUnderAShellOrAnAgent(_ path: String) {
+        #expect(stopped([process(70, parent: 50, path, gb: 40)]) == [70])
+        var agentsOnly = engine()
+        #expect(agentsOnly.scan(session(1) + [process(70, parent: 110, path, gb: 40)], now: 0).verdicts.map(\.process.pid) == [70])
+        #expect(!process(70, parent: 50, path).hasProtectedPath)
+    }
+
+    @Test func anXcodeToolchainCommandOutsideTheScopeIsNotStopped() {
+        var guarder = engine()
+        guarder.options.scope = .anyCommand
+        let sample = [shell, process(70, parent: 1, Self.xcodeGit, gb: 40), process(71, parent: 50, Self.xcodeGit, gb: 40)]
+        #expect(guarder.scan(sample, now: 0).verdicts.map(\.process.pid) == [71])
+    }
+
+    /// Runs where Xcode is installed: Xcode's git, started here and ended by closing its input, passes the live checks.
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: CommandScopeTests.xcodeGit), "Xcode is not installed"))
+    func liveChecksAcceptXcodesGit() throws {
+        let git = Process(), input = Pipe()
+        git.executableURL = URL(fileURLWithPath: Self.xcodeGit)
+        git.arguments = ["hash-object", "--stdin"]
+        git.standardInput = input
+        git.standardOutput = FileHandle.nullDevice
+        try git.run()
+        defer { try? input.fileHandleForWriting.close(); git.waitUntilExit() }
+        var sampler = GuardSampler()
+        let child = try #require(sampler.sample().first { $0.pid == git.processIdentifier })
+        #expect(child.path == Self.xcodeGit && !child.hasProtectedPath)
+        #expect(GuardProtection.check(child) { _ in .headless } == .stoppable)
+    }
+
+    @Test(arguments: [
+        "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)",
+        "/Applications/Xcode.app/Contents/MacOS/Xcode",
+        "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator",
+        "/Applications/Xcode.app/Contents/Developer/Library/Xcode/Agents/xcodebuild-helper",
+        "/Applications/Xcode.app/Contents/Developer/Platforms/Some.platform/Library/Service.xpc/Contents/MacOS/Service",
+        "/Applications/Tool.app/Contents/Helpers/Inner.app/Contents/Developer/usr/bin/tool",
+        "/Applications/Xcode.app/Contents/SharedFrameworks/Example.framework/Versions/A/XPCServices/Example.xpc/Contents/MacOS/Example",
+    ])
+    func appsAndTheirHelpersStayProtectedAndAreOnlyWarnedAbout(_ path: String) {
+        var guarder = engine(warn: true)
+        guarder.options.scope = .anyCommand
+        let sample = [shell, process(70, parent: 50, path, gb: 40)]
+        #expect(guarder.scan(sample, now: 0).verdicts.isEmpty)
+        let warned = guarder.scan(sample, now: 1).verdicts
+        #expect(warned.map(\.process.pid) == [70] && warned.first?.action == .warn)
+    }
+
+    @Test func liveChecksRefuseNoXcodeToolchainCommandForItsPath() throws {
+        var guarder = engine()
+        let verdict = try #require(guarder.scan([process(100, parent: 1, claude), process(110, parent: 100, "/bin/zsh"),
+                                                 process(120, parent: 110, Self.xcodeGit, gb: 31)], now: 0).verdicts.first)
+        var sent: [Int32] = []
+        let outcome = GuardStop.perform(verdict, me: me, ownPid: app, lookup: { _ in identity() }, eligible: { _ in .stoppable },
+                                        command: { _ in ["git", "grep"] }) { _, sig in
+            sent.append(sig)
+            return 0
+        }
+        #expect(outcome == .stopped(command: ["git", "grep"]) && sent == [SIGSTOP, SIGKILL])
+    }
+
     @Test func rootOtherUsersAndFanMonitorAreExcluded() {
         #expect(stopped([process(70, parent: 50, "/bin/cat", gb: 40, uid: 0)]).isEmpty)
         #expect(stopped([process(70, parent: 50, "/bin/cat", gb: 40, uid: 502)]).isEmpty)

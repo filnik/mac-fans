@@ -53,8 +53,19 @@ extension GuardProcess {
             || (path.contains(".app/Contents/MacOS/") && Self.terminalExecutables.contains(last))
     }
 
+    /// Xcode's command-line toolchain (git, clang, swift-frontend, ld, xcodebuild): commands, though inside Xcode.app.
+    /// Only usr/bin, Toolchains and Platforms of the first bundle's Contents/Developer, with no app or XPC inside.
+    var isXcodeToolchainCommand: Bool {
+        let path = path.lowercased()
+        guard let app = path.range(of: ".app/"), path[app.upperBound...].hasPrefix("contents/developer/") else { return false }
+        let inside = path[app.upperBound...].dropFirst("contents/developer/".count)
+        return ["usr/bin/", "toolchains/", "platforms/"].contains { inside.hasPrefix($0) }
+            && !inside.contains(".app/") && !inside.contains(".xpc/")
+    }
+
     var hasProtectedPath: Bool {
-        !path.hasPrefix("/") || path.localizedCaseInsensitiveContains(".app/") || path.localizedCaseInsensitiveContains(".xpc/")
+        !path.hasPrefix("/") || (path.localizedCaseInsensitiveContains(".app/") && !isXcodeToolchainCommand)
+            || path.localizedCaseInsensitiveContains(".xpc/")
             || path.hasPrefix("/System/") || path.hasPrefix("/usr/libexec/") || path.hasPrefix("/usr/lib/")
             || path.hasPrefix("/Library/Apple/") || path.hasPrefix("/usr/sbin/") || path.hasPrefix("/sbin/")
             || path.hasSuffix("/FanMonitor") || path.hasSuffix("/fancurve")

@@ -132,7 +132,9 @@ Runaway processes** can stop or report it. Both switches are off by default.
     their agent exits.
   - **Any command**: also the commands started by your shell or terminal.
 
-  Apps, system processes, other users' processes, Fan Monitor itself and the agents are protected. When Fan Monitor
+  Apps, system processes, other users' processes, Fan Monitor itself and the agents are protected. Inside Xcode, the
+  command-line tools in `Contents/Developer/usr/bin`, `Toolchains` and `Platforms` (`git`, `clang`, `swift-frontend`,
+  `ld`, `xcodebuild`) count as commands, not as part of the app. When Fan Monitor
   can't tell that a process may be stopped, it leaves it alone. A notification says **Stopped** and the command's
   name. Fan Monitor must be running.
 - **Warn about any process whose memory explodes**: the same limits, for any process, and only a notification
