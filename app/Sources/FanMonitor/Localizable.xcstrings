@@ -444,6 +444,29 @@
         }
       }
     },
+    "%lld fans aren’t turning: fancurve is driving them" : {
+      "comment" : "Two fans or more. One line under the card: keep it short",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld Lüfter stehen: fancurve steuert sie"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld ventilateurs à l’arrêt : fancurve les pilote"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld ventole non girano: fancurve le sta comandando"
+          }
+        }
+      }
+    },
     "%lld h" : {
       "comment" : "Hours, abbreviated",
       "localizations" : {
@@ -2812,6 +2835,58 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ventola %lld"
+          }
+        }
+      }
+    },
+    "Fan %lld isn’t turning: fancurve asks for %@" : {
+      "comment" : "One line under the card: keep it short",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lüfter %1$lld steht: fancurve verlangt %2$@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Fan %1$lld isn’t turning: fancurve asks for %2$@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ventilateur %1$lld à l’arrêt : fancurve demande %2$@"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La ventola %1$lld non gira: fancurve chiede %2$@"
+          }
+        }
+      }
+    },
+    "Fan %lld isn’t turning: fancurve is driving it at its maximum" : {
+      "comment" : "One line under the card: keep it short",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lüfter %lld steht: fancurve treibt ihn mit Maximum an"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ventilateur %lld à l’arrêt : fancurve le pousse au maximum"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La ventola %lld non gira: fancurve la porta al massimo"
           }
         }
       }
@@ -5420,6 +5495,116 @@
         }
       }
     },
+    "One level every %@ down to %@, then %@ once the average is below %@ °C." : {
+      "comment" : "The fans on their way down: a wait, then speeds and a temperature",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eine Stufe alle %1$@ bis %2$@, dann %3$@, sobald der Mittelwert unter %4$@ °C liegt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "One level every %1$@ down to %2$@, then %3$@ once the average is below %4$@ °C."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un niveau toutes les %1$@ jusqu’à %2$@, puis %3$@ quand la moyenne passe sous %4$@ °C."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un livello ogni %1$@ fino a %2$@, poi %3$@ quando la media scende sotto %4$@ °C."
+          }
+        }
+      }
+    },
+    "One level every %@ down to %@, then back to Apple after %@." : {
+      "comment" : "The fans on their way down: a wait, then speeds and a temperature",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eine Stufe alle %1$@ bis %2$@, dann nach %3$@ zurück an Apple."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "One level every %1$@ down to %2$@, then back to Apple after %3$@."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un niveau toutes les %1$@ jusqu’à %2$@, puis retour à Apple après %3$@."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un livello ogni %1$@ fino a %2$@, poi tornano ad Apple dopo %3$@."
+          }
+        }
+      }
+    },
+    "One level every %@ down to %@, then back to Apple once the average has been below %@ °C for %@." : {
+      "comment" : "The fans on their way down: a wait, a speed, a temperature and the wait at the lowest speed",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eine Stufe alle %1$@ bis %2$@, dann zurück an Apple, sobald der Mittelwert %4$@ lang unter %3$@ °C lag."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "One level every %1$@ down to %2$@, then back to Apple once the average has been below %3$@ °C for %4$@."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un niveau toutes les %1$@ jusqu’à %2$@, puis retour à Apple quand la moyenne est restée sous %3$@ °C pendant %4$@."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un livello ogni %1$@ fino a %2$@, poi tornano ad Apple quando la media è rimasta sotto %3$@ °C per %4$@."
+          }
+        }
+      }
+    },
+    "One level every %@, then this profile leaves them to macOS." : {
+      "comment" : "The fans on their way down: a wait, then speeds and a temperature",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eine Stufe alle %@, dann überlässt dieses Profil sie macOS."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un niveau toutes les %@, puis ce profil les laisse à macOS."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un livello ogni %@, poi questo profilo le lascia a macOS."
+          }
+        }
+      }
+    },
     "Only an administrator can do this." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7201,6 +7386,29 @@
         }
       }
     },
+    "The average has to stay below %@ °C until then." : {
+      "comment" : "Until the fans go back to Apple",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bis dahin muss der Mittelwert unter %@ °C bleiben."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "D’ici là, la moyenne doit rester sous %@ °C."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fino ad allora la media deve restare sotto %@ °C."
+          }
+        }
+      }
+    },
     "The average is low enough, but the hottest sensor still reads %@ °C or more." : {
       "localizations" : {
         "de" : {
@@ -7452,28 +7660,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Le ventole sono impostate a mano."
-          }
-        }
-      }
-    },
-    "The fans come down a level at a time while the average stays below %@ °C." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Die Lüfter gehen stufenweise herunter, solange der Mittelwert unter %@ °C bleibt."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Les ventilateurs descendent un niveau à la fois tant que la moyenne reste sous %@ °C."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le ventole scendono un livello alla volta finché la media resta sotto %@ °C."
           }
         }
       }
@@ -9035,6 +9221,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "memguard sorveglia già i comandi degli agenti AI"
+          }
+        }
+      }
+    },
+    "not turning" : {
+      "comment" : "A fan fancurve drives that stands still",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "dreht nicht"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ne tourne pas"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "non gira"
           }
         }
       }

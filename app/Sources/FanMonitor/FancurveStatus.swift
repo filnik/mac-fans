@@ -51,6 +51,9 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
     struct Fan: Decodable, Sendable, Equatable {
         var byApple: Bool
         var error: Bool
+        /// fancurve holds the fan in manual at a target at or above its minimum, and it has read under about 100 rpm for
+        /// 10 s or more. false when absent (older daemons) or not a boolean: a bad value never costs the whole status.
+        var notTurning = false
     }
 
     var updated: Double
@@ -134,6 +137,18 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
     var heatDetail: String {
         let temperature = (average ?? reading).map { String(format: "%.1f °C", $0) } ?? "none"
         return " (level \(level), \(average != nil ? "average" : "reading") \(temperature))"
+    }
+}
+
+extension FancurveStatus.Fan {
+    private enum CodingKeys: String, CodingKey { case byApple, error, notTurning }
+
+    /// In an extension, so the memberwise initializer stays.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        byApple = try container.decode(Bool.self, forKey: .byApple)
+        error = try container.decode(Bool.self, forKey: .error)
+        notTurning = (try? container.decodeIfPresent(Bool.self, forKey: .notTurning)) == true
     }
 }
 

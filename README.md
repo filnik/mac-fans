@@ -81,7 +81,7 @@ menu bar number stays plain, not orange.
 **Solution:** **Settings › Energy › Profile by power source**: choose **Moderate** (from 68 °C) or **Aggressive**
 (from 62 °C) for the power source you use. There is one setting for the power adapter and one for the battery.
 
-Eighteen more answers, by symptom, are in the [FAQ](docs/FAQ.md).
+Twenty-three more answers, by symptom, are in the [FAQ](docs/FAQ.md).
 
 ## Privacy
 

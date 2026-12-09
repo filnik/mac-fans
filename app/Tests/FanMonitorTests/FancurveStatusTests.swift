@@ -55,6 +55,23 @@ struct FancurveStatusTests {
         #expect(status.v2?.energyMode?.error == "powermode refused")
     }
 
+    /// (9 Dec 2026) not_turning: optional, per fan. Absent, false or not a boolean reads as false, and never drops the status.
+    @Test func `a fan that is not turning decodes when absent, false, true or malformed`() throws {
+        func flags(_ value: Any?) throws -> [Bool] {
+            var second: [String: Any] = ["by_apple": false, "error": false]
+            second["not_turning"] = value
+            return try #require(Samples.status(["fans": [["by_apple": false, "error": false], second]])).fans.map(\.notTurning)
+        }
+        #expect(try flags(nil) == [false, false])
+        #expect(try flags(false) == [false, false])
+        #expect(try flags(true) == [false, true])
+        for malformed: Any in ["true", 1, NSNull(), [true], ["value": true]] {
+            #expect(try flags(malformed) == [false, false], "\(malformed)")
+        }
+        let status = try #require(Samples.status(["fans": [["by_apple": true, "error": true, "not_turning": true]]]))
+        #expect(status.fans == [.init(byApple: true, error: true, notTurning: true)])
+    }
+
     /// (9 Dec 2026) energy_high_power: optional, per source, and never a reason to drop the whole status.
     @Test func `whether a source has High Power decodes with and without the key`() throws {
         let both = try #require(Samples.status(Samples.v2(["energy_high_power": ["ac": false, "battery": true]])))

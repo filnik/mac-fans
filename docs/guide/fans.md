@@ -76,7 +76,15 @@ current reading allows the lower level too. How long that while is depends on wh
 - the lowest speed is kept for 90 seconds before the fans go back to Apple, so they don't start again a minute later.
 
 The card on **Overview** says what the fans are waiting for: **Down to** the next speed **in** the time left, or **Back
-to Apple in** the time left.
+to Apple in** the time left. Under it, where the way down stops if the temperature stays where it is, and what takes
+the fans lower: with Aggressive at 64.3 °C and the fans at 4,300 rpm after a build, **Down to 3,500 rpm in 0:14** and
+**One level every 20 s down to 3,500 rpm, then 2,800 rpm once the average is below 64 °C.** The curve under
+**Profile** shows the same path: the next level tinted, the levels after it paler, and an orange dashed border where
+the fans stop. Its bands are the way up, so at 64.3 °C the marker sits in 2,800's band (from 62 °C) while the fans
+stop at 3,500: going down to 2,800 needs the average under 68 − 4 = 64 °C. When the way down stops at the lowest
+speed the card adds the 90 seconds kept there: **…then back to Apple once the average has been below 58 °C for
+90 s.** The panel gets the average to a tenth of a degree, so right at a limit (64.0 °C here) it names the louder
+stop.
 
 A change of profile, by hand or because the power source changed, comes down the same way when the new profile wants
 less: the fans start from the new curve's level at or just below their speed, never a louder one (from Aggressive to
@@ -97,6 +105,10 @@ meanwhile the card counts down and says **This profile leaves them to macOS.**
   value at all; a sensor at 10 °C or less is one that is switched off, as idle cores are on some chips. The
   switched-off ones are always the same, so a reading also fails when the sensors that give a value drop below half
   of those `fancurve` found when it started: an SMC that answers 0 for part of the sensors doesn't go unnoticed.
+- A fan `fancurve` drives that reads under about 100 rpm for 10 seconds is **not turning**: its row on **Overview**
+  says so in amber, a line under the card names it and the speed it is asked for, and `fancurve` asks it for its
+  maximum until it turns, never letting go of it. With **Quiet Fans** turned on and off within seconds a fan still
+  coasting can stand still for about 13 seconds before it starts ([FAQ](../FAQ.md#a-fan-row-says-not-turning)).
 
 ## Sleep, Power Nap and wake
 

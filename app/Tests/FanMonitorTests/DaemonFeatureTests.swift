@@ -39,33 +39,37 @@ struct DescentCardTests {
         #expect(panel(lowest).card.detail == "Band 68–75 °C. Below 64 °C for 90 s the fans go back to Apple.")
         #expect(panel(lowest.merging(["descent": descent("process_done")]) { $1 }).card.detail
             == "Band 68–75 °C. Below 64 °C for 90 s the fans go back to Apple.")
+        // A process still at work holds the upper levels, not the lowest one: 90 s there too (down_wait).
         #expect(panel(lowest.merging(["descent": descent("process_busy", hint: "")]) { $1 }).card.detail
-            == "Holding while java is busy. Below 64 °C for 3 min the fans go back to Apple.")
+            == "Holding while java is busy. Below 64 °C for 90 s the fans go back to Apple.")
     }
 
     @Test func `a pending step says why the fans slow down and counts down to the level below`() {
         let pending: [String: Any] = ["average": 76.9, "down_in": 12.5, "down_to_rpm": 3200, "down_hold": 20]
-        let rule = "The fans come down a level at a time while the average stays below 78 °C."
+        // 76.9 °C stops the way down at 3,200: 2,500 needs the average under 75 − 4 °C.
+        let path = "down to 3,200 rpm, then 2,500 rpm once the average is below 71 °C."
         let done = panel(pending.merging(["descent": descent("process_done")]) { $1 })
         #expect(done.card.icon == .timer && done.card.title == "Down to 3,200 rpm in 0:11")
-        #expect(done.card.detail == "Slowing down: Gradle daemon has finished. " + rule)
+        #expect(done.card.detail == "Slowing down: Gradle daemon has finished. One level every 20 s " + path)
         let busy = panel(pending.merging(["descent": descent("process_busy", hint: ""), "down_in": 131.5, "down_hold": 180]) { $1 })
-        #expect(busy.card.title == "Down to 3,200 rpm in 2:10" && busy.card.detail == "Holding while java is busy. " + rule)
-        #expect(panel(pending.merging(["descent": descent("no_process")]) { $1 }).card.detail == rule)
+        #expect(busy.card.title == "Down to 3,200 rpm in 2:10" && busy.card.detail == "Holding while java is busy. One level every 3 min " + path)
+        #expect(panel(pending.merging(["descent": descent("no_process")]) { $1 }).card.detail == "One level every 30 s " + path)
         let last = panel(["average": 60, "level": 1, "curve_level": 1, "target_rpm": 2500, "down_in": 61.5, "down_to_rpm": 0, "down_hold": 90])
         #expect(last.card.title == "Back to Apple in 1:00")
-        #expect(last.card.detail == "The fans come down a level at a time while the average stays below 64 °C.")
+        #expect(last.card.detail == "The average has to stay below 64 °C until then.")
     }
 
     @Test func `a cool chip lets the fans come down with the process still at work and the card says so`() {
         let pending: [String: Any] = ["average": 60.5, "down_in": 22.5, "down_to_rpm": 3200, "down_hold": 30]
         let cool = panel(pending.merging(["descent": descent("chip_cool")]) { $1 })
         #expect(cool.card.icon == .timer && cool.card.title == "Down to 3,200 rpm in 0:21")
-        #expect(cool.card.detail == "Coming down: the chip has cooled. The fans come down a level at a time while the average stays below 64 °C.")
+        // A cool chip is under Apple's limit, so the way down goes all the way.
+        #expect(cool.card.detail == "Coming down: the chip has cooled. One level every 30 s down to 2,500 rpm, then back to Apple after 90 s.")
+        #expect(cool.ladder.path == DescentPath(next: 2, stop: 0, below: nil))
         let last = panel(["average": 60, "level": 1, "curve_level": 1, "target_rpm": 2500, "down_in": 61.5, "down_to_rpm": 0, "down_hold": 90,
                           "descent": descent("chip_cool")])
         #expect(last.card.title == "Back to Apple in 1:00")
-        #expect(last.card.detail == "Coming down: the chip has cooled. The fans come down a level at a time while the average stays below 64 °C.")
+        #expect(last.card.detail == "Coming down: the chip has cooled. The average has to stay below 64 °C until then.")
         // With no step pending the fans wait as with nobody to name.
         #expect(panel(["descent": descent("chip_cool")]).card.detail
             == "Band 82–88 °C. Below 78 °C the fans come down a level at a time: after 3 min, then every 30 s.")
@@ -79,14 +83,17 @@ struct DescentCardTests {
                                     "descent": descent("no_process")]
         let down = panel(apple)
         #expect(down.card.icon == .timer && down.card.title == "Down to 3,200 rpm in 0:15")
-        #expect(down.card.detail == "This profile leaves them to macOS.")
+        // Whatever the average: down to Apple, every level.
+        #expect(down.card.detail == "One level every 20 s, then this profile leaves them to macOS.")
+        #expect(down.ladder.path == DescentPath(next: 2, stop: 0, below: nil))
         let last = panel(apple.merging(["level": 1, "curve_level": 1, "target_rpm": 2500, "down_in": 11.5, "down_to_rpm": 0]) { $1 })
         #expect(last.card.title == "Back to Apple in 0:10" && last.card.detail == "This profile leaves them to macOS.")
         // Before the first step is counted.
         #expect(panel(["profile": "apple", "profile_ac": "apple"]).card.detail == "Band 82–88 °C. This profile leaves them to macOS.")
         // In Power Nap the Apple profile runs Moderate's curve: the average decides, as with Moderate.
-        #expect(panel(apple.merging(["dark": true]) { $1 }).card.detail
-            == "The fans come down a level at a time while the average stays below 78 °C.")
+        let nap = panel(apple.merging(["dark": true, "average": 72.6]) { $1 })
+        #expect(nap.card.detail == "One level every 30 s down to 3,200 rpm, then 2,500 rpm once the average is below 71 °C.")
+        #expect(nap.ladder.path == DescentPath(next: 2, stop: 2, below: 71))
     }
 
     @Test func `a step held only by the reading of the moment says so and counts nothing down`() {
@@ -116,6 +123,146 @@ struct DescentCardTests {
     @Test func `a fancurve that comes down in one jump keeps the words that describe it`() {
         let old = PanelModel.make(status: Samples.status(Samples.v2()), smc: Samples.smc(manual: true), fallbackCurve: .standard, now: Samples.now)
         #expect(old.card.detail == "Band 82–88 °C. The fans slow down after 3 min below 78 °C.")
+    }
+}
+
+/// (9 Dec 2026) Where the way down stops. The Overview showed 4,300 rpm on the bar with the average at 64.3 °C, the marker in
+/// 2,800's band and "Down to 3,500": the fans step one level every 20 s, and 3,500 → 2,800 needs the average under 68 − 4 °C.
+struct DescentPathTests {
+    private var aggressive: [String: Any] {
+        ["thresholds": [62, 68, 74, 80, 86], "rpm": [0, 2800, 3500, 4300, 5000, -1], "hysteresis": 4, "hold": 180, "hold_far": 60,
+         "step": 20, "step_slow": 30, "hold_last": 90, "busy_cpu": 150, "emergency_on": 105, "emergency_off": 100]
+    }
+
+    private func down(_ average: Double, level: Int = 3, to rpm: Double = 3500) -> PanelModel {
+        panel(["profile": "aggressive", "profile_ac": "aggressive", "curve": aggressive, "average": average, "level": level,
+               "curve_level": level, "target_rpm": [0, 2800, 3500, 4300, 5000][level], "down_in": 15.5, "down_to_rpm": rpm,
+               "down_hold": 20, "descent": descent("process_done", name: "perl", hint: "")])
+    }
+
+    private func path(_ changes: [String: Any], applied: Int = 3, land: Bool = false) throws -> DescentPath? {
+        let status = try #require(Samples.status(Samples.v2(["curve": steps]).merging(changes) { $1 }))
+        return DescentPath.make(status, curve: try #require(status.curve), applied: applied, land: land)
+    }
+
+    @Test func `the card names the way down and where it stops at the average of now`() {
+        let model = down(64.3)
+        #expect(model.card.title == "Down to 3,500 rpm in 0:14")
+        #expect(model.card.detail
+            == "Slowing down: perl has finished. One level every 20 s down to 3,500 rpm, then 2,800 rpm once the average is below 64 °C.")
+        #expect(model.ladder.level == 3 && model.ladder.path == DescentPath(next: 2, stop: 2, below: 64))
+        // The marker stays where the average is, in 2,800's band: the bands are the way up, with no hysteresis.
+        #expect(model.ladder.needle.map { $0 > 1.0 / 6 && $0 < 2.0 / 6 } == true)
+    }
+
+    @Test func `the stop follows fancurve's hysteresis, and an average at a boundary names the louder stop`() {
+        // fancurve gives up a level while the average plus 4 °C is under that level's threshold (next_level), on an average
+        // the status rounds to a tenth: 64.0 is anything from 63.95 to 64.05, so 2,800 may or may not come; say 3,500.
+        #expect(down(64.0).ladder.path?.stop == 2 && down(63.95).ladder.path?.stop == 2)
+        #expect(DescentPath.rounding == 0.05)
+        // 63.9 is under 63.95: 2,800 for sure, and the lowest speed waits 90 s before Apple takes the fans back (down_wait).
+        let lower = down(63.9)
+        #expect(lower.ladder.path == DescentPath(next: 2, stop: 1, below: 58))
+        #expect(lower.card.detail.hasSuffix(
+            "One level every 20 s down to 2,800 rpm, then back to Apple once the average has been below 58 °C for 90 s."))
+        let cool = down(57.9)
+        #expect(cool.ladder.path?.stop == 0 && down(58.0).ladder.path?.stop == 1)
+        #expect(cool.card.detail.hasSuffix("One level every 20 s down to 2,800 rpm, then back to Apple after 90 s."))
+    }
+
+    @Test func `from 5,000 two levels are left and the way down stops above the lowest speed`() {
+        let model = down(66.2, level: 4, to: 4300)
+        #expect(model.card.title == "Down to 4,300 rpm in 0:14")
+        #expect(model.card.detail.hasSuffix("One level every 20 s down to 3,500 rpm, then 2,800 rpm once the average is below 64 °C."))
+        #expect(model.ladder.level == 4 && model.ladder.path == DescentPath(next: 3, stop: 2, below: 64))
+    }
+
+    @Test func `with no step pending the bar shows no way down`() {
+        for model in [panel(["descent": descent("process_busy")]), panel(["profile": "apple", "profile_ac": "apple", "curve": NSNull()])] {
+            #expect(model.ladder.path == nil)
+        }
+        // Held only by the reading of the moment: the bar still shows where the average leads.
+        let held = panel(["average": 76.9, "down_in": 0, "down_to_rpm": 3200, "down_hold": 20, "descent": descent("process_done")])
+        #expect(held.ladder.path == DescentPath(next: 2, stop: 2, below: 71))
+    }
+
+    @Test func `the next level is down_to_rpm's and the level below when it is missing or unknown`() throws {
+        #expect(try path(["average": 76.9, "down_to_rpm": 3200]) == DescentPath(next: 2, stop: 2, below: 71))
+        #expect(try path(["average": 76.9, "down_to_rpm": NSNull()])?.next == 2)
+        #expect(try path(["average": 76.9, "down_to_rpm": 3333])?.next == 2)
+        // A request can only be for less than the level in use: an average that asks for more stops at the next level.
+        #expect(try path(["average": 95, "down_to_rpm": 3200]) == DescentPath(next: 2, stop: 2, below: 71))
+        #expect(try path(["average": NSNull(), "down_to_rpm": 3200])?.stop == 2)
+        // The Apple profile on its way down goes all the way, whatever the average.
+        #expect(try path(["average": 95, "down_to_rpm": 3200], land: true) == DescentPath(next: 2, stop: 0, below: nil))
+        #expect(try path(["down_to_rpm": 0], applied: 0) == nil && path(["down_to_rpm": 0], applied: 9) == nil)
+    }
+
+    @Test func `the bar's path runs from the next level down to the stop`() {
+        let path = DescentPath(next: 3, stop: 1, below: 58)
+        #expect((0...5).filter(path.contains) == [1, 2, 3])
+        #expect((0...5).filter(DescentPath(next: 2, stop: 2, below: 64).contains) == [2])
+    }
+
+    @Test func `a fancurve that comes down in one jump stops where down_to_rpm says`() throws {
+        let status = try #require(Samples.status(Samples.v2(["average": 60, "down_in": 100, "down_to_rpm": 0])))
+        let path = DescentPath.make(status, curve: try #require(status.curve), applied: 3, land: false)
+        #expect(path == DescentPath(next: 0, stop: 0, below: nil))
+        #expect(path?.text(.standard, reason: .noProcess, land: false) == nil)
+    }
+}
+
+/// (9 Dec 2026) After Quiet Fans goes off a fan can read 0 rpm for about 13 s while fancurve holds it at 5,000: from 10 s
+/// fancurve says `not_turning`, and the row stops saying "spinning up…".
+struct NotTurningTests {
+    private let readings = [FanReading(current: 4993, target: 5000, minimum: 1350, maximum: 5349, isManual: true),
+                            FanReading(current: 0, target: 5000, minimum: 1350, maximum: 5777, isManual: true)]
+
+    private func model(_ flags: [Bool], errors: [Bool] = [false, false], _ changes: [String: Any] = [:], fans: [FanReading]? = nil) -> PanelModel {
+        let file = zip(flags, errors).map { ["by_apple": false, "error": $1, "not_turning": $0] }
+        return PanelModel.make(
+            status: Samples.status(Samples.v2(["fans": file]).merging(changes) { $1 }),
+            smc: SMCSample(fans: fans ?? readings, sensors: Samples.smc(manual: true).sensors), fallbackCurve: .standard, now: Samples.now)
+    }
+
+    @Test func `a fan fancurve drives that stands still says not turning instead of spinning up`() {
+        let before = model([false, false])
+        #expect(before.fans.map(\.detail) == ["curve 4,000", "spinning up…"] && before.notTurning == nil)
+        let still = model([false, true])
+        #expect(still.fans.map(\.detail) == ["curve 4,000", "not turning"] && still.fans.map(\.notTurning) == [false, true])
+        #expect(still.fans[1].control == "fancurve" && still.fans[1].dot == .orange)
+        #expect(still.notTurning == "Fan 2 isn’t turning: fancurve asks for 5,000 rpm")
+        // The card stays the curve's.
+        #expect(still.card.title == before.card.title)
+    }
+
+    @Test func `by hand as well, and several fans are counted`() {
+        let manual = model([true, true], ["manual": ["active": true, "percent": 100, "until": NSNull()]])
+        #expect(manual.fans.map(\.detail) == ["not turning", "not turning"] && manual.fans.map(\.control) == ["Manual", "Manual"])
+        #expect(manual.notTurning == "2 fans aren’t turning: fancurve is driving them")
+    }
+
+    @Test func `a failed write or a fan macOS has is never called not turning`() {
+        let failed = model([false, true], errors: [false, true])
+        #expect(failed.fans[1].detail == "write failed" && !failed.fans[1].notTurning && failed.notTurning == nil)
+        let automatic = model([false, true], fans: readings.map { FanReading(current: $0.current, target: $0.target, minimum: $0.minimum, maximum: $0.maximum, isManual: false) })
+        #expect(automatic.fans[1].detail == "automatic" && automatic.notTurning == nil)
+    }
+
+    @Test func `the speed asked is the SMC's target, else the fan's maximum, never the status's target_rpm`() {
+        // fancurve asks a fan that does not turn for its maximum; target_rpm stays the curve's (4,000 here) or fan 0's manual rpm.
+        var fans = readings
+        fans[1].target = 0
+        let curve = model([false, true], fans: fans)
+        #expect(curve.notTurning == "Fan 2 isn’t turning: fancurve asks for 5,777 rpm")
+        let manual = model([false, true], ["manual": ["active": true, "percent": 40, "until": NSNull()], "reason": "manual", "target_rpm": 2950],
+                           fans: fans)
+        #expect(manual.notTurning == "Fan 2 isn’t turning: fancurve asks for 5,777 rpm")
+        let maximum = model([false, true], ["level": 6, "curve_level": 5, "target_rpm": -1, "reason": "emergency"], fans: fans)
+        #expect(maximum.notTurning == "Fan 2 isn’t turning: fancurve asks for 5,777 rpm")
+        // No target and no maximum from the SMC: no number.
+        fans[1].maximum = 0
+        #expect(model([false, true], fans: fans).notTurning == "Fan 2 isn’t turning: fancurve is driving it at its maximum")
     }
 }
 

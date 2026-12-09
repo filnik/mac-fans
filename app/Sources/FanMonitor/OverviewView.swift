@@ -32,7 +32,10 @@ struct OverviewView: View {
             readings
             VStack(alignment: .leading, spacing: 8) {
                 card
-                if model.keepingAwake {
+                // One line under the card, the more urgent first: a fan standing still takes keep-awake's place.
+                if let still = model.notTurning {
+                    notTurning(still)
+                } else if model.keepingAwake {
                     awake("cup.and.saucer", String(localized: "Keeping the Mac awake while it’s hot"))
                 } else if model.awakeBlocked {
                     awake("battery.25percent", String(localized: "Not keeping the Mac awake: battery at 20% or less"))
@@ -57,6 +60,16 @@ struct OverviewView: View {
             Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(t.neutralIcon).frame(width: 18)
                 .accessibilityHidden(true)
             Text(text).font(.ui(12)).foregroundStyle(t.fg2)
+        }
+        .padding(.horizontal, 12)
+    }
+
+    /// Under the card, in keep-awake's place: a fan fancurve drives stands still.
+    private func notTurning(_ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle").font(.system(size: 12)).foregroundStyle(t.amber).frame(width: 18)
+                .accessibilityHidden(true)
+            Text(text).font(.ui(12)).lineSpacing(1.5).foregroundStyle(t.fg2).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 12)
     }
@@ -273,18 +286,22 @@ struct OverviewView: View {
         return VStack(spacing: 5) {
                 HStack(spacing: 2) {
                     ForEach(ladder.labels.indices, id: \.self) { index in
+                        // The level in use, and where the way down stops, read first.
                         Text(ladder.labels[index])
                             .font(.ui(11, index == ladder.level ? .semibold : .regular)).monospacedDigit()
-                            .foregroundStyle(index == ladder.level ? t.fg : t.fg2)
+                            .foregroundStyle(index == ladder.level || index == ladder.path?.stop ? t.fg : t.fg2)
                             .frame(maxWidth: .infinity)
                     }
                 }
                 HStack(spacing: 2) {
                     ForEach(ladder.labels.indices, id: \.self) { index in
-                        Capsule().fill(index == ladder.level ? fill : t.track)
+                        Capsule().fill(index == ladder.level ? fill : path(index, ladder).map { t.orange.opacity($0) } ?? t.track)
                             .overlay {
                                 if index == ladder.level, ladder.style == .would {
                                     Capsule().strokeBorder(t.fg3, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                                } else if index == ladder.path?.stop, index != ladder.level {
+                                    // Where the way down stops at the average of now, dashed as a level the fans would take.
+                                    Capsule().strokeBorder(t.orange, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
                                 }
                             }
                     }
@@ -309,6 +326,12 @@ struct OverviewView: View {
                 .frame(height: 14)
         }
         .accessibilityHidden(true)
+    }
+
+    /// The way down's tint for a level: the next one stronger, the rest of the path paler; nil off it. The card says it in words.
+    private func path(_ index: Int, _ ladder: Ladder) -> Double? {
+        guard let path = ladder.path, path.contains(index), index != ladder.level else { return nil }
+        return index == path.next ? 0.5 : 0.25
     }
 
     private func fans(scrolling: Bool) -> some View {
@@ -357,7 +380,8 @@ struct OverviewView: View {
                             .frame(width: 8, height: 8)
                         VStack(alignment: .leading, spacing: 0) {
                             Text(fan.control).font(.ui(13)).foregroundStyle(t.fg)
-                            Text(fan.detail).font(.ui(11)).monospacedDigit().foregroundStyle(t.fg2)
+                            Text(fan.detail).font(.ui(11, fan.notTurning ? .semibold : .regular)).monospacedDigit()
+                                .foregroundStyle(fan.notTurning ? t.amber : t.fg2)
                         }
                         .lineLimit(1)
                     }

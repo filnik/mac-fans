@@ -219,6 +219,8 @@ struct Ladder: Sendable, Equatable {
     var style: Style
     /// Where the marker sits, 0...1 across the ladder.
     var needle: Double?
+    /// On the way down: the bar tints the levels of the path and borders where it stops; nil when no step down is pending.
+    var path: DescentPath?
 
     static func position(of temperature: Double, on curve: Curve) -> Double {
         let lower = [40] + curve.thresholds
@@ -226,6 +228,68 @@ struct Ladder: Sendable, Equatable {
         let index = min(curve.level(for: temperature), upper.count - 1)
         let fraction = (temperature - lower[index]) / (upper[index] - lower[index])
         return (Double(index) + min(max(fraction, 0.06), 0.94)) / Double(upper.count)
+    }
+}
+
+/// Where a pending way down goes from the level in use, at the average of now (PROTOCOL.md, Profiles): one level at a
+/// time, each one given up once the average is `hysteresis` under the threshold of the level it leaves. The bands on the
+/// bar have no hysteresis, so an average in the 2,800 band can still stop the fans at 3,500: this says where.
+struct DescentPath: Sendable, Equatable {
+    /// The level the fans step to next: `down_to_rpm`'s.
+    var next: Int
+    /// The lowest level the average of now lets them reach, at most `next`.
+    var stop: Int
+    /// The average under which they go on below `stop`; nil when `stop` is Apple's.
+    var below: Double?
+
+    /// The status writes the average to a tenth of a degree, and fancurve decides on the value it has not rounded: within
+    /// half a tenth of a boundary either stop can be the one, and the card names the louder.
+    static let rounding = 0.05
+
+    /// On the path: from the next level down to where it stops.
+    func contains(_ level: Int) -> Bool { level <= next && level >= stop }
+
+    /// `applied`: the level in use, 1 or more. `land`: the Apple profile is bringing the fans down to macOS, whatever the
+    /// average. A fancurve that comes down in one jump (no `step` in its curve) goes straight to `down_to_rpm`.
+    static func make(_ status: FancurveStatus, curve: Curve, applied: Int, land: Bool) -> DescentPath? {
+        guard applied >= 1, applied <= curve.topLevel else { return nil }
+        // The highest level under the one in use with that speed: 0 for Apple. A speed the curve does not have (it
+        // cannot be, but the file is read as it is) means the level just below.
+        let next = status.downToRpm.flatMap { rpm in (0..<applied).last { curve.rpm[$0] == rpm } } ?? applied - 1
+        var stop = next
+        if land {
+            stop = 0
+        } else if curve.step != nil, let average = status.average {
+            // fancurve gives up a level while the average plus the hysteresis is under that level's threshold (next_level).
+            stop = min(next, curve.level(for: average + curve.hysteresis + rounding))
+        }
+        return DescentPath(next: next, stop: stop, below: stop > 0 ? curve.thresholds[stop - 1] - curve.hysteresis : nil)
+    }
+
+    /// The card's words for the way down, after the countdown to `next` in its title: the pace, where the fans stop at
+    /// this average and what takes them lower. nil for a fancurve that comes down in one jump.
+    func text(_ curve: Curve, reason: StatusV2.Descent.Reason, land: Bool) -> String? {
+        guard let step = curve.step else { return nil }
+        // The wait between the levels after the next one (PROTOCOL.md, Profiles, the table of `descent.reason`).
+        let pace = Format.duration(land || reason == .processDone ? step : reason == .processBusy ? curve.hold : curve.stepSlow ?? step)
+        if land {
+            return next == 0 ? String(localized: "This profile leaves them to macOS.")
+                : String(localized: "One level every \(pace), then this profile leaves them to macOS.", comment: "The fans on their way down: a wait, then speeds and a temperature")
+        }
+        if next == 0 {
+            let limit = Format.degrees(curve.thresholds[0] - curve.hysteresis)
+            return String(localized: "The average has to stay below \(limit) °C until then.", comment: "Until the fans go back to Apple")
+        }
+        let lowest = Format.speed(curve.rpm[max(stop, 1)])
+        // The lowest speed waits `hold_last` before Apple takes the fans back, whoever made the heat (down_wait).
+        let last = Format.duration(curve.holdLast ?? curve.hold)
+        guard let below else {
+            return String(localized: "One level every \(pace) down to \(lowest), then back to Apple after \(last).", comment: "The fans on their way down: a wait, then speeds and a temperature")
+        }
+        let limit = Format.degrees(below)
+        return stop >= 2
+            ? String(localized: "One level every \(pace) down to \(lowest), then \(Format.speed(curve.rpm[stop - 1])) once the average is below \(limit) °C.", comment: "The fans on their way down: a wait, then speeds and a temperature")
+            : String(localized: "One level every \(pace) down to \(lowest), then back to Apple once the average has been below \(limit) °C for \(last).", comment: "The fans on their way down: a wait, a speed, a temperature and the wait at the lowest speed")
     }
 }
 
@@ -238,6 +302,8 @@ struct FanRow: Sendable, Equatable {
     var control: String
     var detail: String
     var dot: Dot
+    /// fancurve drives the fan, and it has stood still for 10 s or more: the detail says so, in amber.
+    var notTurning = false
 }
 
 struct ReadingLabel: Sendable, Equatable {
@@ -272,6 +338,8 @@ struct PanelModel: Sendable, Equatable {
     var keepingAwake = false
     /// The chip is hot enough to keep the Mac awake, but the battery is at 20 % or less.
     var awakeBlocked = false
+    /// Under the card, in keep-awake's place, when a fan fancurve drives isn't turning: which one and what it is asked for.
+    var notTurning: String?
     var source: StatusV2.PowerSource?
     /// A call waits for an answer: the question over the top of the panel.
     var call: CallCard?
@@ -497,7 +565,9 @@ struct PanelModel: Sendable, Equatable {
                 let below = Format.degrees(curve.thresholds[v2?.descent?.reason == .chipCool ? 0 : applied - 1] - curve.hysteresis)
                 let clock = Format.clock(left)
                 let target = (status.downToRpm ?? 0) > 0 ? speed(status.downToRpm ?? 0) : nil
+                let path = DescentPath.make(status, curve: curve, applied: applied, land: toApple != nil)
                 ladder.style = .orange
+                ladder.path = path
                 if curve.step == nil {
                     // A fancurve that still comes down in one jump.
                     card = StatusCard(
@@ -512,11 +582,13 @@ struct PanelModel: Sendable, Equatable {
                         title: target.map { String(localized: "Down to \($0) when the reading drops") } ?? String(localized: "Back to Apple when the reading drops"),
                         detail: String(localized: "The average is low enough, but the hottest sensor still reads \(reads) °C or more."))
                 } else {
+                    // The path, not only this step's limit: at 64.3 °C with Aggressive the fans step 4,300 → 3,500 and stay
+                    // there, though the average sits in 2,800's band (2,800 needs it under 68 − 4 °C).
+                    let way = path?.text(curve, reason: v2?.descent?.reason ?? .noProcess, land: toApple != nil)
                     card = StatusCard(
                         tone: .orange, icon: .timer,
                         title: target.map { String(localized: "Down to \($0) in \(clock)") } ?? String(localized: "Back to Apple in \(clock)"),
-                        detail: [DescentLine.pending(v2?.descent), toApple ?? String(localized: "The fans come down a level at a time while the average stays below \(below) °C.")]
-                            .compactMap(\.self).joined(separator: " "))
+                        detail: [DescentLine.pending(v2?.descent), way].compactMap(\.self).joined(separator: " "))
                 }
             } else {
                 let below = Format.degrees(curve.thresholds[applied - 1] - curve.hysteresis)
@@ -531,7 +603,8 @@ struct PanelModel: Sendable, Equatable {
                     let reason = v2?.descent?.reason ?? .noProcess
                     let rule: String
                     if applied == 1 {
-                        let wait = Format.duration(reason == .processBusy ? curve.hold : curve.holdLast ?? curve.hold)
+                        // The lowest speed waits `hold_last` whoever made the heat, a process at work too (down_wait).
+                        let wait = Format.duration(curve.holdLast ?? curve.hold)
                         rule = String(localized: "Below \(below) °C for \(wait) the fans go back to Apple.")
                     } else if reason == .noProcess || reason == .chipCool {
                         rule = String(localized: "Below \(below) °C the fans come down a level at a time: after \(hold), then every \(Format.duration(curve.stepSlow ?? step)).")
@@ -582,9 +655,10 @@ struct PanelModel: Sendable, Equatable {
         if menu.quiet { menu.hand = false }
         menu.accessibilityLabel = String(localized: "Chip \(menu.text). \(card.title)") + (call.map { ". " + $0.title } ?? "")
             + (menu.quiet ? ". " + String(localized: "Quiet Fans on", comment: "Menu bar: spoken when quiet is on") : "")
+        let fans = smc.fans.enumerated().map { fanRow($0.offset, $0.element, status: status, manual: manual != nil) }
         return PanelModel(
             now: now, menu: menu, hero: hero, side: side, card: card, ladder: ladder,
-            fans: smc.fans.enumerated().map { fanRow($0.offset, $0.element, status: status, manual: manual != nil) },
+            fans: fans,
             footer: footer, footerIsWarning: status == nil, fanless: smc.fans.isEmpty && (status?.fans.isEmpty ?? true),
             sensors: smc.sensors, sensorsCaption: caption, curve: curve, level: level, profile: profile, hand: hand, quiet: quiet,
             settings: SettingsModel(
@@ -594,11 +668,29 @@ struct PanelModel: Sendable, Equatable {
                 energyAvailable: v2?.energyOverride != nil, keepAwakeBatteryLow: v2?.keepAwakeBatteryLow == true),
             link: link, keepingAwake: v2?.keepAwake.active == true,
             awakeBlocked: v2?.keepAwakeBatteryLow == true && (status?.average ?? 0) >= StatusV2.KeepAwake.hotAt,
-            source: v2?.powerSource, call: call)
+            notTurning: status == nil ? nil : notTurning(fans, smc.fans), source: v2?.powerSource, call: call)
     }
 
     /// "4,000 rpm", or "maximum" for the top of the curve.
     private static func speed(_ rpm: Double) -> String { rpm < 0 ? String(localized: "maximum", comment: "Fan speed: each fan's maximum") : Format.speed(rpm) }
+
+    /// The line under the card for the fans that stand still while fancurve drives them: the speed asked of one, the
+    /// count of several. One line, in the place of keep-awake's, so the panel keeps its height and the fan rows stay in
+    /// view; what to do is in the FAQ.
+    static func notTurning(_ rows: [FanRow], _ readings: [FanReading]) -> String? {
+        let still = rows.indices.filter { rows[$0].notTurning && readings.indices.contains($0) }
+        guard let first = still.first else { return nil }
+        guard still.count == 1 else {
+            return String(localized: "\(still.count) fans aren’t turning: fancurve is driving them", comment: "Two fans or more. One line under the card: keep it short")
+        }
+        // fancurve asks a fan that does not turn for its maximum (PROTOCOL.md, A fan that does not turn): the SMC's target
+        // for it, else the fan's maximum. Never the status's `target_rpm`, which stays the curve's or fan 0's manual rpm.
+        let fan = readings[first]
+        guard let asked = [fan.target, fan.maximum].first(where: { $0 >= 1 }) else {
+            return String(localized: "Fan \(first + 1) isn’t turning: fancurve is driving it at its maximum", comment: "One line under the card: keep it short")
+        }
+        return String(localized: "Fan \(first + 1) isn’t turning: fancurve asks for \(Format.speed(asked))", comment: "One line under the card: keep it short")
+    }
 
     /// The SMC accelerates a fan gradually (from standstill to full speed takes about 8 s), so right after a new
     /// target the fan is still far below it: say so instead of looking as if nothing happened.
@@ -613,14 +705,18 @@ struct PanelModel: Sendable, Equatable {
         let file = status.flatMap { $0.fans.indices.contains(index) ? $0.fans[index] : nil }
         let failed = String(localized: "write failed", comment: "A fan the daemon could not set")
         let spinning = String(localized: "spinning up…")
+        // fancurve's own word, after 10 s under about 100 rpm: "spinning up…" would otherwise last for as long as the fan stands still.
+        let still = String(localized: "not turning", comment: "A fan fancurve drives that stands still")
+        row.notTurning = fan.isManual && file?.error != true && file?.notTurning == true
         if manual, fan.isManual {
             row.control = String(localized: "Manual", comment: "Who controls a fan")
-            row.detail = file?.error == true ? failed : spinningUp(fan) ? spinning : String(localized: "target \(Format.rpm(fan.target))")
+            row.detail = file?.error == true ? failed : row.notTurning ? still
+                : spinningUp(fan) ? spinning : String(localized: "target \(Format.rpm(fan.target))")
             row.dot = .blue
         } else if let status, fan.isManual {
             let maximum = status.isSafetyMaximum || status.targetRpm < 0
             row.control = "fancurve"
-            row.detail = file?.error == true ? failed
+            row.detail = file?.error == true ? failed : row.notTurning ? still
                 : spinningUp(fan) ? spinning : maximum ? String(localized: "maximum", comment: "Fan speed: each fan's maximum")
                 : String(localized: "curve \(Format.rpm(status.targetRpm))")
             row.dot = status.isSafetyMaximum ? .red : .orange

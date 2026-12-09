@@ -615,6 +615,32 @@ enum Preview {
             let descent: [String: Any] = ["reason": reason, "process": reason == "no_process" ? NSNull() as Any : process]
             shots.append(Shot(name: "overview-descent-\(name)", model: model(with(changes, ["descent": descent]), sample)))
         }
+        // (9 Dec 2026) Aggressive on its way down: 4,300 rpm with the average at 64.3 °C, in 2,800's band. One level every
+        // 20 s, and at this average the fans stop at 3,500: 2,800 needs it under 68 − 4 °C. Then from 5,000 at 66.2 °C, two
+        // levels to go: 4,300 next, 3,500 where it stops, above the lowest speed.
+        let aggressive: [String: Any] = [
+            "profile": "aggressive", "profile_ac": "aggressive", "curve": curve(.aggressive), "sensor": "TCMz", "updated": stamp - 1,
+            "descent": ["reason": "process_done", "process": ["pid": 4711, "name": "perl", "hint": "", "cpu": 12]],
+        ]
+        shots.append(Shot(name: "overview-descent-stops-at-next", model: model(with(aggressive, [
+            "average": 64.3, "reading": 61.7, "level": 3, "curve_level": 3, "target_rpm": 4300,
+            "down_in": 15, "down_to_rpm": 3500, "down_hold": 20]), smc([4296, 4310], manual: true, top: 61.7, key: "TCMz"))))
+        shots.append(Shot(name: "overview-descent-stops-above-lowest", model: model(with(aggressive, [
+            "average": 66.2, "reading": 63.0, "level": 4, "curve_level": 4, "target_rpm": 5000,
+            "down_in": 6, "down_to_rpm": 4300, "down_hold": 20]), smc([4993, 5006], manual: true, top: 63.0, key: "TCMz"))))
+        // At 60.0 °C the way down stops at the lowest speed, 2,800, and the card adds the 90 s kept there before Apple.
+        shots.append(Shot(name: "overview-descent-stops-at-lowest", model: model(with(aggressive, [
+            "average": 60.0, "reading": 59.1, "level": 3, "curve_level": 3, "target_rpm": 4300,
+            "down_in": 9, "down_to_rpm": 3500, "down_hold": 20]), smc([4296, 4310], manual: true, top: 59.1, key: "TCMz"))))
+        // (9 Dec 2026) Quiet Fans just turned off: fancurve holds both fans in manual at 5,000 rpm, and the second one has read
+        // 0 for 10 s (`not_turning`), so fancurve asks it for its maximum until it turns. Before, its row said "spinning up…"
+        // for as long as it stood still.
+        var still = smc([4993, 0], manual: true, top: 81.4)
+        still.fans[1].target = 5777
+        shots.append(Shot(name: "overview-fan-not-turning", model: model([
+            "profile": "aggressive", "profile_ac": "aggressive", "curve": curve(.aggressive), "average": 80.6, "reading": 81.4,
+            "level": 4, "curve_level": 4, "target_rpm": 5000, "updated": stamp - 1,
+            "fans": [["by_apple": false, "error": false], ["by_apple": false, "error": false, "not_turning": true]]], still)))
         let blocked = model(["power_source": "battery", "profile_battery": "moderate", "keep_awake_blocked": "battery_low", "keep_awake": asleep], sample)
         shots.append(Shot(name: "overview-awake-blocked", model: blocked))
         shots.append(Shot(name: "settings-awake-blocked", model: blocked, settings: true))

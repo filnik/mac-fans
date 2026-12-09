@@ -8,9 +8,12 @@ Each entry is titled by what you see. Back to the [documentation](README.md).
 - [The panel says "Waiting for approval"](#the-panel-says-waiting-for-approval)
 - [The fans stay at a fixed speed after Remove or a crash](#the-fans-stay-at-a-fixed-speed-after-remove-or-a-crash)
 - [The fans are louder than I expected](#the-fans-are-louder-than-i-expected)
+- [The fans stay fast after the chip cooled down](#the-fans-stay-fast-after-the-chip-cooled-down)
 - [The fans don't spin, or spin slowly](#the-fans-dont-spin-or-spin-slowly)
+- [A fan row says "not turning"](#a-fan-row-says-not-turning)
 - [The chip is hot but the fans are slow](#the-chip-is-hot-but-the-fans-are-slow)
 - [The Mac is slower and the screen dimmer during a call](#the-mac-is-slower-and-the-screen-dimmer-during-a-call)
+- [The energy mode in Settings shows "—", or has no High Power](#the-energy-mode-in-settings-shows--or-has-no-high-power)
 - [The fans run after sleep, or with the lid closed](#the-fans-run-after-sleep-or-with-the-lid-closed)
 - [macOS says Fan Monitor is damaged or can't be checked](#macos-says-fan-monitor-is-damaged-or-cant-be-checked)
 - [Opening Fan Monitor again shows no window, or I see two icons](#opening-fan-monitor-again-shows-no-window-or-i-see-two-icons)
@@ -90,6 +93,23 @@ The card on **Overview** says who is running the fans and why. The usual reasons
 **Solution:** **Settings › Energy › Profile by power source**: choose **Moderate**, or **Apple** to leave the fans to
 macOS. To end By hand, press **Back to** the profile on the card.
 
+## The fans stay fast after the chip cooled down
+
+`fancurve` brings the fans down one level at a time, never in one jump, and gives up a level only once the average
+is at least 4 °C below where that level starts. The bands on the **Profile** curve show where each level starts on
+the way up, so the marker can sit in a lower band than where the fans will stop: with Aggressive at 64.3 °C it sits in
+2,800's band, and the fans come down from 4,300 to 3,500 rpm and stay there until the average is below 64 °C. The
+pace depends on who made the heat: a level every 20 seconds once the process behind it has finished, every 30
+seconds once the chip has been cool for a minute or with nobody to name, every 3 minutes while the process is still
+at work, and 90 seconds at the lowest speed before Apple takes the fans back
+([coming down](guide/fans.md#going-up-and-coming-down)). The card says the next step and where the way down stops:
+**Down to 3,500 rpm in 0:14** and **One level every 20 s down to 3,500 rpm, then 2,800 rpm once the average is below
+64 °C.** The curve tints the next level and puts an orange dashed border where the fans stop.
+
+**Solution:** nothing is wrong: the fans come down as the average does. To let them come down sooner, end the work
+the card names (**Holding while** it **is busy**). To run them slower at the same temperature, **Settings › Energy ›
+Profile by power source**: choose **Moderate**, which starts at 68 °C, or **Apple**.
+
 ## The fans don't spin, or spin slowly
 
 Below 68 °C (62 °C with Aggressive) `fancurve` leaves the fans to Apple, which keeps them at their minimum or stops
@@ -99,6 +119,21 @@ minutes before trying again. A MacBook Air has no fans: the panel says **This Ma
 
 **Solution:** read the card on **Overview**. To end a quiet call press **End Now** or turn **Quiet Fans** off; to start the curve earlier,
 **Settings › Energy › Profile by power source › Aggressive**.
+
+## A fan row says "not turning"
+
+`fancurve` drives that fan, but it has read under about 100 rpm for 10 seconds or more. Its row on **Overview** says
+**not turning** in amber, and a line under the card names the fan and the speed it is asked for: **Fan 2 isn't
+turning: fancurve asks for 5,777 rpm** (**…is driving it at its maximum** when the SMC reports neither the fan's
+target nor its maximum). `fancurve` asks it for its maximum until it turns, and keeps driving it.
+When **Quiet Fans** goes on and off within seconds, the fans go to Apple and straight back while they still coast,
+and a fan can then stand still for about 13 seconds (seen on a 16-inch MacBook Pro with M1 Pro): the line goes away
+once it turns. A fan that is still climbing to a new speed says **spinning up…** instead.
+
+**Solution:** wait a few seconds. If the fan stays still, test it with Apple Diagnostics: shut the Mac down, press and
+hold the power button until the startup options appear, then press ⌘D. If Apple Diagnostics finds nothing,
+**Settings › About › Help › Report a Problem…**. macOS keeps protecting the chip meanwhile, and **Max cooling** still
+applies.
 
 ## The chip is hot but the fans are slow
 
