@@ -343,7 +343,7 @@ enum DiagnosticReport {
                 "emergency_on": .number, "emergency_off": .number, "step": .number, "step_slow": .number, "hold_last": .number,
                 "busy_cpu": .number,
             ]),
-            "fans": .list(.object(["by_apple": .flag, "error": .flag])),
+            "fans": .list(.object(["by_apple": .flag, "error": .flag, "not_turning": .flag])),
             "power_source": .code, "profile": .code, "profile_ac": .code, "profile_battery": .code,
             "energy_mode": .object(["ac": .number, "battery": .number, "error": .text(DaemonLog.energyError)]),
             "energy_high_power": .object(["ac": .flag, "battery": .flag]),

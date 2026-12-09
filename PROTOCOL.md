@@ -377,6 +377,42 @@ The daemon finds out what the SMC of this Mac offers; it never writes a key it h
     fan dropped to automatic for a cycle, again and again.) Only when no fan is ours after the 30 s is the unlock
     removed and asked for again from the next cycle, for as long as the level lasts.
 
+## A fan that does not turn
+
+Since 9 Dec 2026. On that day a 16" MacBook Pro M1 Pro (fans 1499 to 4296 and 4744 rpm) turned Quiet Fans on and off
+two seconds apart, right after a stress test. The daemon handed the fans to Apple (mode 0, target 0) from about 4500
+rpm, then took them back at 5000. The SMC confirmed mode and target, but both fans read 0 rpm (`F<n>Ac`) for about
+13 s, then spun up past their maximum. The daemon checked mode and target only, so it wrote and logged nothing, and the
+status said level 4 with no error. A likely cause, not verified, is that the fan controller does not restart a fan that
+is still coasting after a stop. From a long stop the same fans pass 3000 rpm within 6 s. Preventing it (for example
+keeping the fans in manual through a short quiet, or waiting before taking them back until they turn) waits for the
+maintainer's experiment on that Mac, which hands the fans back and takes them again after 2 s and after 20 s: until
+then the cause is a guess, and the daemon only notices the fan and runs it at its maximum.
+
+- **The rule.** A fan is not turning when the daemon holds it in manual (mode and target confirmed in that cycle), with
+  a target at or above the fan's minimum, and it has read under 100 rpm for 10 s or more in a row. It is checked every
+  cycle, on the rpm the cycle reads for the history. A reading that cannot be taken, or no fan could reach, proves
+  nothing either way: the count goes on, and a fan already not turning stays so. So does a mode that cannot be read on
+  a fan the daemon held: that is no proof it let go of it.
+- **While it lasts** the status has `"not_turning": true` on that fan. From the next cycle the fan's target is its
+  maximum: the mode and target are written again once, even when the fan already has its maximum, then held there.
+  A cycle that cannot write it (its mode unreadable) leaves that write due for the next one. The fan stays in manual:
+  no mode 0 is written for it and nothing is handed back for it, so it is never left with nobody driving it, `Ftst` or
+  not. This holds whatever drives the fans: the curve, manual mode, max cooling or failed sensors. In manual mode,
+  `target_rpm` keeps fan 0's manual rpm.
+- **It ends** when the fan reads 100 rpm or more; its target goes back to what the profile or manual mode asks for in
+  the next cycle. It also ends the moment the daemon lets go of the fan: in a cycle (Apple's profile, quiet, macOS
+  taking it back, a failed write) or outside one, when it hands every fan back for sleep or a stop. Nothing of the run
+  is left after a hand-back, so the fans taken again at a wake get what the profile asks for, and a fan that still does
+  not turn is counted from 0. More than 30 s between two cycles of a run (a Power Nap that went back to sleep without a
+  word, an SMC that hung) ends it too, and the count starts again from the reading after the gap.
+- The status says it only while the daemon holds the fan, or cannot tell (its mode unreadable), and never while
+  `asleep` or `stopped`.
+- The log has one line when it starts and one when it ends (see `docs/LOGS.md`), per fan, at most once every 10
+  minutes. A later line counts the ones not said. Each end says what is known: the fan turns again, fancurve let go of
+  it, or a gap without readings (the time before it and the gap, never one span across both). The status says it
+  every time.
+
 ## Keep the Mac awake while hot
 
 Setting `keep_awake`, on by default. Once the average has been ≥ 68 °C for 30 s in a row, fancurve holds an
@@ -530,7 +566,11 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
   or with a power source that cannot be read) but the battery is at 20 % or less or its charge cannot be read.
 - `fans`: one object per fan, none on a Mac without fans. `error` is true when the daemon could not command that
   fan: a failed write, macOS not yielding it, or (every fan) an `Ftst` that cannot be read or cleared (see Fans on
-  other Macs).
+  other Macs). `not_turning` (new, 9 Dec 2026; optional): `true` while the daemon holds that fan in manual and it
+  does not turn (see A fan that does not turn); otherwise the key is absent, never `false`. Older daemons never write
+  it, and neither does the status of a daemon `asleep` or `stopped`, which holds no fan. It does not change `error`,
+  `reason`, `level` or `target_rpm`, which keep saying what the profile or manual mode asks for. For example
+  `{"by_apple":false,"error":false,"not_turning":true}`.
 - `down_hold` (next to `down_in` and `down_to_rpm`): the wait in seconds that applies now to the pending step
   down (180, 90, 60, 30, 20 or 0, see Profiles); `null` when nothing is pending. `down_in` counts from the request
   or from the previous step, whichever is later, and stays at 0 while only the current reading holds the level.

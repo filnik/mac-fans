@@ -49,6 +49,26 @@ The other lines say what happened and why:
 - `stopping: signal N` says who stopped the service: 15 is macOS or an update, 2 and 18 are Ctrl-C and Ctrl-Z on a
   copy started by hand.
 
+A fan that `fancurve` holds in manual but that does not turn (9 Dec; see
+[PROTOCOL.md](../PROTOCOL.md#a-fan-that-does-not-turn)):
+
+```
+09/12 12:48:14 fan 0 is not turning: 0 rpm for 10 s in manual at 4296 rpm: its target goes to its maximum, 4296 rpm, until it turns
+09/12 12:48:19 fan 0 turns again: 4343 rpm after 15 s
+09/12 13:02:40 fan 1 was not turning for 15 s when fancurve let go of it: now on automatic
+09/12 13:05:42 fan 0 was not turning for 10 s, then 42 s went by without a reading: counted again from now
+```
+
+- `is not turning` comes after 10 s under 100 rpm with the fan in manual at a target of at least its minimum. From the
+  next cycle the fan runs at its maximum until it turns.
+- The run ends with `turns again`, at 100 rpm or more, or with `when fancurve let go of it` when the fan went back to
+  Apple first (quiet, the Apple profile, a failed write), also outside a cycle: before sleep or a stop that line
+  comes first, then `the Mac is going to sleep: fans to Apple` or `stopping: signal N`.
+- `went by without a reading` ends a run after more than 30 s without a cycle and without a hand-back (a Power Nap that
+  went back to sleep unannounced): the time it was seen not turning, then the gap. The count starts again from there.
+- One such pair per fan every 10 minutes at most. The next `is not turning` line ends with `(N more times in the last
+  M min)`, and the status shows every run.
+
 During a call with Quiet Fans the energy mode goes no higher than Automatic, and to Low Power once the chip gets hot
 (8 Dec; see [PROTOCOL.md](../PROTOCOL.md#quiet-during-calls)):
 
@@ -119,6 +139,7 @@ The runaway-process guard keeps its own file, `~/Library/Logs/FanMonitor/guard.l
 | A pmset write that timed out (E01) | `fancurve.log` | `power mode (ac): pmset timed out writing powermode N (attempt 1)…`, then `…in effect after N attempts (M timed out)…` or `…stopped writing powermode N…: <why>` |
 | The first read after a restart (E02) | `fancurve.log` | `power mode (ac) at start: macOS has powermode N: <what and why>`; during a call `…: a call is on: Automatic until it ends` or `…: Low Power until it ends` (`…: a call is on: Low Power, the choice made in the app, until it ends` when that Low Power was the user's choice, not yet confirmed at the stop); after a crash in quiet's Low Power, `…: macOS has powermode 1: putting back powermode 2, saved before a call`, never `adopted as the choice` |
 | Energy mode in quiet (8 Dec) | `fancurve.log` | `quiet: power mode (ac) from High Power to Automatic until quiet ends`; `quiet: average N °C (90 °C or more): Low Power until quiet ends` or `quiet: reading N °C (<sensor>, 100 °C or more): …`, then `quiet: power mode (ac) from Automatic to Low Power until quiet ends` (`quiet: power mode (ac) from Automatic to Low Power, the choice made in the app` when the Low Power is the user's own choice made in the app); at the end `quiet: power mode (ac) back to High Power, the mode before quiet` or `…, the choice made meanwhile` |
+| A fan that does not turn (9 Dec) | `fancurve.log` | `fan N is not turning: R rpm for N s in manual at N rpm: its target goes to its maximum, N rpm, until it turns`, then `fan N turns again: N rpm after N s`, `fan N was not turning for N s when fancurve let go of it: now …` (before `the Mac is going to sleep` at a sleep) or `fan N was not turning for N s, then N s went by without a reading: counted again from now`; never with a fan that turns, and not for a start from a long stop |
 | The first step and keep-awake waits (7 Dec) | `fancurve.log` | `a reading of N °C (<sensor>) took the average to N °C, the next one back to N °C (first threshold N °C): fans not started`; `chip hot: keeping the Mac awake (average N °C, 68 °C or more for 30 s)`, never within 30 s of the average reaching 68 °C |
 | Microphone and Core Audio (S02) | `audio` | `Core Audio read failed: <what>, OSStatus N`, `microphone reading unknown (was …)`, `microphone reading known again: … after N s unknown` |
 | Calls | `calls` | `microphone in use: Zoom (us.zoom)`, `microphone free: …`, `call: Zoom is using the microphone: asking whether to quiet the fans` or `…: nothing to do, <why>`, `answer: Not Now…`, `quiet asked for 150 s: <why>` (`Quiet Fans answered`, `During calls is Always`, `Stay Quiet answered, until turned off`, `the app started again, the quiet held until turned off is still on` (a relaunch that found it still on in `fancurve`), `Quiet Fans turned on, until the call ends` or `Quiet Fans turned on, until turned off`), `quiet renewed for 150 s` (info level, once a minute), `call seems over: the microphone has been free for 15 s: asking whether to stay quiet, back to normal in 10 s without an answer`, `quiet lease shortened to 30 s while the question is open` (the question takes a 30 s lease; the next `quiet renewed for 150 s` or `quiet asked for 150 s: Stay Quiet answered…` restores the normal one), `no notification: the panel is open, its card asks` (or `…: a Focus is on, the menu bar badge and the panel ask`), `quiet ended: <why>` (`Back to Normal answered`, `no answer in 10 s`, `Quiet Fans turned off`, `End Now`, `the microphone has been free for 15 s`, or with the microphone free for 15 s and nothing left to ask about: `… and the lease ran out` (a sleep outlasted it), `… and the fan service is gone`, `… and the fan service no longer reports quiet` (fancurve dropped the quiet, after a restart for one)), `question withdrawn: <why>` (`no answer in 10 s`, `the microphone is in use again, the same call goes on`, or `a new call started as the question ran out, During calls is Always`), `call over: …` (before the lines of what the same step does next) |

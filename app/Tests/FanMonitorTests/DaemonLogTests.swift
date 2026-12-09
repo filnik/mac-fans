@@ -159,6 +159,12 @@ private let daemonLines = [
     "06/12 15:00:00 idle sleep allowed again; requests refused: 3 in 12 min",
     "06/12 09:08:00 /Library/Application Support/fancurve/settings written again",
     "06/12 09:08:00 /var/run/fancurve.json written again after 35 s",
+    // (9 Dec 2026) a fan in manual that does not turn, and the end of it
+    "09/12 12:48:14 fan 0 is not turning: 0 rpm for 10 s in manual at 4296 rpm: its target goes to its maximum, 4296 rpm, until it turns",
+    "09/12 13:01:02 fan 1 is not turning: 40 rpm for 10 s in manual at 2797 rpm: its target goes to its maximum, 4744 rpm, until it turns (1 more times in the last 12 min)",
+    "09/12 12:48:19 fan 0 turns again: 4343 rpm after 15 s",
+    "09/12 13:01:20 fan 1 was not turning for 15 s when fancurve let go of it: now on automatic",
+    "09/12 13:05:42 fan 0 was not turning for 10 s, then 42 s went by without a reading: counted again from now",
 ]
 
 /// What a log could also hold: typed by hand, from another program, from an older fancurve, or a message of
@@ -195,6 +201,9 @@ private let otherLines = [
     "09/12 09:00:02 power mode (usb): this Mac has no High Power: lowpowermode, Automatic or Low Power",
     "09/12 09:00:02 power mode (ac): this Mac has no High Power: lowpowermode, Automatic or Low Power at alice's desk",
     "06/12 09:08:00 macOS does not give up the fans: they stay with Apple, retrying in 10 minutes (alice was here)",
+    "09/12 12:48:14 fan 0 is not turning: 0 rpm for 10 s in manual at 4296 rpm: its target goes to its maximum, 4296 rpm, until it turns (ask alice)",
+    "09/12 13:01:20 fan 1 was not turning for 15 s when fancurve let go of it: now in Alice's lap",
+    "09/12 13:05:42 fan 0 was not turning for 10 s, then 42 s went by at Alice's: counted again from now",
     "",
     "   ",
 ]

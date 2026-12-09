@@ -75,6 +75,10 @@ static volatile int sim_md1_noread, sim_md1_refuse, sim_md1_sticky;
 // confirmed and change nothing, rpm readings no fan reaches, and a write after which the daemon is told to stop.
 static int sim_power_unavailable;
 static volatile int sim_md_readonly, sim_refuse_f1, sim_writes_ignored, sim_ac_bogus, sim_stop_at_write;
+// The restart lag ("stall", "stall-m4"), off unless a scenario sets sim_coast: see sim_rpm. sim_md_zero: the writes of
+// 0 (automatic) to a mode key that reached the SMC, in every scenario.
+static volatile double sim_coast;
+static volatile int sim_md_zero, sim_ac1_noread;  // sim_ac1_noread: fan 1's rpm (F1Ac) cannot be read
 static volatile double sim_stop_at;        // when sim_stop_at_write stopped the daemon
 static volatile int sim_source_unknown;    // the power source cannot be read
 static volatile int sim_sleep_vetoed, sim_sleep_allowed;  // answers to the sleep notifications
@@ -142,6 +146,15 @@ static Key keys_m4[] = {
   {"TCMz", "flt ", 4, {0}}, {"TVD0", "flt ", 4, {0}}, {"Tf04", "flt ", 4, {0}}, {"Tm0p", "flt ", 4, {0}},
   {"Tp1i", "flt ", 4, {0}, 1, -4}, {"Tp1j", "flt ", 4, {0}, 1, 3.4f}, {"Tp1k", "flt ", 4, {0}, 1, 0}, {"Tg0H", "flt ", 4, {0}, 1, 0},
   {"Tf06", "flt ", 4, {0}, 1, 96}, {"Tf05", "flt ", 4, {0}, 1, 20}, {"TVMX", "flt ", 4, {0}, 1, 40}, {"TaLP", "flt ", 4, {0}},
+};
+// 16" MacBook Pro M1 Pro, the maintainer's Mac (9 Dec 2026): two fans, mode in F0Md and no Ftst as on the M1. Its
+// fans run from 1499 to 4296 and 4744 rpm (set in main).
+static Key keys_m1pro[] = {
+  {"#KEY", "ui32", 4, {0}}, {"FNum", "ui8 ", 1, {2}},
+  {"F0Ac", "flt ", 4, {0}}, {"F0Tg", "flt ", 4, {0}}, {"F0Mn", "flt ", 4, {0}}, {"F0Mx", "flt ", 4, {0}}, {"F0Md", "ui8 ", 1, {0}},
+  {"F1Ac", "flt ", 4, {0}}, {"F1Tg", "flt ", 4, {0}}, {"F1Mn", "flt ", 4, {0}}, {"F1Mx", "flt ", 4, {0}}, {"F1Md", "ui8 ", 1, {0}},
+  {"Tp01", "flt ", 4, {0}}, {"Tp05", "flt ", 4, {0}}, {"Te05", "flt ", 4, {0}, 0, -6}, {"Tg05", "flt ", 4, {0}, 0, -2},
+  {"TCMb", "flt ", 4, {0}}, {"TaLP", "flt ", 4, {0}},
 };
 // 13" MacBook Pro M1: one fan, mode in F0Md, no Ftst; sensors in quads (a, b, x, z), two Tg keys
 // stuck at 0, and Th/Ts keys hotter that fancurve does not read.
@@ -466,7 +479,46 @@ static void sim_tick(double dt) {
   if (sim_unmanaged_run > sim_unmanaged_max) sim_unmanaged_max = sim_unmanaged_run;
   if (sim_badtg_run > sim_badtg_max) sim_badtg_max = sim_badtg_run;
 }
+// The restart lag, from the 16" M1 Pro of 9 Dec 2026, only where a scenario sets sim_coast (otherwise a fan reads its
+// target at once, as always). A fan that Apple stops from speed (it was turning, and now its target is 0 and it is not
+// in manual) coasts for sim_coast seconds; put in manual meanwhile, it does not start: it reads 0 rpm, whatever its
+// target and whatever is written to it, until the coast is over. After that, or put in manual later, it reads its
+// target at once. Whether a write at the right moment would start it is not known: the model says it would not.
+static double sim_coast_from[10], sim_lag_until[10];
+static double vnow(void) { pthread_mutex_lock(&vt_lock); double t = vt_now; pthread_mutex_unlock(&vt_lock); return t; }
+// The model's clock: the daemon's monotonic one, which counts sleep (sim_slept), so a fan coasts through a sleep too.
+static double coast_now(void) { return vnow() + sim_slept; }
+static int sim_fan_manual(int f) {
+  char k[5]; snprintf(k, 5, "F%dmd", f);
+  Key *md = key_named(k);
+  if (!md) { snprintf(k, 5, "F%dMd", f); md = key_named(k); }
+  return md && md->b[0] == 1;
+}
+// What fan f reads (F<f>Ac); -1 for a fan this Mac does not have.
+static float sim_rpm(int f, double now) {
+  char k[5]; snprintf(k, 5, "F%dTg", f);
+  if (!key_named(k)) return -1;
+  return sim_coast > 0 && sim_fan_manual(f) && now < sim_lag_until[f] ? 0 : getf(k);
+}
+static int sim_smc_keys(const void *vin, void *vout);
+// Every call to the SMC; with the restart lag on, a write may stop a fan (before: what each fan read just before it)
+// or put one in manual during its coast.
 static int sim_smc(const void *vin, void *vout) {
+  const SMCKeyData *in = vin;
+  int lag = sim_coast > 0 && in->data8 == SMC_WRITE;
+  double now = lag ? coast_now() : 0;
+  float before[10];
+  for (int f = 0; lag && f < 10; f++) before[f] = sim_rpm(f, now);
+  int r = sim_smc_keys(vin, vout);
+  for (int f = 0; lag && f < 10; f++) {
+    if (before[f] < 0) continue;
+    if (!sim_fan_manual(f) && before[f] > 0 && sim_rpm(f, now) == 0) sim_coast_from[f] = now;  // Apple stopped it from speed
+    else if (sim_fan_manual(f) && sim_lag_until[f] <= now && sim_coast_from[f] > 0 && now - sim_coast_from[f] < sim_coast)
+      sim_lag_until[f] = sim_coast_from[f] + sim_coast;  // taken while it coasts: it does not start until the coast is over
+  }
+  return r;
+}
+static int sim_smc_keys(const void *vin, void *vout) {
   const SMCKeyData *in = vin; SMCKeyData *out = vout;
   memset(out, 0, sizeof *out);
   sim_smc_calls++;
@@ -493,6 +545,7 @@ static int sim_smc(const void *vin, void *vout) {
     }
     if (sim_md1_noread && mode_key && k->name[1] == '1') { out->result = 0x85; return 0; }
     if (sim_ac_bogus && fan && k->name[2] == 'A') { float wild = 1e30f; memcpy(out->bytes, &wild, 4); return 0; }
+    if (sim_ac1_noread && fan && k->name[1] == '1' && k->name[2] == 'A') { out->result = 0x85; return 0; }
     if (k->name[0] == 'T') {
       if (sim_fail) { out->result = 1; return 0; }
       float t = k->fixed ? k->value : sim_temp + k->value;
@@ -504,12 +557,14 @@ static int sim_smc(const void *vin, void *vout) {
     }
     if (!strcmp(k->name, "#KEY")) { out->bytes[3] = (uint8_t)NKEYS; return 0; }
     if (!strcmp(k->name, "FNum") && sim_fans > 0) { out->bytes[0] = (uint8_t)sim_fans; return 0; }
+    if (k->name[0] == 'F' && k->name[2] == 'A' && sim_coast > 0) { float v = sim_rpm(k->name[1] - '0', coast_now()); memcpy(out->bytes, &v, 4); return 0; }
     if (k->name[0] == 'F' && k->name[2] == 'A') { char tg[5]; snprintf(tg, 5, "F%cTg", k->name[1]); memcpy(out->bytes, key_named(tg)->b, 4); return 0; }
     memcpy(out->bytes, k->b, (size_t)k->size);
     return 0;
   }
   if (in->data8 == SMC_WRITE) {
     sim_smc_writes++;
+    if (mode_key && !in->bytes[0]) sim_md_zero++;
     if (sim_stop_watch && fan) { sim_stop_writes++; sim_stop_late += stop_said(); }
     if (sim_stop_at_write && fan) {
       sim_stop_at_write = 0; stop = 1;
@@ -2408,7 +2463,6 @@ static void test_awake_wait(pthread_t th) {
 static const char *F1_ERROR = "{\"by_apple\":false,\"error\":true}]";  // fan 1, the last one, in error
 // The test thread moved the clock itself (a wait inside on_power): the limit follows.
 static void vt_sync(void) { pthread_mutex_lock(&vt_lock); if (vt_limit < vt_now) vt_limit = vt_now; pthread_mutex_unlock(&vt_lock); }
-static double vnow(void) { pthread_mutex_lock(&vt_lock); double t = vt_now; pthread_mutex_unlock(&vt_lock); return t; }
 // The M4 laptop with the curve driving at 77 °C: both fans in manual, Ftst at 1.
 static void m4_taken(void) { wait_s(12); sim_temp = 77; wait_s(70); CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1); }
 static void m4_retake(void) { CHECK(!strcmp(ask("profile ac moderate"), "ok\n")); wait_s(12); CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1 && tg(1) == 3200); }
@@ -2588,6 +2642,225 @@ static void test_stop10(pthread_t th) {
   printf("stop10: stop took %.1f s\n", vnow() - sim_stop_at);
   FILE *f = fopen(RUN_DIR "/stop_seconds", "w");
   if (f) { fprintf(f, "%d\n", (int)ceil(vnow() - sim_stop_at)); fclose(f); }
+}
+
+// --- A fan that does not turn (9 Dec 2026) ----------------------------------------------------------------------------
+// The 16" M1 Pro of 9 Dec 2026: Quiet Fans on and off two seconds apart, right after a stress test. The fans went to
+// Apple from speed and came back at 5000 rpm; the SMC confirmed manual and target, and both read 0 rpm for about 13 s
+// with the state saying level 4 and no error. The restart lag (sim_coast, sim_rpm) does the same here.
+// How many fans the state says do not turn.
+static int stalled_fans(void) {
+  int n = 0;
+  for (const char *p = st(); (p = strstr(p, "\"not_turning\":true")); p++) n++;
+  return n;
+}
+// Quiet Fans on, then off about `gap` seconds later: the fans go to Apple, which stops them (target 0), then back to
+// the profile. Returns right after the command that takes them back.
+static void quiet_flip(double gap) {
+  wait_s(1);
+  CHECK(!strcmp(ask("quiet 150"), "ok\n"));
+  wait_s(1);
+  CHECK(MD(0) != 1 && MD(1) != 1 && tg(0) == 0 && tg(1) == 0 && stalled_fans() == 0);
+  wait_s(gap - 1);
+  CHECK(!strcmp(ask("quiet off"), "ok\n"));
+}
+// One second at a time from the take: when both fans are found not turning (flagged, -1 never) and when that is over
+// (cleared); seen: any fan was; maxed: seconds with both not turning and at their maximum; unmaxed: seconds, after
+// that, with both still not turning and one below its maximum; dips: seconds, once both are ours, with a fan not in
+// manual or below floor rpm (the target asked for).
+typedef struct { int flagged, cleared, seen, maxed, unmaxed, dips; } Watch;
+static Watch watch(int seconds, float floor) {
+  Watch w = {-1, -1, 0, 0, 0, 0};
+  float mx0 = getf("F0Mx"), mx1 = getf("F1Mx");
+  for (int i = 1, taken = 0; i <= seconds; i++) {
+    wait_s(1);
+    int n = stalled_fans();
+    taken |= MD(0) == 1 && MD(1) == 1;
+    w.seen |= n > 0;
+    if (n == 2 && w.flagged < 0) w.flagged = i;
+    if (n == 0 && w.flagged >= 0 && w.cleared < 0) w.cleared = i;
+    int at_max = tg(0) == mx0 && tg(1) == mx1;
+    w.unmaxed += n == 2 && w.maxed && !at_max;
+    w.maxed += n == 2 && at_max;
+    w.dips += taken && !(MD(0) == 1 && MD(1) == 1 && tg(0) >= floor - 50 && tg(1) >= floor - 50);
+  }
+  return w;
+}
+// "stall": the M1 Pro (mode in F0Md, no Ftst). "stall-m4": the M4 laptop, where macOS holds the fans and Ftst is 1
+// while they are ours: there a fan on automatic is driven by nobody, and the maximum while it does not turn must
+// never leave one so.
+static void test_stall(pthread_t th, int m4) {
+  float mx0 = getf("F0Mx"), mx1 = getf("F1Mx");
+  char line[200];
+  wait_s(12);
+  CHECK(!strcmp(ask("profile ac aggressive"), "ok\n"));
+  sim_temp = m4 ? 69 : 71; wait_s(70);  // level 2, 3500 rpm (the M4's E core reads 3 °C more)
+  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 3500 && tg(1) == 3500 && has(BOTH_OK) && stalled_fans() == 0);
+  // 1. Taken back while they coast: 0 rpm in manual. After 10 s both are not turning: one line each, the state says
+  // so, and from the next cycle each has its maximum, written once, in manual all along (no mode 0 written, never
+  // below 3500). A reading that cannot be taken changes nothing. When they turn, a line each, and 3500 again.
+  // On the M4 the take waits for the unlock (Ftst to 1, about 4 s), so the coast is longer there.
+  sim_coast = m4 ? 25 : 30;
+  quiet_flip(2);
+  int zero = sim_md_zero;
+  Watch w = watch(m4 ? 20 : 16, 3500);
+  CHECK(w.flagged >= (m4 ? 12 : 10) && w.flagged <= (m4 ? 18 : 12) && w.cleared < 0 && w.dips == 0);
+  CHECK(has("\"level\":2,\"curve_level\":2,\"target_rpm\":3500,\"reason\":\"curve\"") && !strstr(st(), "\"error\":true"));
+  for (int f = 0; f < 2; f++) {
+    snprintf(line, sizeof line, "fan %d is not turning: 0 rpm for 10 s in manual at 3500 rpm: its target goes to its maximum, "
+             "%.0f rpm, until it turns", f, f ? mx1 : mx0);
+    CHECK(logged(line) == 1);
+  }
+  CHECK(tg(0) == mx0 && tg(1) == mx1 && w.maxed >= 1);
+  if (!m4) {
+    sim_ac_bogus = 1;
+    Watch b = watch(10, 3500);
+    sim_ac_bogus = 0;
+    CHECK(b.cleared < 0 && b.dips == 0 && stalled_fans() == 2 && !logged("turns again"));
+  }
+  w = watch(m4 ? 16 : 10, 3500);
+  CHECK(w.cleared > 0 && w.dips == 0 && sim_md_zero == zero && logged("fan 0 turns again: ") == 1 && logged("fan 1 turns again: ") == 1);
+  snprintf(line, sizeof line, "fan 0 turns again: %.0f rpm after ", mx0);
+  CHECK(logged(line) == 1);
+  wait_s(6);
+  CHECK(tg(0) == 3500 && tg(1) == 3500 && has(BOTH_OK) && stalled_fans() == 0);
+  if (m4) {
+    // Ftst at 1 all along with the fans ours: never one on automatic, never one in manual below its minimum
+    CHECK(sim_unmanaged_max < 1 && sim_badtg_max < 1 && sim_order_bad == 0 && sim_stray == 0);
+    printf("stall-m4: longest time with Ftst at 1 and a fan on automatic %.1f s\n", sim_unmanaged_max);
+  }
+  if (!m4) {
+    // 2. The incident: level 4, 5000 rpm, which is past each fan's maximum. The take at 0 rpm for about 13 s: found
+    // after 10, and the state keeps saying level 4 with no error; then written again once (mode and target, the same
+    // values: the kick) in the cycle where they turn, and nothing more. (More than 10 minutes after 1: its lines.)
+    sim_temp = 82; wait_s(600);
+    CHECK(tg(0) == mx0 && tg(1) == mx1 && has("\"level\":4"));
+    sim_coast = 15;
+    quiet_flip(2);
+    zero = sim_md_zero;
+    w = watch(12, mx0);
+    CHECK(w.flagged >= 10 && w.flagged <= 12 && w.dips == 0 && !strstr(st(), "\"error\":true"));
+    CHECK(has("\"level\":4,\"curve_level\":4,\"target_rpm\":5000,\"reason\":\"curve\""));
+    int writes = sim_smc_writes;
+    w = watch(10, mx0);
+    CHECK(w.cleared > 0 && w.dips == 0 && sim_smc_writes - writes == 4 && sim_md_zero == zero && has(BOTH_OK));
+    CHECK(logged("fan 0 turns again: 4296 rpm after 15 s") == 1 && logged("fan 1 turns again: 4744 rpm after 15 s") == 1);
+    // 3. Taken back after 20 s, the coast over: they turn at once, nothing to say
+    int said = logged("is not turning");
+    quiet_flip(20);
+    w = watch(30, mx0);
+    CHECK(!w.seen && w.dips == 0 && logged("is not turning") == said);
+    // 4. 0 rpm for 8 s: under 10, not flagged
+    quiet_flip(7);
+    w = watch(20, mx0);
+    CHECK(!w.seen && w.dips == 0 && logged("is not turning") == said);
+    // 5. Again within 10 minutes: the state says it, the log does not (one line per fan every 10 minutes at most)
+    quiet_flip(2);
+    w = watch(22, mx0);
+    CHECK(w.flagged >= 10 && w.flagged <= 12 && w.cleared > 0 && w.dips == 0 && logged("is not turning") == said);
+    CHECK(logged("turns again") == 4 && !logged("let go of it"));
+    // 6. Manual at 40 %, more than 10 minutes later: the line again, with the count of the one not said. The maximum
+    // while they do not turn, and the state keeps the rpm asked for fan 0. Then handed back to Apple (quiet) while
+    // not turning: over, with its line; taken again after the coast, nothing.
+    wait_s(600);
+    sim_coast = 30;
+    CHECK(!strcmp(ask("manual 40 0"), "ok\n"));
+    wait_s(6);
+    CHECK(fabsf(tg(0) - 2617.8f) < 1 && has("\"target_rpm\":2618,\"reason\":\"manual\""));
+    quiet_flip(2);
+    w = watch(17, 2617.8f);
+    CHECK(w.flagged >= 10 && w.flagged <= 12 && w.dips == 0 && tg(0) == mx0 && tg(1) == mx1);
+    CHECK(has("\"target_rpm\":2618,\"reason\":\"manual\"") && logged("in manual at 2618 rpm: its target goes to its maximum") == 1);
+    CHECK(logged("until it turns (1 more times in the last 1") == 2);
+    CHECK(!strcmp(ask("quiet 150"), "ok\n"));
+    wait_s(1);
+    CHECK(MD(0) == 0 && MD(1) == 0 && stalled_fans() == 0);
+    CHECK(logged("fan 0 was not turning for 15 s when fancurve let go of it: now on automatic") == 1);
+    CHECK(logged("fan 1 was not turning for 15 s when fancurve let go of it: now on automatic") == 1);
+    wait_s(40);
+    said = logged("is not turning");
+    CHECK(!strcmp(ask("quiet off"), "ok\n"));
+    w = watch(20, 2617.8f);
+    CHECK(!w.seen && w.dips == 0 && logged("is not turning") == said && fabsf(tg(0) - 2617.8f) < 1);
+    CHECK(!strcmp(ask("auto"), "ok\n"));
+    // 8. (review, 9 Dec) Fan 1's mode cannot be read in the cycle that owes the rewrite, at level 4 (its maximum
+    // already): no proof it was let go. It stays not turning, no line says fancurve let go of it, and the rewrite it
+    // could not get stays due: fan 0's in that cycle, fan 1's in the next, 2 writes each.
+    wait_s(600);  // more than 10 minutes after 6: the lines again
+    CHECK(tg(0) == mx0 && tg(1) == mx1 && has("\"level\":4"));
+    int let_go = logged("fan 1 was not turning for "), again = logged("fan 1 turns again: 4744 rpm after 30 s");
+    quiet_flip(2);
+    w = watch(13, mx0);
+    CHECK(w.flagged >= 10 && w.flagged <= 12);
+    writes = sim_smc_writes;
+    sim_md1_noread = 1;
+    w = watch(5, mx0);
+    sim_md1_noread = 0;
+    CHECK(sim_smc_writes - writes == 2 && w.cleared < 0 && stalled_fans() == 2 && logged("fan 1 was not turning for ") == let_go);
+    w = watch(5, mx0);
+    CHECK(sim_smc_writes - writes == 4 && w.cleared < 0 && stalled_fans() == 2);
+    w = watch(12, mx0);
+    CHECK(w.cleared > 0 && w.dips == 0 && logged("fan 1 was not turning for ") == let_go && logged("fan 1 turns again: 4744 rpm after 30 s") == again + 1);
+    // 9. (review) The same at level 2, once fan 1 has its maximum: a mode it cannot read does not end the run, and its
+    // 3500 does not come back while it is still at 0 rpm; it does once it turns. (69 °C: under 70, the way down
+    // from level 3, 74 °C less the 4 of hysteresis.)
+    sim_temp = 69; wait_s(600);
+    CHECK(tg(0) == 3500 && tg(1) == 3500 && has("\"level\":2"));
+    quiet_flip(2);
+    w = watch(17, 3500);
+    CHECK(w.flagged >= 10 && w.flagged <= 12 && w.maxed >= 1);
+    sim_md1_noread = 1;
+    w = watch(5, 3500);
+    sim_md1_noread = 0;
+    CHECK(w.cleared < 0 && w.unmaxed == 0 && stalled_fans() == 2 && tg(1) == mx1 && logged("fan 1 was not turning for ") == let_go);
+    w = watch(14, 3500);
+    CHECK(w.cleared > 0 && w.unmaxed == 0 && w.dips == 0 && logged("fan 1 was not turning for ") == let_go);
+    wait_s(6);
+    CHECK(tg(0) == 3500 && tg(1) == 3500 && has(BOTH_OK));
+    // 10. (review) A sleep of 20 s while not turning: the run ends at the hand-back, with its line before the sleep's,
+    // and the asleep state names no fan. At the wake fan 1's rpm cannot be read: the fans are taken back at 3500, not
+    // their maximum, and nothing says they do not turn; the gap has no line of its own.
+    wait_s(600);
+    quiet_flip(2);
+    w = watch(16, 3500);
+    CHECK(w.flagged >= 10 && w.flagged <= 12 && w.maxed >= 1);
+    on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+    CHECK(MD(0) == 0 && MD(1) == 0 && has("\"state\":\"asleep\"") && stalled_fans() == 0);
+    CHECK(logged("fan 0 was not turning for 15 s when fancurve let go of it: now on automatic") == 2);
+    CHECK(logged("fan 1 was not turning for 15 s when fancurve let go of it: now on automatic") == 2);
+    sim_ac1_noread = 1; sim_slept += 20; wait_s(3);
+    CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 3500 && tg(1) == 3500 && has("\"dark\":true") && stalled_fans() == 0);
+    w = watch(20, 3500);
+    CHECK(!w.seen && w.dips == 0 && tg(0) == 3500 && tg(1) == 3500 && !logged("went by without a reading"));
+    on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+    sim_ac1_noread = 0; wait_s(6);
+    CHECK(has("\"dark\":false") && has(BOTH_OK) && stalled_fans() == 0);
+    // 11. (review) 40 s without a cycle and without a hand-back (a DarkWake that went back to sleep unannounced): the
+    // run ends with a line of its own, the two spans apart, never one duration across the gap; the fans, still at 0
+    // rpm, are counted again from the first reading after it, and found not turning at the first cycle 10 s later
+    // (after a gap the daemon warms up again: readings 1 s apart, then 5).
+    wait_s(600);
+    sim_coast = 120;
+    quiet_flip(2);
+    w = watch(12, 3500);
+    CHECK(w.flagged >= 10 && w.flagged <= 12);
+    sim_slept += 40; wait_s(1);
+    CHECK(logged("fan 0 was not turning for 10 s, then 4") == 1 && logged("fan 1 was not turning for 10 s, then 4") == 1);
+    CHECK(logged("s went by without a reading: counted again from now") == 2 && stalled_fans() == 0 && MD(0) == 1 && MD(1) == 1);
+    w = watch(16, 3500);
+    CHECK(w.flagged >= 12 && w.flagged <= 15 && w.dips == 0);
+    sim_coast = 0;  // they turn: the run ends (no line: within 10 minutes of the last)
+    w = watch(12, 3500);
+    CHECK(w.cleared > 0 && stalled_fans() == 0);
+  }
+  // 7. Stopped while not turning: the fans go back to Apple and the state of a stopped daemon names no fan
+  sim_coast = 30;
+  quiet_flip(2);
+  w = watch(m4 ? 20 : 12, 0);
+  CHECK(w.flagged > 0 && stalled_fans() == 2);
+  stop = 1; pthread_join(th, NULL);
+  CHECK(MD(0) != 1 && MD(1) != 1 && has("\"state\":\"stopped\"") && stalled_fans() == 0 && sim_stray == 0);
+  if (m4) CHECK(sim_unmanaged_max < 1 && sim_badtg_max < 1 && sim_order_bad == 0);
 }
 
 // --- The fans CLI on the fake SMC -------------------------------------------------------------------------------------
@@ -3015,7 +3288,7 @@ int main(int argc, char **argv) {
   sim_virtual = 1;
   sim_peer = getuid();
   if (machine) {
-    static const char *const m4[] = {"m4", "stuck", "lowtg", "ftst", "stuck2", "restart", "cli", "soak", "cli-soak"};
+    static const char *const m4[] = {"m4", "stuck", "lowtg", "ftst", "stuck2", "restart", "cli", "soak", "cli-soak", "stall-m4"};
     int is_m4 = 0;
     for (size_t i = 0; i < sizeof m4 / sizeof *m4; i++) is_m4 |= !strcmp(machine, m4[i]);
     sim_use(is_m4 ? SIM_M4 : !strcmp(machine, "m1") ? SIM_M1 : SIM_M5);
@@ -3030,6 +3303,10 @@ int main(int argc, char **argv) {
   } else {
     setf("F0Mn", 1200); setf("F0Mx", 5700);
     if (key_named("F1Mn")) { setf("F1Mn", 1300); setf("F1Mx", 6100); }
+  }
+  if (machine && !strcmp(machine, "stall")) {  // the 16" M1 Pro and its fans
+    sim_use(SIM_M1); sim_table(keys_m1pro, sizeof keys_m1pro / sizeof *keys_m1pro);
+    setf("F0Mn", 1499); setf("F0Mx", 4296); setf("F1Mn", 1499); setf("F1Mx", 4744);
   }
   setvbuf(stdout, NULL, _IOLBF, 0);
   if (machine && (!strcmp(machine, "descent") || !strcmp(machine, "ring") || !strcmp(machine, "ringkill") || !strcmp(machine, "soak"))) old_ring();
@@ -3129,6 +3406,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(machine, "stop10")) test_stop10(th);
     else if (!strcmp(machine, "lowtg")) test_lowtg(th);
     else if (!strcmp(machine, "sensors")) test_sensors(th);
+    else if (!strcmp(machine, "stall") || !strcmp(machine, "stall-m4")) test_stall(th, !strcmp(machine, "stall-m4"));
     else if (sim_machine == SIM_M4) test_m4(th);
     else if (sim_machine == SIM_M1) test_m1(th);
     else if (sim_no_fans) test_air(th);

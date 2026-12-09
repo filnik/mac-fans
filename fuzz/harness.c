@@ -704,12 +704,22 @@ static void t_procs(const uint8_t *d, size_t n) {
   free(reply);
   char js[4096];
   ctl.level = 2; ctl.warm = WARM;
+  // (9 Dec 2026) the fans that do not turn: bits 1 to 3 of the first byte, on up to ten fans (bits 4 to 7 of the last)
+  int still[FAN_MAX_COUNT] = {0}, nf = n && (d[n - 1] & 0xf0) ? FAN_MAX_COUNT : 2, said = 0;
+  for (int f = 0; f < nf; f++) said += still[f] = n && (d[0] >> (1 + f % 3) & 1);
   Status st = {.s = &ctl, .state = "running", .act = ACT_CURVE, .t = 70, .sensor = "Tp01", .now = fz_now, .wall = 1.8e9, .pid = 1,
-               .nfans = 2, .by_apple = fan_apple, .error = last_err, .set = &settings, .energy = {0, 0}, .energy_error = "",
-               .man = &manual, .quiet = &quiet, .resp = &r, .profile = P_MODERATE};
+               .nfans = nf, .by_apple = fan_apple, .error = last_err, .set = &settings, .energy = {0, 0}, .energy_error = "",
+               .man = &manual, .quiet = &quiet, .resp = &r, .profile = P_MODERATE, .not_turning = n && (d[0] & 0x10) ? NULL : still};
   r.state = n && (d[0] & 1) ? RESP_BUSY : r.state;
   int len = status_json(js, sizeof js, &st);
   if (len > 0) check_json(js, "the status file");
+  // every fan that does not turn says so once, the others not at all; absent with no list
+  int seen = 0;
+  for (const char *p = js; len > 0 && (p = strstr(p, "\"not_turning\":")); p++) {
+    if (strncmp(p, "\"not_turning\":true}", 19)) fz_fail("not_turning written other than as true at the end of a fan: %.40s", p);
+    seen++;
+  }
+  if (len > 0 && seen != (st.not_turning ? said : 0)) fz_fail("not_turning on %d fans, %d said", seen, st.not_turning ? said : 0);
 }
 
 // --- text -------------------------------------------------------------------------------------------------------

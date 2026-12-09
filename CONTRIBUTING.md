@@ -54,7 +54,10 @@ read, or comes with a fan that can't be driven or held at full speed; the time a
 measured on the virtual clock and the order of the writes that give the fans back is watched), a
 one-fan M1, a MacBook Air without fans, a Mac without the mode key, one that refuses manual mode and one whose
 sensors start answering 0, an M6 laptop and Mac mini, a MacBook Neo with and without a fan (all three by
-research), and a Mac with ten fans. It counts the calls to the SMC: one per sensor per cycle, since the type and
+research), and a Mac with ten fans. `stall` is the 16" M1 Pro with a restart lag: a fan taken back while it still
+coasts after a hand-back reads 0 rpm until the coast is over, so the daemon must find it not turning, drive it at its
+maximum without ever leaving it to nobody, and say so, also across an unreadable mode or rpm, a sleep and a gap in the
+cycles; `stall-m4` is the same on the M4 laptop with `Ftst`. It counts the calls to the SMC: one per sensor per cycle, since the type and
 size of a key are asked once. Two more scenarios use fake processes and a fake battery: the way down with a process
 at work, done, or nobody to name, on a cool chip and after a profile change (plus the history file carried over from
 the one-hour format and keep-awake on battery), and the selected energy mode across calls, source changes, refusals, external edits and restarts,

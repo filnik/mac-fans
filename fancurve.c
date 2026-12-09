@@ -284,6 +284,40 @@ int fan_decision(int mode, float tg, float want, int unlocked) {
   return 1;
 }
 
+// --- Fans that do not turn -----------------------------------------------------------------------------------------
+// 9 Dec 2026, 16" M1 Pro (fans 1499 to 4296 and 4744 rpm): Quiet Fans on and off two seconds apart, right after a stress
+// test. The fans went to Apple (mode 0, target 0) from about 4500 rpm and came back to us at 5000: the SMC confirmed
+// mode and target, and both fans read 0 rpm for about 13 s before they spun up, past the target. fan_decision looks at
+// mode and target only, so nothing was written or logged and the state said level 4 with no error. (Maybe the
+// controller does not start a fan still coasting after a stop: an inference, not verified.) From a long stop a fan is
+// past 3000 rpm within 6 s.
+// A fan we hold in manual (held), with a target at or above its minimum, that reads under STALL_RPM for STALL_AFTER
+// seconds in a row is not turning. A reading that cannot be taken (rpm < 0, or not a number), or a mode that cannot be
+// read (held < 0), proves nothing: the count goes on, and a fan not turning stays so. More than GAP seconds between two
+// cycles of a run ends it, whatever the cycle after says, and the count starts again: the daemon was not watching
+// (the Mac slept or the SMC hung) and its last reading is too old to go on from.
+enum { STALL_RPM = 100, STALL_AFTER = 10 };
+// since: the first slow reading of the run (> 0 while there is one); last: the latest cycle of the run; on: not turning.
+typedef struct { int on; double since, last; } Stall;
+// STALL_END: it turns again, or the fan is no longer ours; STALL_GAP: ended by a gap of more than GAP seconds.
+enum { STALL_SAME, STALL_START, STALL_END, STALL_GAP };
+// One cycle of one fan. held: 1 we hold it in manual, 0 we do not, -1 its mode could not be read (not a let-go).
+int stall_step(Stall *s, int held, float target, float min, float rpm, double now) {
+  int gap = s->on && now - s->last > GAP;
+  if (s->since > 0 && now - s->last > GAP) *s = (Stall){0};  // first: a reading after a gap goes on from nothing
+  int watched = held != 0 && min > 0 && target >= min, ended = gap ? STALL_GAP : STALL_SAME;
+  if (watched && (held < 0 || !(rpm >= 0))) { if (s->since > 0) s->last = now; return ended; }
+  if (!watched || rpm >= STALL_RPM) {
+    if (s->on) ended = STALL_END;
+    *s = (Stall){0};
+    return ended;
+  }
+  if (s->since == 0) s->since = now;
+  s->last = now;
+  if (!s->on && now - s->since >= STALL_AFTER) { s->on = 1; return STALL_START; }
+  return ended;
+}
+
 // --- Fans that macOS does not give up ----------------------------------------------------------------------------
 // On M3 and M4 laptops macOS (thermalmonitord) holds the fans: manual is written only after setting the key Ftst to 1
 // and waiting a few seconds for it to let go. If within UNLOCK_MAX seconds it does not let go (under heavy load it may
@@ -1181,6 +1215,7 @@ typedef struct {
   int energy_yield[2];   // call released this source after an external change
   const int *pending;    // latest target awaiting verification, -1 if none
   int energy_top[2];     // what the last read found: 2 High Power, 1 none (lowpowermode only), anything else not known
+  const int *not_turning;  // per fan, held by us and not turning (stall_step); NULL: none
 } Status;
 
 // Returns the length, -1 if buf is too small (2 KB is enough). On a Mac without fans (nfans = 0) no curve is in
@@ -1222,9 +1257,11 @@ int status_json(char *buf, size_t n, const Status *st) {
         "\"step\":%d,\"step_slow\":%d,\"hold_last\":%d,\"busy_cpu\":%d},", HYST, HOLD, HOLD_FAR, EMERG_ON, EMERG_OFF, STEP, STEP_SLOW,
         HOLD_LAST, BUSY_CPU);
   } else ADD("\"curve\":null,");
+  // not_turning only when true: absent is false, as in the daemons before it
   ADD("\"fans\":[");
   for (int f = 0; f < st->nfans; f++)
-    ADD("%s{\"by_apple\":%s,\"error\":%s}", f ? "," : "", st->by_apple[f] ? "true" : "false", st->error[f] ? "true" : "false");
+    ADD("%s{\"by_apple\":%s,\"error\":%s%s}", f ? "," : "", st->by_apple[f] ? "true" : "false", st->error[f] ? "true" : "false",
+        st->not_turning && st->not_turning[f] ? ",\"not_turning\":true" : "");
   ADD("],\"power_source\":\"%s\",\"profile\":\"%s\",\"profile_ac\":\"%s\",\"profile_battery\":\"%s\",",
       st->on_battery ? "battery" : "ac", PROFILE_ID[st->profile], PROFILE_ID[st->set->profile[0]],
       PROFILE_ID[st->set->profile[1]]);
@@ -2133,6 +2170,63 @@ static void test_repeats(void) {
   assert(pm_tries_write(&t, 1, 500) && pm_tries_read(&t, 0, 0, &ended) == PM_DROPPED);  // another mode is wanted
 }
 
+// A fan that does not turn (9 Dec 2026, 16" M1 Pro: 0 rpm for about 13 s in manual at its maximum). Readings 5 s apart.
+static void test_stall(void) {
+  Stall s = {0};
+  // the incident: taken at 12:48:03 (4296 rpm, minimum 1499), 0 at :04, :09, :14, spinning at :19
+  assert(stall_step(&s, 1, 4296, 1499, 0, 1004) == STALL_SAME && stall_step(&s, 1, 4296, 1499, 0, 1009) == STALL_SAME);
+  assert(stall_step(&s, 1, 4296, 1499, 0, 1014) == STALL_START && s.on && s.since == 1004);
+  assert(stall_step(&s, 1, 4296, 1499, 0, 1015) == STALL_SAME && s.on);  // said once
+  assert(stall_step(&s, 1, 4296, 1499, 4343, 1019) == STALL_END && !s.on && s.since == 0);
+  assert(stall_step(&s, 1, 4296, 1499, 4343, 1024) == STALL_SAME);
+  // a normal start from a stop: past 3000 rpm within 6 s, never flagged; 9.9 s under 100 rpm is not enough either
+  s = (Stall){0};
+  assert(stall_step(&s, 1, 2500, 1499, 0, 1000.5) == STALL_SAME && stall_step(&s, 1, 2500, 1499, 3400, 1005.5) == STALL_SAME && s.since == 0);
+  assert(stall_step(&s, 1, 2500, 1499, 99.9f, 1100) == STALL_SAME && stall_step(&s, 1, 2500, 1499, 0, 1109.9) == STALL_SAME);
+  assert(stall_step(&s, 1, 2500, 1499, 100, 1110) == STALL_SAME && s.since == 0 && !s.on);  // 100 rpm turns
+  // only a fan we hold in manual with a target at or above its minimum: not with Apple, not below the minimum, not
+  // without limits
+  s = (Stall){0};
+  for (double t = 1000; t <= 1060; t += 5) {
+    assert(stall_step(&s, 0, 2500, 1499, 0, t) == STALL_SAME && stall_step(&s, 1, 1400, 1499, 0, t) == STALL_SAME);
+    assert(stall_step(&s, 1, 2500, 0, 0, t) == STALL_SAME && stall_step(&s, 1, 0, 0, 0, t) == STALL_SAME && !s.on);
+  }
+  assert(stall_step(&s, 1, 1499, 1499, 0, 1100) == STALL_SAME && stall_step(&s, 1, 1499, 1499, 0, 1110) == STALL_START);  // at the minimum it counts
+  // handed back (to Apple, a failed write, macOS took it) while not turning: over
+  assert(stall_step(&s, 0, 0, 1499, 0, 1115) == STALL_END && !s.on && s.since == 0);
+  // a reading that cannot be taken proves nothing: the count goes on, and a fan not turning stays so
+  s = (Stall){0};
+  assert(stall_step(&s, 1, 4296, 1499, 0, 1000) == STALL_SAME && stall_step(&s, 1, 4296, 1499, -1, 1005) == STALL_SAME);
+  assert(stall_step(&s, 1, 4296, 1499, 0, 1010) == STALL_START);
+  for (double t = 1015; t <= 1090; t += 5) assert(stall_step(&s, 1, 4296, 1499, t < 1050 ? -1 : NAN, t) == STALL_SAME && s.on);
+  assert(stall_step(&s, 1, 4296, 1499, 0, 1095) == STALL_SAME && s.on && s.since == 1000);
+  assert(stall_step(&s, 1, 4296, 1499, 3000, 1100) == STALL_END);
+  s = (Stall){0};  // not readable before the first slow reading: nothing starts
+  assert(stall_step(&s, 1, 4296, 1499, -1, 1000) == STALL_SAME && stall_step(&s, 1, 4296, 1499, NAN, 1010) == STALL_SAME && s.since == 0);
+  // a mode that cannot be read (held -1) is no let-go: the count goes on, a fan not turning stays so; it starts nothing
+  s = (Stall){0};
+  assert(stall_step(&s, -1, 4296, 1499, 0, 1000) == STALL_SAME && s.since == 0);
+  assert(stall_step(&s, 1, 4296, 1499, 0, 1005) == STALL_SAME && stall_step(&s, -1, 4296, 1499, 0, 1010) == STALL_SAME);
+  assert(stall_step(&s, 1, 4296, 1499, 0, 1015) == STALL_START && s.since == 1005);
+  assert(stall_step(&s, -1, 4296, 1499, 0, 1020) == STALL_SAME && stall_step(&s, -1, 4296, 1499, 3000, 1025) == STALL_SAME && s.on);
+  assert(stall_step(&s, 0, 0, 1499, 0, 1030) == STALL_END && !s.on);  // a real let-go ends it
+  // a gap in the cycles (the Mac slept, the SMC hung): the count starts again, and a fan not turning is over, with a
+  // cause of its own, whatever the first reading after it says, even one that cannot be taken
+  s = (Stall){0};
+  assert(stall_step(&s, 1, 4296, 1499, 0, 1000) == STALL_SAME && stall_step(&s, 1, 4296, 1499, 0, 1031) == STALL_SAME && s.since == 1031);
+  assert(stall_step(&s, 1, 4296, 1499, 0, 1040) == STALL_SAME && stall_step(&s, 1, 4296, 1499, 0, 1041) == STALL_START);
+  assert(stall_step(&s, 1, 4296, 1499, 0, 1700) == STALL_GAP && !s.on && s.since == 1700);
+  assert(stall_step(&s, 1, 4296, 1499, 0, 1710) == STALL_START);
+  assert(stall_step(&s, 1, 4296, 1499, -1, 1741) == STALL_GAP && !s.on && s.since == 0);
+  assert(stall_step(&s, 1, 4296, 1499, 0, 1746) == STALL_SAME && s.since == 1746);
+  assert(stall_step(&s, 1, 4296, 1499, 0, 1756) == STALL_START);
+  assert(stall_step(&s, -1, 4296, 1499, 0, 1800) == STALL_GAP && !s.on && s.since == 0);
+  assert(stall_step(&s, 1, 4296, 1499, 0, 1810) == STALL_SAME && stall_step(&s, 1, 4296, 1499, 0, 1820) == STALL_START);
+  assert(stall_step(&s, 1, 4296, 1499, 4000, 1900) == STALL_GAP && !s.on && s.since == 0);  // turning, but after a gap
+  assert(stall_step(&s, 1, 4296, 1499, 0, 1905) == STALL_SAME && stall_step(&s, 1, 4296, 1499, 0, 1915) == STALL_START);
+  assert(stall_step(&s, 0, 0, 1499, 0, 2000) == STALL_GAP && !s.on);  // handed back during the gap: the gap says it
+}
+
 static void test_procs(void) {
   // consumption from the counters: same process, reused pid, born inside the interval, never seen before
   Proc prev = {.pid = 10, .start = 500, .energy_nj = 1000000000, .cpu_ns = 2000000000};
@@ -2564,6 +2658,12 @@ int main(void) {
   assert(strstr(js, "{\"version\":2,\"pid\":42,") && js[strlen(js) - 1] == '\n' && strchr(js, '\n') == js + strlen(js) - 1);
   assert(strstr(js, "\"average\":null") && strstr(js, "\"reading\":null") && strstr(js, "\"sensor\":\"\""));
   assert(strstr(js, "\"fans\":[{\"by_apple\":false,\"error\":false},{\"by_apple\":true,\"error\":false}]"));
+  // (9 Dec) a fan of ours that does not turn says so, and only that one: absent means false
+  int still[2] = {0, 1};
+  st.not_turning = still;
+  assert(status_json(js, sizeof js, &st) > 0);
+  assert(strstr(js, "\"fans\":[{\"by_apple\":false,\"error\":false},{\"by_apple\":true,\"error\":false,\"not_turning\":true}],"));
+  st.not_turning = NULL;
   // step, step_slow, hold_last and busy_cpu are new
   assert(strstr(js, "\"curve\":{\"thresholds\":[68,75,82,88,94],\"rpm\":[0,2500,3200,4000,4800,-1],\"hysteresis\":4,"
                     "\"hold\":180,\"hold_far\":60,\"emergency_on\":105,\"emergency_off\":100,\"step\":20,\"step_slow\":30,\"hold_last\":90,\"busy_cpu\":150}"));
@@ -2664,6 +2764,11 @@ int main(void) {
   assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"reason\":\"apple\"") && strstr(js, "\"quiet\":{\"active\":true,"));
   st.profile = P_MODERATE; st.act = ACT_CURVE; st.dark = 1;  // in DarkWake the curve drives
   assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"level\":3,\"curve_level\":3,\"target_rpm\":4000,\"reason\":\"curve\""));
+  // (9 Dec) ten fans, each in error, with Apple and not turning, still fit in 2 KB
+  int ten[FAN_MAX_COUNT] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+  st.nfans = FAN_MAX_COUNT; st.by_apple = ten; st.error = ten; st.not_turning = ten;
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, ",{\"by_apple\":true,\"error\":true,\"not_turning\":true}],"));
+  st.nfans = 2; st.by_apple = apple; st.error = err; st.not_turning = NULL;
 
   test_first_step();
   test_profiles();
@@ -2675,6 +2780,7 @@ int main(void) {
   test_rings();
   test_procs();
   test_repeats();
+  test_stall();
   printf("ok\n");
   return 0;
 }
@@ -3041,6 +3147,38 @@ static int fan_holds(int f, float want) {
          tg <= fan_limits[f][1] + 50;
 }
 
+// Fans of ours that do not turn (stall_step), one record per fan. apply sets want (the target written in this cycle, 0
+// none) and ours (1 the fan is ours, 0 it is not, -1 its mode could not be read: not a let-go). kick: the one rewrite
+// still to be written; told: the start of the run had its line, so its end has one; said: those lines, at most once
+// every 10 minutes per fan, with the count of the others.
+typedef struct { Stall run; float want; int ours, kick, told; Repeat said; } FanStall;
+static FanStall fst[FAN_MAX_COUNT];
+// One step of fan f's run on the rpm just read (< 0: none), with its lines. The one place where a run's rewrite and
+// lines start and end: the cycle calls it on every fan, and give_back with ours 0 when fancurve lets go of them all.
+static void stall_after(int f, int ours, float rpm, double now) {
+  FanStall *s = &fst[f];
+  Stall was = s->run;
+  int e = stall_step(&s->run, ours, s->want, fan_limits[f][0], rpm, now);
+  if (e == STALL_START) {
+    s->kick = 1;
+    if ((s->told = repeat_hit(&s->said, now, 600))) {
+      char more[48];
+      repeat_more(&s->said, now, more, sizeof more);
+      logf_("fan %d is not turning: %.0f rpm for %.0f s in manual at %.0f rpm: its target goes to its maximum, %.0f rpm, "
+            "until it turns%s", f, rpm, now - s->run.since, s->want, fan_limits[f][1], more);
+    }
+    return;
+  }
+  if (e == STALL_SAME) return;
+  // Each end says what is known: a gap has no reading after the last one, so it gives the two spans apart.
+  if (s->told && e == STALL_GAP)
+    logf_("fan %d was not turning for %.0f s, then %.0f s went by without a reading: counted again from now", f,
+          was.last - was.since, now - was.last);
+  else if (s->told && ours != 0 && rpm >= STALL_RPM) logf_("fan %d turns again: %.0f rpm after %.0f s", f, rpm, now - was.since);
+  else if (s->told) logf_("fan %d was not turning for %.0f s when fancurve let go of it: now %s", f, was.last - was.since, mode_name(f));
+  s->kick = 0; s->told = 0;
+}
+
 // With Ftst at 1 and the fans to give back: all in manual at maximum, without rewriting the ones already there.
 // Returns the fans not proven to be there, one bit each: nobody drives those. A fan macOS still holds (raw mode 3)
 // is its own: it is not written and not counted.
@@ -3087,7 +3225,7 @@ static void stuck_hold(void) {
 // fans still at maximum, and releases them only once it is 0. It is the one case where Ftst is cleared before the
 // fans are released: releasing first would leave them on automatic with Ftst at 1 at every retry that fails, while
 // in manual at maximum with Ftst at 0 they are only loud, for the moment it takes to release them.
-static int give_back(void) {
+static int give_back_now(void) {
   int bad = 0, pending = 0;
   if (ftst_stuck && fan_ftst_clear()) { stuck_hold(); return -1; }
   for (int f = 0; f < nfans; f++) { held[f] = 0; if (fan_auto(f)) pending |= 1 << f; }
@@ -3101,6 +3239,13 @@ static int give_back(void) {
   if (ftst_stuck) logf_("Ftst back to 0: fans to Apple");
   ftst_stuck = 0; unheld = 0;
   return bad ? -1 : 0;
+}
+// give_back_now, then no fan is ours: a run of one that did not turn ends here with its line, after the fans (sleep
+// and stop hand them back outside a cycle), so none outlives the hand-back and no state written after it names one.
+static int give_back(void) {
+  int r = give_back_now();
+  for (int f = 0; f < nfans; f++) { fst[f].want = 0; fst[f].ours = 0; stall_after(f, 0, -1, mono()); }
+  return r;
 }
 // Like give_back, and the wait for macOS to give up the fans (take_step) starts over.
 static int release_all(void) { take.waiting = 0; return give_back(); }
@@ -3124,17 +3269,21 @@ static int stuck_at_start(void) {
 
 // Brings the fan to what was decided (act: ACT_*; value: the curve's rpm, -1 for the maximum, or the percentage in
 // manual); 1 if it wrote, 0 if it was already fine, -1 if it failed, -2 if the SMC does not accept manual and the
-// fan stayed with Apple (take_step). *target = the rpm requested.
+// fan stayed with Apple (take_step). *asked = the rpm the profile or manual mode asks of it, inside its limits.
 // unl: Ftst is not proven 0 (the cycle reads it once). Then no fan is released alone, because on automatic nobody
 // would drive it: the cycle gives all of them back together.
 // *by_apple = 1 if the fan stays with Apple because on automatic it already spins at least as fast as the curve. Not in
 // manual: there the user asked for that value, not "at least".
 // left_tg: the target of ours still on the fan after a take that failed. On automatic it does not show that Apple
 // spins the fan that fast, until Apple changes it.
+// s: the fan's run (FanStall), where the target written goes (want) and whether the fan is ours (ours). A fan that does
+// not turn gets its maximum instead of what is asked, and is written again once even if it has it already (kick), in
+// case a write of ours did not reach its controller; the kick stays due until a write goes through. A mode that cannot
+// be read on a fan of ours (held, or not turning) is no proof that it was let go: ours -1, and its maximum stays.
 static float left_tg[FAN_MAX_COUNT];
-static int apply(int f, int act, float value, int unl, int *by_apple, float *target) {
-  int was_held = held[f];
-  held[f] = 0;
+static int apply(int f, int act, float value, int unl, int *by_apple, float *asked, FanStall *s) {
+  int was_held = held[f], stalled = s->run.on;
+  held[f] = 0; s->want = 0; s->ours = 0;
   if (act == ACT_APPLE) {
     if (fan_mode(f) == 0) return 0;
     return fan_release(f) ? -1 : 1;
@@ -3149,7 +3298,9 @@ static int apply(int f, int act, float value, int unl, int *by_apple, float *tar
     if (!unl) fan_release(f);  // fan limits never read: without them manual cannot be set. It stays with Apple
     return -1;
   }
-  *target = want;
+  *asked = want;
+  if (stalled) want = fan_limits[f][1];  // the limits fan_clamp has just taken
+  s->want = want;
   // Mode and target: a passing read error must not take away from Apple a fan that spins faster.
   int mode = -1;
   for (int i = 0; i < 2; i++) {
@@ -3162,10 +3313,16 @@ static int apply(int f, int act, float value, int unl, int *by_apple, float *tar
   int d = fan_decision(mode, tg, want, unl);
   if (left_tg[f] > 0 && !(mode == 0 && isfinite(tg) && fabsf(tg - left_tg[f]) <= 50)) left_tg[f] = 0;
   if (d == 2 && left_tg[f] > 0) d = 1;
+  if (d == 0 && stalled && s->kick && mode == 1) d = 1;
   if (d == 2 && act != ACT_MANUAL) { *by_apple = 1; return 0; }
-  if (d == 0) { held[f] = mode == 1; return 0; }
+  if (d == 0) {
+    held[f] = mode == 1;
+    s->ours = mode == 1 ? 1 : mode < 0 && (was_held || stalled) ? -1 : 0;
+    return 0;
+  }
   int r = unl ? fan_manual_unlocked(f, want) : fan_manual(f, want);
-  held[f] = r == 0;
+  held[f] = s->ours = r == 0;
+  if (r == 0) s->kick = 0;
   left_tg[f] = r < 0 && !fan_value(f, "Tg", &tg) && fabsf(tg - want) <= 50 ? want : 0;
   return r == 0 ? 1 : r;
 }
@@ -3308,13 +3465,17 @@ static int asleep, dark_wake;  // see "Mac sleep"
 static int status_failed;
 static void write_status(const char *state) {
   char js[4096];
+  // Only a fan the daemon holds (or cannot tell, its mode unreadable), and only while running: asleep or stopped it
+  // holds none. Whatever writes the state between cycles, a run that ended with a hand-back never shows.
+  int not_turning[FAN_MAX_COUNT];
+  for (int f = 0; f < FAN_MAX_COUNT; f++) not_turning[f] = fst[f].run.on && (held[f] || fst[f].ours < 0);
   Status st = {.s = &ctl, .state = state, .act = cur_act, .t = cur_t, .sensor = which, .now = mono(), .wall = wall(),
                .pid = (int)getpid(), .nfans = nfans, .by_apple = fan_apple, .error = last_err, .manual_rpm = cur_target,
                .on_battery = cur_battery, .profile = cur_profile < 0 ? settings.profile[cur_battery] : cur_profile,
                .set = &settings, .energy = {energy_cur[0], energy_cur[1]}, .energy_error = energy_error,
                .man = &manual, .quiet = &quiet, .awake = awake_held, .dark = dark_wake, .ev_seq = ev_seq, .ev_type = ev_type, .ev_time = ev_time,
                .pending = energy_pending, .resp = &resp, .battery_low = battery_low, .energy_yield = {energy_yield[0], energy_yield[1]},
-               .energy_top = {energy_top[0], energy_top[1]}};
+               .energy_top = {energy_top[0], energy_top[1]}, .not_turning = strcmp(state, "running") ? NULL : not_turning};
   int n = status_json(js, sizeof js, &st);
   static double failed_at;
   if (n <= 0) errno = EOVERFLOW;
@@ -4030,9 +4191,13 @@ static int cycle(void) {
   int low = 0;
   static Repeat low_said;
   for (int f = 0; f < nfans; f++) {
-    float target = 0;
+    float asked = 0;
     fan_apple[f] = 0;
-    int r = giving ? (gave ? -1 : 1) : apply(f, yielded ? ACT_APPLE : act, value, unl, &fan_apple[f], &target);
+    // A fan of ours that does not turn (fst, stall_step) gets its maximum from apply until it turns: in doubt, louder.
+    // It stays in manual: nothing is handed back or switched for it, so it is never left to nobody, Ftst or not. When
+    // the fans go to Apple (yielded, giving, ACT_APPLE) its run ends instead (stall_after, give_back).
+    fst[f].want = 0; fst[f].ours = 0;
+    int r = giving ? (gave ? -1 : 1) : apply(f, yielded ? ACT_APPLE : act, value, unl, &fan_apple[f], &asked, &fst[f]);
     // Refused (-2): wait for macOS to let go. With Ftst not proven 0 a fan in error also starts the wait.
     if (!giving && (r == -2 || (r < 0 && unl))) refused = 1;
     // With Ftst not proven 0 every fan has to be driven by somebody: by us, in manual with the target (or at least
@@ -4040,7 +4205,7 @@ static int cycle(void) {
     // refuses manual while it holds the fan (raw mode 3). Any other fan nobody drives: refused with a mode that is
     // not 3, a mode or a target that cannot be read or is not a number, a target that is not ours. At the end of the
     // cycle everything is given back at once (give_back), without waiting for the end of the unlock.
-    if (!giving && unl && r < 0 && !(r == -2 ? fan_mode_raw(f) == 3 : fan_holds(f, target))) low = 1;
+    if (!giving && unl && r < 0 && !(r == -2 ? fan_mode_raw(f) == 3 : fan_holds(f, fst[f].want))) low = 1;
     by_apple |= fan_apple[f];
     // A refused one is in error at once if there is no Ftst to try, otherwise after the time of a normal unlock;
     // and it stays so until it is really driven.
@@ -4051,7 +4216,7 @@ static int cycle(void) {
     last_err[f] = err;
     changed |= r > 0;
     if (!err) all_bad = 0;
-    if (!err && f == 0) target0 = target;
+    if (!err && f == 0) target0 = asked;  // what fan 0 is asked for: not the maximum it gets while it does not turn
   }
   // One minute (12 cycles at 5 s: with failed readings the loop does not run at 1 s) without managing to read or write:
   // if the SMC does not even give the number of fans the connection may be dead. It reopens it; if it cannot be
@@ -4094,6 +4259,9 @@ static int cycle(void) {
   // History: one sample per cycle; until the average is ready, the one of the restart readings applies.
   float ac[FAN_MAX_COUNT];
   for (int f = 0; f < FAN_MAX_COUNT; f++) if (f >= nfans || fan_value(f, "Ac", &ac[f]) || !rpm_plausible(ac[f])) ac[f] = -1;
+  // Fans of ours that do not turn, on the rpm just read (stall_after): a line when it starts and one when it ends, the
+  // state says so, and from the next cycle the fan gets its maximum (apply).
+  for (int f = 0; f < nfans; f++) stall_after(f, fst[f].ours, ac[f], now);
   TempRec x = {.avg = !warming(&ctl) ? ctl.avg : ctl.warm ? ctl.wsum / (float)ctl.warm : -1, .rmin = t, .rmax = t,
                .target = cur_target, .level = (uint8_t)(act == ACT_MAX ? LEVEL_MAX : c && !hush ? ctl.level : 0),
                .profile = (uint8_t)prof,

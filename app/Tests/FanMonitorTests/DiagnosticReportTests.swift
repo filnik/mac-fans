@@ -318,6 +318,17 @@ struct DiagnosticReportTests {
         #expect(!(link.url.absoluteString.removingPercentEncoding ?? marker).contains(marker))
     }
 
+    // (9 Dec 2026) a fan that does not turn reaches the report, as a flag only
+    @Test func `a fan that does not turn reaches the report as a flag only`() async throws {
+        var object = try #require(try JSONSerialization.jsonObject(with: Data(statusJSON.utf8)) as? [String: Any])
+        object["fans"] = [["by_apple": false, "error": false, "not_turning": true], ["by_apple": false, "error": false, "not_turning": "yes"]]
+        let status = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        let inputs = await DiagnosticReport.gather(sources(status: status), selectedCrash: nil)
+        let full = DiagnosticReport.text(inputs, description: "")
+        #expect(full.contains(#""fans":[{"by_apple":false,"error":false,"not_turning":true},{"by_apple":false,"error":false}],"#))
+        #expect(full.contains("\n```\n(1 field omitted)\n"))
+    }
+
     @Test func `quiet low power since and the mode a call holds reach the report as numbers only`() async throws {
         var object = try #require(try JSONSerialization.jsonObject(with: Data(statusJSON.utf8)) as? [String: Any])
         object["quiet"] = ["active": true, "until": 1_796_467_200.0, "low_power_since": 1_796_467_100.0]

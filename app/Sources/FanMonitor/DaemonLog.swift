@@ -122,6 +122,11 @@ enum DaemonLog {
         ("fans to Apple: unlock removed (Ftst to 0)", []),
         ("fan %d: write failed, now %s", [fanMode]),
         ("fan %d: no longer in error, now %s", [fanMode]),
+        // (9 Dec 2026) a fan in manual that does not turn (PROTOCOL.md, "A fan that does not turn")
+        ("fan %d is not turning: %.0f rpm for %.0f s in manual at %.0f rpm: its target goes to its maximum, %.0f rpm, until it turns%s", [more]),
+        ("fan %d turns again: %.0f rpm after %.0f s", []),
+        ("fan %d was not turning for %.0f s when fancurve let go of it: now %s", [fanMode]),
+        ("fan %d was not turning for %.0f s, then %.0f s went by without a reading: counted again from now", []),
         ("with Ftst at 1 a fan does not take the target, or its mode cannot be read or set: giving all of them back to Apple (Ftst to 0) and retrying%s", [more]),
         ("the SMC has not answered for a minute: reopening the connection", []),
         ("AppleSMC cannot be reopened: exiting, launchd restarts me", []),
