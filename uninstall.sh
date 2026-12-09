@@ -46,28 +46,45 @@ fans_report() {  # $1: what was done so far
 # If fancurve had changed the power mode, put it back: once the settings are removed nobody would know it any more.
 # fancurve does it itself when it stops; this is for when it could not (killed, pmset refused).
 SETTINGS="$ROOT/Library/Application Support/fancurve"
-# pm_now FLAG: the power mode pmset reports now for that source (-c charger, -b battery); nothing if it reports none.
-pm_now() {
+# pm_read FLAG: the key and the power mode pmset reports now for that source (-c charger, -b battery), read as fancurve's
+# parse_powermode reads them: "powermode 0|1|2" on a Mac with High Power, "lowpowermode 0|1" on one without (0
+# Automatic, 1 Low Power: the same numbers). Any powermode line, whatever its value, means powermode and never
+# lowpowermode's value; the last line with a value read wins, a value read as C's %d reads it ("+1", "01", "1x" are 1).
+# With neither, "powermode" and no mode: the key it always used.
+pm_read() {
   pmset -g custom 2>/dev/null | awk -v flag="$1" '
+    function num(s) { return match(s, /^[+-]?[0-9]+/) ? substr(s, 1, RLENGTH) + 0 : -1 }
     /^[^ \t]/ { here = ($0 == (flag == "-c" ? "AC Power:" : "Battery Power:")) }
-    here && $1 == "powermode" && $2 ~ /^[0-2]$/ { print $2; exit }'
+    here && $1 == "powermode" { any = 1; n = num($2); if (n >= 0 && n <= 2) pm = n }
+    here && $1 == "lowpowermode" { n = num($2); if (n == 0 || n == 1) low = n }
+    END { if (!any && low != "") print "lowpowermode " low; else print "powermode " pm }'
 }
-# pm_set FLAG MODE: sets the mode and reads it back. pmset can exit with 0 and leave the mode as it was.
-pm_set() { pmset "$1" powermode "$2" && [ "$(pm_now "$1")" = "$2" ]; }
+# pm_now FLAG: the power mode alone; nothing if pmset reports none.
+pm_now() { pm_read "$1" | awk '{ print $2 }'; }
+# pm_set FLAG KEY MODE: sets the mode with the key that source has and reads it back. pmset can exit with 0 and leave the
+# mode as it was. High Power with lowpowermode is never written: it fails, as a refusal would.
+pm_set() {
+  [ "$2" = powermode ] || [ "$3" != 2 ] || return 1
+  pmset "$1" "$2" "$3" && [ "$(pm_now "$1")" = "$3" ]
+}
 # Recover a call restore or an unconfirmed command. A confirmed user mode already belongs to macOS.
 restore_power_modes() {
   for pair in ac:-c battery:-b; do
     user=$(sed -n "s/^user_powermode_${pair%%:*}=\([0-2]\)\$/\1/p" "$1" 2>/dev/null | head -1)
     saved=$(sed -n "s/^saved_powermode_${pair%%:*}=\([0-2]\)\$/\1/p" "$1" 2>/dev/null | head -1)
-    src=${pair%%:*}
+    src=${pair%%:*} flag=${pair##*:}
     # Old profile snapshots are superseded by the choice migrated by fancurve.
     case "$(sed -n "s/^profile_${src}=//p" "$1" 2>/dev/null | tail -1)" in low-power|high-power) saved=;; esac
     pending=$(sed -n "s/^pending_powermode_${src}=//p" "$1" 2>/dev/null | tail -1)
     [ -n "$saved" ] || [ "$pending" = 1 ] || continue
-    [ -n "$user" ] && pm_set "${pair##*:}" "$user" && continue
+    # The key this source has, read once. No High Power here (only lowpowermode): a 2 is Automatic, the nearest mode,
+    # as fancurve plans it (fit_mode).
+    key=$(pm_read "$flag"); key=${key%% *}
+    [ "$key" = lowpowermode ] && { [ "$user" != 2 ] || user=0; [ "$saved" != 2 ] || saved=0; }
+    [ -n "$user" ] && pm_set "$flag" "$key" "$user" && continue
     [ -n "$user" ] && echo "the power mode chosen ($pair, powermode $user) is not in effect: pmset did not take it"
     [ -z "$saved" ] && continue  # nothing found before: a choice pmset refuses is dropped, as fancurve does
-    if ! pm_set "${pair##*:}" "$saved"; then
+    if ! pm_set "$flag" "$key" "$saved"; then
       echo "service stopped, but I could not put the power mode back ($pair, powermode $saved):"
       return 1
     fi

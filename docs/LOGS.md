@@ -69,6 +69,12 @@ During a call with Quiet Fans the energy mode goes no higher than Automatic, and
 - `back to <mode>, the mode before quiet` puts back the mode found at the start; `…, the choice made meanwhile` the
   one chosen in Fan Monitor during the call. A source changed in System Settings during the call is left alone and
   says `changed outside fancurve to powermode N: left as it is` instead.
+- On a Mac without High Power (9 Dec), whose `pmset` has only `lowpowermode`, the first read says so once per power
+  source: `power mode (ac): this Mac has no High Power: lowpowermode, Automatic or Low Power`. The lines above keep
+  the same numbers there (`powermode 1` is Low Power, written as `lowpowermode 1`). A High Power in the settings stays
+  there and counts as Automatic on such a Mac: the first read says `…: powermode 2 (High Power) is not on this Mac:
+  Automatic in its place, in effect` (or `…: writing Automatic in its place`), and one that was waiting to be applied
+  says `power mode: no high power on ac`.
 
 `fancurve` also keeps its current state in `/var/run/fancurve.json`, a single ~1 KB file replaced at every cycle,
 for the menu bar app.

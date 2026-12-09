@@ -117,6 +117,19 @@ the screen, instead of making the fans louder. The card on **Overview** says **L
 **Solution:** to get the performance back, end the quiet: **End Now**, or **Quiet Fans** off on **Overview**. To keep
 fans and energy mode as they are during calls, **Settings › General › During calls › Quiet the fans › Off**.
 
+## The energy mode in Settings shows "—", or has no High Power
+
+On a Mac without High Power, such as a 16-inch MacBook Pro with M1 Pro, macOS has only Low Power Mode. Fan Monitor
+then offers **Automatic** and **Low Power** in **Settings › Energy › Energy mode**, and **High Power** only on a Mac
+that has it, as System Settings › Battery does. A fan service older than 9 December 2026 could not read the mode of
+these Macs at all: both menus showed **—** and were grey, and a call could not lower the mode.
+
+**Solution:** for **—**, update Fan Monitor: the new version brings its fan service and installs it by itself
+([update](guide/service.md#update)); **Settings › About › Fan service** says **Update pending** until then. A service
+installed from source is updated with `sudo ./install.sh` from the new source. If the note under the menus then says
+**This Mac does not report an energy mode for this power source.**, macOS has no energy mode there: there is nothing
+to set. No **High Power** in the menu is not a fault: this Mac has none.
+
 ## The fans run after sleep, or with the lid closed
 
 `fancurve` hands the fans to Apple before the Mac sleeps. When the Mac wakes for Power Nap, where macOS keeps the fans

@@ -57,7 +57,8 @@ sensors start answering 0, an M6 laptop and Mac mini, a MacBook Neo with and wit
 research), and a Mac with ten fans. It counts the calls to the SMC: one per sensor per cycle, since the type and
 size of a key are asked once. Two more scenarios use fake processes and a fake battery: the way down with a process
 at work, done, or nobody to name, on a cool chip and after a profile change (plus the history file carried over from
-the one-hour format and keep-awake on battery), and the selected energy mode across calls, source changes, refusals, external edits and restarts.
+the one-hour format and keep-awake on battery), and the selected energy mode across calls, source changes, refusals, external edits and restarts,
+also on a Mac without High Power, whose fake `pmset` has only `lowpowermode`.
 A five-second hang checks fan and socket progress. Further scenarios exercise migration from older settings and
 history files, interruption during ring migration, and fan-first handback on SIGTERM. `install.sh`'s check of the
 folders on the way to the programs runs on temporary folders and on the real `/usr/local/libexec`. The `fans` program

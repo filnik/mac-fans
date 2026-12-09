@@ -7556,6 +7556,29 @@
         }
       }
     },
+    "This Mac has no High Power Mode." : {
+      "comment" : "fancurve refused High Power: the Mac has only Automatic and Low Power. High Power as in System Settings › Battery",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Mac hat keinen Modus „Hohe Leistung“."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce Mac n’a pas de mode Performance."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questo Mac non ha la modalità “Prestazioni elevate”."
+          }
+        }
+      }
+    },
     "This Mac has no fans" : {
       "localizations" : {
         "de" : {

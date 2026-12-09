@@ -47,6 +47,36 @@ struct EnergyChoiceTests {
         await #expect(throws: DaemonClient.Failure.badReply) { try await client.command("auto") }
     }
 
+    /// (9 Dec 2026) A Mac without High Power, like a 16" M1 Pro, has only `lowpowermode`: the menu offers Automatic and
+    /// Low Power there, never High Power. A fancurve that does not say offers all three, as before.
+    @Test func `the menu offers High Power only where the Mac has it`() {
+        let noHigh = rows(["energy_mode": mode(ac: 1), "energy_high_power": ["ac": false, "battery": false]])
+        #expect(noHigh.map(\.modes) == [[0, 1], [0, 1]])
+        #expect(noHigh[0] == EnergyRow(source: .ac, mode: 1, choice: 1, caption: nil, modes: [0, 1]))
+        #expect(rows(["energy_high_power": ["ac": true, "battery": true]]).map(\.modes) == [[0, 1, 2], [0, 1, 2]])
+        // one source each way, and a source fancurve has not read yet (null): High Power stays where it is not ruled out
+        #expect(rows(["energy_high_power": ["ac": false, "battery": true]]).map(\.modes) == [[0, 1], [0, 1, 2]])
+        #expect(rows(["energy_high_power": ["ac": NSNull(), "battery": false]]).map(\.modes) == [[0, 1, 2], [0, 1]])
+        // an older fancurve, and a value that is not a boolean
+        #expect(rows([:]).map(\.modes) == [[0, 1, 2], [0, 1, 2]])
+        #expect(rows(["energy_high_power": ["ac": "no", "battery": 0]]).map(\.modes) == [[0, 1, 2], [0, 1, 2]])
+        #expect(rows(["energy_high_power": "false"]).map(\.modes) == [[0, 1, 2], [0, 1, 2]])
+        // a call on a Mac without High Power: Low Power for the call, Automatic after, and still the two modes
+        let call: [String: Any] = ["quiet": ["active": true, "until": 1_764_680_150.0], "reason": "quiet",
+                                   "energy_high_power": ["ac": false, "battery": false], "energy_mode": mode(ac: 1),
+                                   "energy_override": ["ac": ["by": "quiet", "after": 0, "released": false, "choice": 0, "mode": 1], "battery": NSNull()]]
+        #expect(rows(call)[0] == EnergyRow(source: .ac, mode: 1, choice: 0, caption: "Low Power for the call. Automatic when it ends.", modes: [0, 1]))
+    }
+
+    @Test func `a refusal for High Power says this Mac has none`() {
+        #expect(EnergyModeError.notice(for: DaemonClient.Failure.refused("no high power")) == "This Mac has no High Power Mode.")
+        // the same words for a choice of it that fancurve settled as Automatic (the status error, review of 9 Dec)
+        #expect(EnergyModeError.message("no high power on ac") == "This Mac has no High Power Mode.")
+        #expect(EnergyModeError.message("no high power on battery") == "This Mac has no High Power Mode.")
+        #expect(EnergyModeError.notice(for: DaemonClient.Failure.refused("no powermode")) == EnergyModeError.message("no powermode for "))
+        #expect(EnergyModeError.notice(for: DaemonClient.Failure.refused("bad value")) == nil)
+    }
+
     @Test func `a call says the choice comes back and not the mode of the profile`() {
         let call: [String: Any] = ["quiet": ["active": true, "until": 1_764_680_150.0], "reason": "quiet"]
         let waiting = rows(call.merging(["energy_mode": mode(ac: 0), "energy_override": held(by: "quiet", after: 2, released: false, choice: 2)]) { $1 })

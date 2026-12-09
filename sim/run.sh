@@ -9,7 +9,9 @@
 # one-hour history carried over with a read and an allocation that fail ("ring") and with the daemon killed in the
 # middle ("ringkill", "ringkill2"), the power mode chosen by the user or changed by hand ("energy", then "energy2"
 # after the daemon died), the choice migrated from retired profiles across a stop and a restart, from the settings an older
-# daemon left ("choice", "choice2"), the Macs
+# daemon left ("choice", "choice2"), a Mac without High Power, whose pmset has only lowpowermode: a choice, a call during
+# Low Power and the call's own Low Power, a change in System Settings, a stop that puts the mode back and the restart
+# ("lowpower", "lowpower2"), and a Mac with High Power whose pmset shows only lowpowermode for a while ("lowpower-flip"), the Macs
 # known only by research (M6 laptop and Mac mini, MacBook Neo with and without a fan), a Mac with ten fans, SIGTERM
 # with confirmed energy choices, a call and a refusing pmset ("term" to "term3"), a pmset write that hangs once
 # ("pm-timeout"), the faults of Ftst and of single fans ("ftst",
@@ -35,9 +37,9 @@ cc -O1 -Wall -Wextra -Wno-unused-value -I"$F" -DRUN_DIR="\"$W/run\"" -DDB_DIR="\
 # The other Macs: the same simulator with its own folders, emptied on every round; each one's log stays in $W/<mac>.log.
 cc -O1 -w -I"$F" -DRUN_DIR="\"$W/o/run\"" -DDB_DIR="\"$W/o/db\"" -DSETTINGS_DIR="\"$W/o/set\"" \
    -DPMSET="\"$W/pmset-fake-o\"" -framework IOKit -o "$W/sim-other" "$F/sim/sim.c" || exit 1
-# quiet2, ringkill2, energy2, release2, choice2, term2 and term3 are the restart after the one before: they start from the folders that left.
-for M in m4 stuck lowtg ftst stuck2 restart m1 air nomode refuse m5x sensors pm-stall pm-timeout pm-stop quiet quiet2 descent first-step awake-wait ring ringkill ringkill2 energy energy2 release release2 choice choice2 migrate-0 migrate-1 migrate-2 migrate-3 m6 m6mini neo neofan fans10 stop10 term term2 term3 term-owned term-owned-restart no-power-notifications wake-start wake-unsure energy-crash energy-crash-call day day-faults errcap errcap-link errcap-dir errcap-small errcap-fallback logcap logcap-fail peer cli cli5; do
-  case $M in quiet2|ringkill2|energy2|release2|choice2|term2|term3|term-owned-restart) ;; *) rm -rf "$W/o" && mkdir -p "$W/o/run" "$W/o/db" "$W/o/set" || exit 1;; esac
+# quiet2, ringkill2, energy2, release2, choice2, lowpower2, term2 and term3 are the restart after the one before: they start from the folders that left.
+for M in m4 stuck lowtg ftst stuck2 restart m1 air nomode refuse m5x sensors pm-stall pm-timeout pm-stop quiet quiet2 descent first-step awake-wait ring ringkill ringkill2 energy energy2 release release2 choice choice2 lowpower lowpower2 lowpower-flip migrate-0 migrate-1 migrate-2 migrate-3 m6 m6mini neo neofan fans10 stop10 term term2 term3 term-owned term-owned-restart no-power-notifications wake-start wake-unsure energy-crash energy-crash-call day day-faults errcap errcap-link errcap-dir errcap-small errcap-fallback logcap logcap-fail peer cli cli5; do
+  case $M in quiet2|ringkill2|energy2|release2|choice2|lowpower2|term2|term3|term-owned-restart) ;; *) rm -rf "$W/o" && mkdir -p "$W/o/run" "$W/o/db" "$W/o/set" || exit 1;; esac
   "$W/sim-other" $M; RC=$?
   cp "$W/o/run/fancurve.log" "$W/$M.log" 2>/dev/null
   [ $M != stop10 ] || cp "$W/o/run/stop_seconds" "$W/stop10.seconds" 2>/dev/null
@@ -89,17 +91,22 @@ expect "install.sh: nothing registered" "$(reg "")" 1
 # ones listed after (exit 0, mode unchanged). (The fake used to only take note: since uninstall.sh reads the mode
 # back after every write, 5 Dec E4, it has to answer "pmset -g custom" with what was really set.)
 UN=0; UF=0
-un() {  # un SETTINGS REFUSED-MODES EXPECTED-PMSET-WRITES EXPECTED-RESULT [MODES-WITHOUT-EFFECT]
+# (9 Dec 2026) With "low" last, a Mac without High Power: pmset reports only lowpowermode, both sources in Low Power,
+# and refuses a write with another key or a 2; such a write is noted with its key ("-c lowpowermode 0").
+un() {  # un SETTINGS REFUSED-MODES EXPECTED-PMSET-WRITES EXPECTED-RESULT [MODES-WITHOUT-EFFECT] [low]
   rm -f "$W/un-log" "$W/un-settings"; [ "$1" = none ] || printf '%b' "$1" > "$W/un-settings"
-  ( REFUSE=" $2 "; IGNORE=" $5 "; AC=9; BATT=9
+  ( REFUSE=" $2 "; IGNORE=" $5 "; AC=9; BATT=9; KEY=powermode
+    [ "$6" = low ] && { KEY=lowpowermode; AC=1; BATT=1; }
     pmset() {
-      if [ "$1" = -g ]; then printf 'Battery Power:\n powermode            %s\nAC Power:\n powermode            %s\n' "$BATT" "$AC"; return 0; fi
-      echo "$1 $3" >> "$W/un-log"
+      if [ "$1" = -g ]; then printf 'Battery Power:\n %-20s %s\nAC Power:\n %-20s %s\n' $KEY "$BATT" $KEY "$AC"; return 0; fi
+      if [ "$2" = powermode ]; then echo "$1 $3" >> "$W/un-log"; else echo "$1 $2 $3" >> "$W/un-log"; fi
+      [ "$2" = $KEY ] || return 1
+      [ $KEY = powermode ] || [ "$3" != 2 ] || return 1
       case "$REFUSE" in *" $3 "*) return 1;; esac
       case "$IGNORE" in *" $3 "*) return 0;; esac
       case "$1" in -c) AC=$3;; -b) BATT=$3;; esac
     }
-    eval "$(sed -n '/^pm_now() {$/,/^}$/p; /^pm_set() {/p; /^restore_power_modes() {$/,/^}$/p' "$F/uninstall.sh")"
+    eval "$(sed -n '/^pm_read() {$/,/^}$/p; /^pm_now() {/p; /^pm_set() {$/,/^}$/p; /^restore_power_modes() {$/,/^}$/p' "$F/uninstall.sh")"
     restore_power_modes "$W/un-settings" >/dev/null ); RC=$?
   OUT="$(cat "$W/un-log" 2>/dev/null | tr '\n' ',') rc=$RC"
   UN=$((UN + 1)); [ "$OUT" = "$3 rc=$4" ] || { UF=$((UF + 1)); echo "FAIL uninstall: '$1' refusing '$2' ignoring '$5' gave '$OUT', expected '$3 rc=$4'"; }
@@ -118,7 +125,30 @@ un 'profile_ac=low-power\nsaved_powermode_ac=-1\nsaved_powermode_battery=-1\nuse
 # (5 Dec, E4) pmset exits with 0 and the mode stays as it was: not put back
 un 'saved_powermode_ac=2\nsaved_powermode_battery=-1\nuser_powermode_ac=-1\nuser_powermode_battery=-1\n' "" "-c 2," 1 "2"   # the one found has no effect: stop there
 un 'saved_powermode_ac=0\nsaved_powermode_battery=-1\nuser_powermode_ac=2\nuser_powermode_battery=-1\n' "" "-c 2,-c 0," 0 "2"  # the choice has no effect: the one found
+# (9 Dec 2026) A Mac without High Power: the mode goes back with lowpowermode; a 2 is never written there: Automatic,
+# the nearest mode, in its place, as fancurve plans it (a choice of it, or a High Power saved before the line went)
+L='saved_powermode_battery=-1\nuser_powermode_battery=-1\n'
+un "saved_powermode_ac=0\nuser_powermode_ac=-1\n$L" "" "-c lowpowermode 0," 0 "" low                       # a call's Low Power: Automatic back
+un 'saved_powermode_ac=-1\nsaved_powermode_battery=0\nuser_powermode_ac=-1\nuser_powermode_battery=1\npending_powermode_battery=1\n' "" "-b lowpowermode 1," 0 "" low  # the choice first
+un "saved_powermode_ac=-1\nuser_powermode_ac=2\npending_powermode_ac=1\n$L" "" "-c lowpowermode 0," 0 "" low  # High Power waiting: Automatic
+un "saved_powermode_ac=1\nuser_powermode_ac=2\npending_powermode_ac=1\n$L" "" "-c lowpowermode 0," 0 "" low   # the choice first, as Automatic
+un "saved_powermode_ac=2\nuser_powermode_ac=-1\n$L" "" "-c lowpowermode 0," 0 "" low                       # High Power saved: Automatic
+un "saved_powermode_ac=0\nuser_powermode_ac=-1\n$L" "0" "-c lowpowermode 0," 1 "" low                    # refused: stop there
 echo "uninstall: $UN checks, $UF failed"
+# uninstall.sh reads pmset as fancurve's parse_powermode does (review, 9 Dec): any powermode line keeps the source on
+# powermode, whatever its value; the last line with a value read wins; a value is read as %d reads it.
+pmr() {  # pmr PMSET-OUTPUT FLAG EXPECTED
+  GOT=$( PMO=$1; pmset() { printf '%b' "$PMO"; }; eval "$(sed -n '/^pm_read() {$/,/^}$/p' "$F/uninstall.sh")"; pm_read "$2" )
+  UN=$((UN + 1)); [ "$GOT" = "$3" ] || { UF=$((UF + 1)); echo "FAIL uninstall pm_read: '$1' on $2 gave '$GOT', expected '$3'"; }
+}
+pmr 'AC Power:\n lowpowermode 1\n powermode 3\n' -c "powermode "                    # an unreadable powermode: no fallback
+pmr 'AC Power:\n powermode\n lowpowermode 0\n' -c "powermode "
+pmr 'AC Power:\n lowpowermode         1\n' -c "lowpowermode 1"
+pmr 'AC Power:\n lowpowermode 0\n lowpowermode 1\n lowpowermode 2\n' -c "lowpowermode 1"  # the last one read wins
+pmr 'AC Power:\n powermode 1\n powermode +2\n powermode 9\nBattery Power:\n lowpowermode 1x\n' -c "powermode 2"
+pmr 'AC Power:\n powermode 1\nBattery Power:\n lowpowermode 1x\n lowpowermode -0\n' -b "lowpowermode 0"
+pmr 'Battery Power:\n lowpowermode 1\nAC Power:\n sleep 1\n' -c "powermode "            # neither: the key it always used
+echo "uninstall reads: $UN checks, $UF failed"
 # The whole of uninstall.sh, on a copy that takes $W/un for the disk (its ROOT line), with a fake id, launchctl, sleep
 # and pmset in front of the real ones and a fake 'fans'. Each case says what is installed, runs it and compares the
 # exit code, the calls made (launchctl bootout, fans, pmset writes) and what is left on the disk.
@@ -134,14 +164,18 @@ case "\$1" in
   bootout) echo bootout >> "$W/un-calls"; /bin/rm -f "$W/un-loaded";;
 esac
 EOS
+# With un-pm-low, a Mac without High Power (9 Dec 2026): only lowpowermode, and a write with another key is refused.
 cat > "$W/un-bin/pmset" <<EOS
 #!/bin/sh
+KEY=powermode; [ -f "$W/un-pm-low" ] && KEY=lowpowermode
 if [ "\$1" = -g ]; then
-  echo "Battery Power:"; echo " powermode            \$(/bin/cat "$W/un-pm-batt")"
-  echo "AC Power:"; echo " powermode            \$(/bin/cat "$W/un-pm-ac")"
+  echo "Battery Power:"; printf ' %-20s %s\n' \$KEY "\$(/bin/cat "$W/un-pm-batt")"
+  echo "AC Power:"; printf ' %-20s %s\n' \$KEY "\$(/bin/cat "$W/un-pm-ac")"
   exit 0
 fi
-echo "pmset \$1 \$3" >> "$W/un-calls"
+if [ "\$2" = powermode ]; then echo "pmset \$1 \$3" >> "$W/un-calls"; else echo "pmset \$1 \$2 \$3" >> "$W/un-calls"; fi
+[ "\$2" = \$KEY ] || exit 1
+[ \$KEY = powermode ] || [ "\$3" != 2 ] || exit 1  # lowpowermode has no High Power
 case " \$(/bin/cat "$W/un-pm-refuse" 2>/dev/null) " in *" \$3 "*) exit 1;; esac
 case " \$(/bin/cat "$W/un-pm-ignore" 2>/dev/null) " in *" \$3 "*) exit 0;; esac
 case "\$1" in -c) echo "\$3" > "$W/un-pm-ac";; -b) echo "\$3" > "$W/un-pm-batt";; esac
@@ -149,15 +183,16 @@ EOS
 chmod +x "$W/un-bin/id" "$W/un-bin/sleep" "$W/un-bin/launchctl" "$W/un-bin/pmset"
 LEGACY="program = /usr/local/libexec/fancurve"
 APP="program = /Applications/Fan Monitor.app/Contents/MacOS/fancurve"
-# unflow WHAT INSTALLED LOADED SETTINGS FANS-EXIT PMSET-REFUSES PMSET-IGNORES EXPECTED
+# unflow WHAT INSTALLED LOADED SETTINGS FANS-EXIT PMSET-REFUSES PMSET-IGNORES EXPECTED [low]
 #   INSTALLED: of plist fancurve fans conf (install.sh's files) and data (settings and history), what is on the disk
 #   EXPECTED: "rc=N calls=a,b, left=what is still on the disk, said=which failures the output names"
 unflow() {
   # never the real disk: without its ROOT line the copy is not run
   grep -q "^ROOT=$W/un\$" "$UNSH" || { SN=$((SN + 1)); SF=$((SF + 1)); echo "FAIL uninstall flow, $1: the copy of uninstall.sh does not work in $W/un"; return; }
-  rm -rf "$W/un" "$W/un-calls" "$W/un-loaded" "$W/un-pm-refuse" "$W/un-pm-ignore"
+  rm -rf "$W/un" "$W/un-calls" "$W/un-loaded" "$W/un-pm-refuse" "$W/un-pm-ignore" "$W/un-pm-low"
   mkdir -p "$W/un/Library/LaunchDaemons" "$W/un/usr/local/libexec" "$W/un/etc/newsyslog.d" "$W/un/var/run" "$W/un/var/log"
   echo 0 > "$W/un-pm-ac"; echo 0 > "$W/un-pm-batt"
+  [ "${9:-}" != low ] || { : > "$W/un-pm-low"; echo 1 > "$W/un-pm-ac"; }  # the charger left in a call's Low Power
   for what in $2; do
     case $what in
       plist) : > "$W/un/Library/LaunchDaemons/dev.neednerd.fancurve.plist";;
@@ -198,5 +233,9 @@ unflow "the app's service, with install.sh's files around" "$ALL" "$APP" "$S2" 0
 unflow "nothing of install.sh's" "data" "" "$S2" 0 "" "" "rc=1 calls= left=settings history  said=not-ours "
 unflow "loaded without install.sh's plist" "fancurve fans data" "$LEGACY" "$S2" 0 "" "" "rc=1 calls= left=fancurve fans settings history  said=not-ours "
 unflow "only fans left by a removal that could not check them" "fans data" "" "$S2" 0 "" "" "rc=0 calls=bootout,fans auto, left=settings history  said="
+# (9 Dec 2026) a Mac without High Power: the Automatic a call saved goes back with lowpowermode, then everything goes
+S0='saved_powermode_ac=0\nsaved_powermode_battery=-1\nuser_powermode_ac=-1\nuser_powermode_battery=-1\n'
+unflow "no High Power" "$ALL" "$LEGACY" "$S0" 0 "" "" "rc=0 calls=bootout,fans auto,pmset -c lowpowermode 0, left= said=" low
+unflow "no High Power, pmset refuses" "$ALL" "$LEGACY" "$S0" 0 "0" "" "rc=1 calls=bootout,fans auto,pmset -c lowpowermode 0, left=plist fancurve fans conf settings history  said=power " low
 echo "scripts: $SN checks, $SF failed"
 [ $UF = 0 ] && [ $SF = 0 ] || exit 1

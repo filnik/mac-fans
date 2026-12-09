@@ -193,29 +193,64 @@ and nothing about it is written to the settings, except the energy mode it found
   source for the rest of the lease. A Low Power that the call before left on the source, because the write that
   puts the saved mode back has not gone through yet, is not kept by a new call: the saved mode decides, until a read
   shows it gone or the new call chooses Low Power itself, also when the new call's own write of Automatic times out
-  (a daemon restart is not that case: the call it renews keeps its own Low Power). Quiet fan control continues. On a Mac without `powermode` only the fans part
-  applies.
+  (a daemon restart is not that case: the call it renews keeps its own Low Power). Quiet fan control continues. A Mac
+  without High Power follows the same rules through `lowpowermode` (see Energy mode chosen by the user). Where
+  `pmset -g custom` reports neither key for the source only the fans part applies.
 - **Low Power step.** Awake, when the average reaches 90 °C or one reading reaches 100 °C, the call's mode becomes
   Low Power instead of the fans getting louder: on the source in use, and on the one the Mac switches to, until
   quiet ends, unless the user released the source that held it (a change in System Settings): the step then ends,
   and the other source does not inherit it, also when the Mac moves to it before the next read. The fans stay with Apple, and max cooling still goes to maximum on top of it. A renewal keeps it, the
-  next lease starts without it. It is not taken on a released source, on one without `powermode`, or where the
-  call already holds Low Power. `quiet.low_power_since` shows it.
+  next lease starts without it. It is not taken on a released source, on one with no energy mode (neither `powermode`
+  nor `lowpowermode`), or where the call already holds Low Power. `quiet.low_power_since` shows it.
 - It requires write access (see Socket); a renewal is not "a person at the Mac": it does not end `dark` and
   does not start an extra cycle.
 - Events `quiet_on` and `quiet_off` (arg 1 when the lease ran out, 0 when asked); a renewal raises none.
 
 ## Energy mode chosen by the user
 
-`energy-mode ac|battery|all 0|1|2` sets macOS's `powermode` (0 Automatic, 1 Low Power, 2 High Power) for one power
+`energy-mode ac|battery|all 0|1|2` sets macOS's energy mode (0 Automatic, 1 Low Power, 2 High Power) for one power
 source or both, as `pmset -c|-b powermode` would, without a password. It requires write access (see Socket).
+
+**Macs without High Power** (since 9 Dec 2026). macOS has `powermode` (0, 1, 2) only on the Macs with High Power. The
+others, for example a 16" MacBook Pro M1 Pro on macOS 27.2, have only `lowpowermode` (0 Automatic, 1 Low Power) in
+`pmset -g custom` and `pmset -g cap`; before this change the daemon found no mode there at all (`no powermode for ac`).
+Now, per source, it reads `lowpowermode` when the section has no `powermode` line, takes its 0 and 1 as the same
+numbers, and writes with `pmset -c|-b lowpowermode 0|1`. Any `powermode` line keeps the source on `powermode`, whatever
+its value: one it cannot read leaves the mode unknown, never `lowpowermode`'s. In each key the last line with a value
+read wins (a value as C's `%d` reads it). Every rule below and under Quiet during calls (the choice, the pending and
+saved modes, the call's Automatic and its Low Power step, the restore on stop, changes made in System Settings) runs
+unchanged on those numbers. High Power is never written there:
+- `energy-mode` with 2 skips such a source, as one with no mode. When that leaves no requested source the reply is
+  `error no high power` (or `error no powermode` when no requested source has a mode at all), and nothing is saved.
+- A 2 already in the settings stays there (a command accepted before the first read, a retired `high-power` profile
+  migrated, a High Power saved before a call, or a Mac with High Power whose `pmset` left the `powermode` line out for
+  a while). On a source whose last read found only `lowpowermode` it is planned as Automatic, the nearest mode, never
+  as the mode macOS has: what is written there, what a read-back is checked against, what a change in System Settings
+  is told from, and what the status shows in `energy_override` (`after`, `choice`) all use Automatic in its place. So
+  the end of a call that saved High Power puts Automatic back, not the call's Low Power, and a later read that finds
+  `powermode` again plans High Power as before. Settled as Automatic, a choice of 2 is confirmed like any other.
+- A choice of 2 still waiting (`pending`) when it is planned as Automatic is reported for that pass as `no high power on
+  <source>` (the app says "This Mac has no High Power Mode."). The first read after a start says `…: powermode 2 (High
+  Power) is not on this Mac: Automatic in its place, in effect`, or `…: writing Automatic in its place`.
+- `pmset` is never started with a mode its key does not take. Should a write ever ask for one, the status says `no high
+  power on <source>`, or `no powermode for <source>` where the source has no mode, never `pmset failed`: pmset did not run.
+
+`pmset -g cap` cannot tell the kind of each source instead: it lists only the power source in use.
+
+The log names the kind of each source at the first read that finds it, and again only if it changes: `power mode
+(ac): this Mac has no High Power: lowpowermode, Automatic or Low Power` (a Mac with High Power says nothing new at
+start; after a change it says `… this Mac has High Power: powermode, Automatic, Low Power or High Power`). The other
+log lines keep the numbers above and the word `powermode` on every Mac. The status says the kind in
+`energy_high_power`, so the app offers High Power only where there is one.
 
 The command durably queues the latest choice for each requested source, including while its first read is
 in progress. Its reply is `ok pending`. The app also accepts the older daemon's `ok`. A source whose last
-completed read lacked a powermode is skipped. When that applies to all requested sources the reply is
-`error no powermode`. A choice delayed by a call is shown as the mode to use afterwards.
+completed read lacked a mode is skipped, and so is a source without High Power for a 2. When that applies to all
+requested sources the reply is `error no high power` if any was skipped for High Power, else `error no powermode`.
+A choice delayed by a call is shown as the mode to use afterwards.
 
-A single child runs `pmset -g custom` or `pmset -c|-b powermode 0|1|2` via `posix_spawn`. The daemon drains
+A single child runs `pmset -g custom` or `pmset -c|-b powermode 0|1|2` (`lowpowermode 0|1` on a source without High
+Power) via `posix_spawn`. The daemon drains
 its pipe and reaps its PID with `waitpid(..., WNOHANG)` between socket polls and fan cycles. While a child is
 running, the loop polls every 50 ms (up to 51 ms after rounding). On the first poll at or after the five-second
 deadline it sends SIGKILL to a still-running child and reports a timeout.
@@ -233,7 +268,7 @@ log has the first attempt and the first timeout of a target (`power mode (ac): p
 (attempt 1): tried again at the next read, in 55 s`), then one line when the run ends, with the attempts and the
 timeouts: `… powermode 2 in effect after 3 attempts (2 timed out) in 120 s`, or `… stopped writing powermode 2 after
 … : <why>`.
-A missing `powermode` line means unknown (-1) and leaves outstanding work on disk.
+A section with neither a `powermode` nor a `lowpowermode` line means unknown (-1) and leaves outstanding work on disk.
 
 ### Energy mode changed outside fancurve
 
@@ -388,7 +423,7 @@ used to count as the power adapter, and a Mac at 10 % was kept awake): `power_so
   and checks occupy one of eight slots. Socket I/O and worker completion are polled independently of fan control.
 - Error reasons: `malformed` (also: bytes after the newline, or closed before it), `too long`, `timeout`,
   `unknown command`, `unknown power source`, `unknown profile`, `bad value`, `permission denied`, `max-cooling`,
-  `no fans`, `no powermode`, `internal`. Parsing is strict: words separated by one space, no leading or trailing spaces, integers in plain
+  `no fans`, `no powermode`, `no high power` (since 9 Dec 2026), `internal`. Parsing is strict: words separated by one space, no leading or trailing spaces, integers in plain
   decimal without sign or leading zeros.
 - Commands:
 
@@ -399,7 +434,7 @@ used to count as the power adapter, and a Mac at 10 % was kept awake): `power_so
 | `auto` | ends manual, back to the active profile | `ok` |
 | `keep-awake on` / `keep-awake off` | the setting (saved) | `ok`, or `error cannot save settings` (nothing changes) |
 | `quiet <seconds>` / `quiet off` | starts or renews quiet for 30–600 seconds / ends it (see Quiet during calls); not saved | `ok`, also when there was nothing to end; `error bad value` outside 30–600 |
-| `energy-mode ac <n>` / `energy-mode battery <n>` / `energy-mode all <n>` | queues a user choice, 0 Automatic, 1 Low Power, 2 High Power | `ok pending`, `error unknown power source`, `error bad value`, `error no powermode` or `error cannot save settings` |
+| `energy-mode ac <n>` / `energy-mode battery <n>` / `energy-mode all <n>` | queues a user choice, 0 Automatic, 1 Low Power, 2 High Power (not on a Mac without it) | `ok pending`, `error unknown power source`, `error bad value`, `error no powermode`, `error no high power` or `error cannot save settings` |
 | `procs` | the processes now, as JSON (below), on one line | `{...}` |
 
 - Changes are applied at the next cycle, which the daemon starts at once after a command, but never less than 1 s
@@ -445,6 +480,7 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
  "power_source": "ac",
  "profile": "moderate", "profile_ac": "moderate", "profile_battery": "apple",
  "energy_mode": {"ac": 0, "battery": 0, "error": null},
+ "energy_high_power": {"ac": true, "battery": true},
  "manual": {"active": false, "percent": 0, "until": null},
  "keep_awake": {"enabled": true, "active": false},
  "quiet": {"active": false, "until": null, "low_power_since": null},
@@ -474,6 +510,13 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
   the call, `released` (an external change released the source), and an optional user `choice`. Since 8 Dec it
   also has `mode`, the mode the call holds there (0 Automatic, 1 Low Power), absent once `released` and in older
   daemons, whose calls always held Automatic.
+- `energy_high_power` (new, 9 Dec 2026; absent in older daemons): for each of `ac` and `battery`, `true` where the
+  last completed read found a mode with `powermode` (Automatic, Low Power, High Power), `false` where it found one with
+  only `lowpowermode` (Automatic, Low Power: no High Power on this Mac), `null` before the first read or where it found
+  no mode it could read.
+  It changes only with a completed read; one that fails keeps the last value. The app offers High Power only where
+  this is not `false`, so with an older daemon, which does not send it, it offers all three as before (such a daemon
+  reports -1 on a Mac without High Power anyway).
 - `energy_mode_pending` is optional for older clients and daemons. For each of `ac` and `battery` it
   contains the latest target awaiting verification or null. `energy_mode` remains the last read-back,
   with -1 for an unknown reading. During a call the saved choice appears in the override even while
@@ -504,10 +547,13 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
 | failed sensors (any profile, manual, quiet) | `sensors` | one past the top (6) | as computed (0 with an Apple profile) | -1 |
 | max cooling (any profile, manual, quiet) | `emergency` (the v1 name; only the UI says "Max cooling") | one past the top (6) | as computed (0 with an Apple profile) | -1 |
 
-- `energy_mode.ac` / `.battery`: the `powermode` read from `pmset -g custom` (0, 1, 2; -1 = that power source is not
-  there, has no `powermode` line or could not be read), read again every minute. `energy_mode.error`: `null`, or a short English string:
+- `energy_mode.ac` / `.battery`: the `powermode` read from `pmset -g custom` (0, 1, 2), or on a source without it the
+  `lowpowermode` (0, 1, the same numbers; see Energy mode chosen by the user); -1 = that power source is not there, has
+  neither line or could not be read. Read again every minute. `energy_mode.error`: `null`, or a short English string:
   `powermode <n> not in effect on ac|battery` (pmset refused it, or something else changed it back),
-  `no powermode for ac|battery`, `pmset -g custom failed`, `pmset failed`, `pmset timed out`, `cannot save settings`.
+  `no powermode for ac|battery`, `no high power on ac|battery` (9 Dec 2026: High Power asked for where there is none,
+  planned as Automatic; see Energy mode chosen by the user), `pmset -g custom failed`, `pmset failed`, `pmset timed
+  out`, `cannot save settings`.
 - `dark` (new, boolean): Power Nap, see Profiles. The table above describes the fully awake Mac; while `dark` is
   true the Apple-profile and manual rows do not apply.
 - `manual.until`: Unix time when the timer ends, `null` = until switched back.
@@ -596,7 +642,7 @@ source (`ac` and `battery`). It is replaced atomically and the file and director
 
 | Key | Meaning |
 |-----|---------|
-| `user_powermode_<source>` | User choice (0, 1, 2), or -1 when none is recorded. |
+| `user_powermode_<source>` | User choice (0, 1, 2), or -1 when none is recorded. A 2 stays on a source without High Power and is planned there as Automatic (see Energy mode chosen by the user); `uninstall.sh` puts Automatic there too. |
 | `pending_powermode_<source>` | 1 until the queued user command is confirmed, otherwise 0. A confirmed choice may be changed directly in macOS. |
 | `saved_powermode_<source>` | Mode observed before a quiet call changed it, or -1. Cleared after successful restoration or external release. |
 | `call_powermode_<source>` | Mode the call holds on a source whose mode it saved (0 or 1), or -1. Written before pmset runs, cleared with the saved mode; missing in older files, which reads as -1. |

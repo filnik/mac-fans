@@ -20,7 +20,8 @@ enum DaemonLog {
         let messages = Set((1...200).compactMap { strerror($0).map { String(cString: $0) } }.filter { !$0.hasPrefix("Unknown error") })
         return messages.sorted().map(NSRegularExpression.escapedPattern).joined(separator: "|") + #"|Unknown error: \d{1,5}"#
     }()
-    static let energyError = "powermode [0-2] not in effect on (?:\(source))|no powermode for (?:\(source))|pmset -g custom failed|pmset failed"
+    static let energyError = "powermode [0-2] not in effect on (?:\(source))|no powermode for (?:\(source))|no high power on (?:\(source))"
+        + "|pmset -g custom failed|pmset failed"
         + "|pmset timed out|cannot save settings"
     private static let smc = #"(?:no fans \(FNum missing or 0\): sensors, history and processes only"#
         + #"|fan mode key not found \(neither F0md nor F0Md\): fans stay with Apple"#
@@ -37,6 +38,7 @@ enum DaemonLog {
         + #"|a call is on: (?:Automatic|Low Power) until it ends|a call is on: Low Power, the choice made in the app, until it ends|the choice, in effect|no choice made: left as it is"#
         + #"|the choice powermode [0-2] was not confirmed before the stop: writing it"#
         + #"|putting back powermode [0-2], saved before a call|writing powermode [0-2]"#
+        + #"|powermode 2 \(High Power\) is not on this Mac: (?:Automatic in its place, in effect|writing Automatic in its place)"#
     private static let action = #"maximum \((?:sensors unreadable|emergency|heavy load)\)|manual at \d{1,3} %"#
         + #"|automatic(?: \(profile (?:"# + profile + #")\))?|\d{1,6} rpm"#
 
@@ -85,6 +87,8 @@ enum DaemonLog {
             source, #"macOS refused it|powermode [0-2] is wanted now|macOS already has the mode wanted now \(powermode [0-2]\)"#,
         ]),
         ("power mode (%s) at start: macOS has powermode %d: %s", [source, startReason]),
+        ("power mode (%s): this Mac has no High Power: lowpowermode, Automatic or Low Power", [source]),
+        ("power mode (%s): this Mac has High Power: powermode, Automatic, Low Power or High Power", [source]),
         ("idle sleep refused: Ftst cannot be cleared and a fan is NOT held at maximum%s", [more]),
         ("idle sleep allowed again; requests refused: %d in %.0f min", []),
         ("the Mac is going to sleep: fans to Apple", []),

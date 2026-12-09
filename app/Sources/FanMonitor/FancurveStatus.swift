@@ -158,6 +158,22 @@ struct StatusV2: Decodable, Sendable, Equatable {
             (source == .ac ? ac : battery).flatMap { $0 >= 0 ? $0 : nil }
         }
     }
+    /// Whether each power source has High Power: macOS has `powermode` there (Automatic, Low Power, High Power), or only
+    /// `lowpowermode` (Automatic, Low Power), as on a 16" M1 Pro. A value that is not a boolean reads as not known.
+    struct EnergyHighPower: Decodable, Sendable, Equatable {
+        var ac: Bool?
+        var battery: Bool?
+        private enum CodingKeys: String, CodingKey { case ac, battery }
+        init(ac: Bool? = nil, battery: Bool? = nil) { (self.ac, self.battery) = (ac, battery) }
+        init(from decoder: Decoder) throws {
+            let container = try? decoder.container(keyedBy: CodingKeys.self)
+            ac = try? container?.decode(Bool.self, forKey: .ac)
+            battery = try? container?.decode(Bool.self, forKey: .battery)
+        }
+
+        /// true or false as fancurve read it on `source`; nil before its first read or where macOS reports no mode.
+        func has(on source: PowerSource) -> Bool? { source == .ac ? ac : battery }
+    }
     struct Manual: Decodable, Sendable, Equatable {
         var active: Bool
         var percent: Int
@@ -254,6 +270,8 @@ struct StatusV2: Decodable, Sendable, Equatable {
     var profileBattery: Profile
     var energyModePending: EnergyMode?
     var energyMode: EnergyMode?
+    /// Absent in the daemons from before 9 Dec 2026, which knew only `powermode`.
+    var energyHighPower: EnergyHighPower?
     var manual: Manual
     var keepAwake: KeepAwake
     var event: Event?

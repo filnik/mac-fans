@@ -110,6 +110,10 @@ the battery. It is the same setting as in System Settings › Battery. Nothing c
 shows the mode macOS reports, read again every minute. A choice that is still being applied
 shows as pending, and if macOS refuses a mode, Settings says so.
 
+**High Power** is there only on a Mac that has it. On the others, for example a 16-inch MacBook Pro with M1 Pro, macOS
+has just Low Power Mode, on or off, and each menu offers **Automatic** and **Low Power**: everything below works the
+same with those two.
+
 - A profile changes the fans only; switching profile leaves the energy mode alone.
 - During a quiet call `fancurve` keeps the mode on the power source in use no higher than Automatic, and Low Power if
   the chip gets hot, and puts your mode back after. Settings says **Automatic for the call** or **Low Power for the

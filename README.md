@@ -36,7 +36,8 @@ the Trash (with Homebrew, `brew uninstall --cask fan-monitor`); [to remove every
   runs them there too.
 - **When in doubt, louder.** **Max cooling** at 105 °C, full speed when the sensors stop answering, and the fans back
   to Apple before sleep and whenever [the service](docs/guide/service.md) stops.
-- **A profile and an energy mode per power source**: one for the power adapter, one for the battery.
+- **A profile and an energy mode per power source**: one for the power adapter, one for the battery. The energy mode
+  is Automatic, Low Power, or High Power on the Macs that have it.
 - **By hand**: both fans at the percentage you choose, for a while or until you switch back.
 - **Quiet during calls**, also by hand with **Quiet Fans**: the fans go to Apple and the energy mode never goes up, and
   drops to Low Power if the chip gets hot. **Keep the Mac awake while it's hot**, 7 days of **history**, the

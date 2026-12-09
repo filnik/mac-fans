@@ -1584,6 +1584,180 @@ static void test_choice2(pthread_t th) {
   CHECK(writes == pm_sets() && pm_is('0', '2'));
 }
 
+// A Mac without High Power ("lowpower", 9 Dec 2026). macOS has no powermode there, only lowpowermode (0 Automatic,
+// 1 Low Power), as on the maintainer's 16" M1 Pro with macOS 27.2: the fake pmset with pm_low prints only that, and
+// refuses a write with any other key or a 2. fancurve used to find no mode at all there ("no powermode for ac"): the
+// app's menu was grey and a call lowered nothing. Now the same rules run through lowpowermode. The settings hold two
+// High Powers from before the first read: a choice queued for the charger (an energy-mode 2 accepted while nothing was
+// known yet), and on the battery a retired High Power profile of an older version, which migrates to a confirmed one.
+static void lowpower_fixture(void) {
+  FILE *f = fopen(SETTINGS_DIR "/settings", "w");
+  if (f) { fputs("profile_ac=moderate\nprofile_battery=high-power\nkeep_awake=1\nuser_powermode_ac=2\npending_powermode_ac=1\n", f); fclose(f); }
+}
+static void test_lowpower(pthread_t th) {
+  static const char *FREE = "\"energy_override\":{\"ac\":null,\"battery\":null}";
+  static const char *NO_HIGH = "\"energy_high_power\":{\"ac\":false,\"battery\":false}";
+  static const char *IN_PLACE = "powermode 2 (High Power) is not on this Mac: Automatic in its place, in effect";
+  // 0. the first read finds lowpowermode on both sources and says so once each. Both High Powers are planned as
+  // Automatic, which macOS has: nothing is written, and the settings keep them (review, 9 Dec: the first version
+  // dropped them, and made the mode macOS had the choice). The one that was waiting is settled as Automatic, and the
+  // status says why, in the words the app shows ("This Mac has no High Power Mode."); the start lines say it too
+  wait_s(12);
+  CHECK(has(NO_HIGH) && has("\"energy_mode\":{\"ac\":0,\"battery\":0,\"error\":\"no high power on ac\"}"));
+  CHECK(pm_sets() == 0 && keys_are("-1", "-1", "2", "2") && strstr(settings_file(), "pending_powermode_ac=0\npending_powermode_battery=0\n"));
+  CHECK(strstr(status, "profile_battery=apple\n"));
+  CHECK(logged("power mode (ac): this Mac has no High Power: lowpowermode, Automatic or Low Power") == 1);
+  CHECK(logged("power mode (battery): this Mac has no High Power: lowpowermode, Automatic or Low Power") == 1);
+  char line[200];
+  snprintf(line, sizeof line, "power mode (ac) at start: macOS has powermode 0: %s", IN_PLACE);
+  CHECK(logged(line) == 1);
+  snprintf(line, sizeof line, "power mode (battery) at start: macOS has powermode 0: %s", IN_PLACE);
+  CHECK(logged(line) == 1 && logged("the choice, in effect") == 0);
+  CHECK(logged("power mode: no high power on ac") == 1 && logged("no powermode for") == 0 && logged("not in effect") == 0);
+  wait_s(65);  // the next read: the error is over, and the kind of Mac is not said again
+  CHECK(quiet_is("curve", 0, 0) && has(NO_HIGH) && has(FREE) && pm_sets() == 0 && logged("this Mac has no High Power: ") == 2);
+  CHECK(logged("power mode: back to normal after 1 passes with errors") == 1 && keys_are("-1", "-1", "2", "2"));
+  // 1. High Power cannot be chosen: refused, nothing saved or queued, nothing written. A program that is not Fan
+  // Monitor is refused before that, as everywhere
+  CHECK(!strcmp(ask("energy-mode ac 2"), "error no high power\n") && !strcmp(ask("energy-mode all 2"), "error no high power\n"));
+  CHECK(!strcmp(ask("energy-mode battery 2"), "error no high power\n") && !strcmp(ask("energy-mode ac 3"), "error bad value\n"));
+  set_unsigned(1);
+  CHECK(!strcmp(ask("energy-mode ac 1"), "error permission denied\n") && !strcmp(ask("energy-mode ac 2"), "error permission denied\n"));
+  set_unsigned(0);
+  wait_s(4);
+  CHECK(pm_sets() == 0 && keys_are("-1", "-1", "2", "2") && has("\"energy_mode_pending\":{\"ac\":null,\"battery\":null}"));
+  CHECK(logged("power mode chosen") == 0);
+  // 2. Low Power chosen for the charger: written with lowpowermode, read back, confirmed
+  CHECK(!strcmp(ask("energy-mode ac 1"), "ok pending\n"));
+  wait_s(4);
+  CHECK(pm_is('1', '0') && quiet_is("curve", 1, 0) && has(FREE) && keys_are("-1", "-1", "1", "2"));
+  CHECK(strstr(read_file(RUN_DIR "/pm_log"), "-c lowpowermode 1 saved:") && !strstr(status, "-c powermode") && !strstr(status, "-b "));
+  CHECK(logged("power mode chosen for the charger: powermode 1") == 1);
+  // 3. a call during Low Power: a call never raises it, so it stays and nothing is written; a hot chip has nothing
+  // more to lower; nothing at the end either
+  size_t sets = pm_sets();
+  CHECK(!strcmp(ask("quiet 600"), "ok\n"));
+  wait_s(4);
+  CHECK(pm_is('1', '0') && pm_sets() == sets && quiet_is("quiet", 1, 0) && keys_are("-1", "-1", "1", "2"));
+  CHECK(has("\"energy_override\":{\"ac\":{\"by\":\"quiet\",\"after\":1,\"released\":false,\"choice\":1,\"mode\":1},\"battery\":null}"));
+  sim_temp = 101; wait_s(7);
+  CHECK(pm_sets() == sets && has("\"low_power_since\":null}") && logged("Low Power until quiet ends") == 0);
+  sim_temp = 50;
+  CHECK(!strcmp(ask("quiet off"), "ok\n"));
+  wait_s(4);
+  CHECK(pm_is('1', '0') && pm_sets() == sets && quiet_is("curve", 1, 0) && has(FREE));
+  // 4. Automatic chosen, then a call and a hot chip: the call's Low Power step, written with lowpowermode, the mode
+  // found saved on disk with the call's before pmset runs; the end of the call puts Automatic back
+  CHECK(!strcmp(ask("energy-mode ac 0"), "ok pending\n"));
+  wait_s(4);
+  CHECK(pm_is('0', '0') && keys_are("-1", "-1", "0", "2") && strstr(read_file(RUN_DIR "/pm_log") + sets, "-c lowpowermode 0 saved:"));
+  CHECK(!strcmp(ask("quiet 600"), "ok\n"));
+  wait_s(4);
+  sets = pm_sets();
+  CHECK(pm_is('0', '0') && quiet_is("quiet", 0, 0) && keys_are("-1", "-1", "0", "2"));
+  sim_temp = 101; wait_s(7);
+  CHECK(pm_is('1', '0') && has("\"energy_mode\":{\"ac\":1,\"battery\":0,\"error\":null}") && has("\"low_power_since\":18"));
+  CHECK(keys_are("0", "-1", "0", "2") && strstr(status, "call_powermode_ac=1\n"));
+  CHECK(has("\"energy_override\":{\"ac\":{\"by\":\"quiet\",\"after\":0,\"released\":false,\"choice\":0,\"mode\":1},\"battery\":null}"));
+  CHECK(strstr(read_file(RUN_DIR "/pm_log") + sets, "-c lowpowermode 1 saved:saved_powermode_ac=0 saved_powermode_battery=-1 call_powermode_ac=1 "));
+  CHECK(logged("quiet: reading 101.0 °C (Tp01, 100 °C or more): Low Power until quiet ends") == 1);
+  CHECK(logged("quiet: power mode (ac) from Automatic to Low Power until quiet ends") == 1);
+  sim_temp = 50;
+  CHECK(!strcmp(ask("quiet off"), "ok\n"));
+  wait_s(4);
+  CHECK(pm_is('0', '0') && quiet_is("curve", 0, 0) && keys_are("-1", "-1", "0", "2") && strstr(settings_file(), "call_powermode_ac=-1\n"));
+  CHECK(logged("quiet: power mode (ac) back to Automatic, the mode before quiet") == 1);
+  // 5. Low Power turned off in System Settings while the call holds it: the source is released for the rest of the
+  // call, the step ends there, the choice goes, and nothing is put back at the end
+  CHECK(!strcmp(ask("quiet 600"), "ok\n"));
+  wait_s(4);
+  sim_temp = 101; wait_s(7);
+  CHECK(pm_is('1', '0') && keys_are("0", "-1", "0", "2"));
+  sim_temp = 50;
+  pm_set("0\n"); wait_s(65);
+  CHECK(pm_is('0', '0') && keys_are("-1", "-1", "-1", "2") && has("\"released\":true") && has("\"low_power_since\":null}"));
+  CHECK(logged("power mode (ac): changed outside fancurve to powermode 0: left as it is") == 1);
+  sets = pm_sets();
+  CHECK(!strcmp(ask("quiet off"), "ok\n"));
+  wait_s(4);
+  CHECK(pm_is('0', '0') && pm_sets() == sets && has(FREE));
+  // 6. stopped during a new call's Low Power: the stop puts Automatic back with lowpowermode before it exits
+  CHECK(!strcmp(ask("quiet 600"), "ok\n"));
+  wait_s(4);
+  sim_temp = 101; wait_s(7);
+  CHECK(pm_is('1', '0') && keys_are("0", "-1", "-1", "2") && strstr(status, "call_powermode_ac=1\n"));
+  sim_temp = 50;
+  sets = pm_sets();
+  term(th);
+  CHECK(pm_is('0', '0') && keys_are("-1", "-1", "-1", "2") && strstr(status, "call_powermode_ac=-1\n"));
+  CHECK(strstr(read_file(RUN_DIR "/pm_log") + sets, "-c lowpowermode 0 saved:") && !strstr(status, "-c powermode") && !strstr(status, "-b "));
+  CHECK(logged("stopped in quiet: restoring the previous power mode") == 1 && has("\"state\":\"stopped\"") && md(0) == 0 && md(1) == 0);
+  CHECK(logged("lowpowermode 2") == 0 && logged("no powermode for") == 0 && logged("no high power on ac") == 1);  // step 0's only
+}
+// The restart afterwards: the stop left nothing to do, so the first read writes nothing. Low Power chosen for the
+// battery, then turned off in System Settings, which the choice follows; a stop with nothing to put back.
+static void test_lowpower2(pthread_t th) {
+  size_t sets = pm_sets();
+  wait_s(12);
+  CHECK(pm_sets() == sets && quiet_is("curve", 0, 0) && has("\"energy_high_power\":{\"ac\":false,\"battery\":false}"));
+  // The battery's High Power, kept on disk and Automatic here: one line per start that says so (review, 9 Dec: this
+  // expected "the choice, in effect" for the Automatic the first version had put in its place, a line that did not
+  // say the High Power was gone)
+  CHECK(logged("power mode (battery) at start: macOS has powermode 0: powermode 2 (High Power) is not on this Mac: Automatic in its place, in effect") == 2);
+  CHECK(logged("power mode (ac) at start: macOS has powermode 0: no choice made: left as it is") == 1 && keys_are("-1", "-1", "-1", "2"));
+  CHECK(logged("power mode (ac): this Mac has no High Power") == 2 && logged("power mode (battery): this Mac has no High Power") == 2);
+  CHECK(!strcmp(ask("energy-mode battery 1"), "ok pending\n")); wait_s(4);
+  CHECK(pm_is('0', '1') && keys_are("-1", "-1", "-1", "1") && strstr(read_file(RUN_DIR "/pm_log") + sets, "-b lowpowermode 1 saved:"));
+  sets = pm_sets();
+  pm_set_battery("0\n"); wait_s(65);
+  CHECK(pm_sets() == sets && keys_are("-1", "-1", "-1", "0") && quiet_is("curve", 0, 0));
+  term(th);
+  CHECK(pm_sets() == sets && pm_is('0', '0') && logged("stopped: fans on automatic") == 2);
+}
+// A Mac with High Power whose pmset leaves the powermode line out for a while ("lowpower-flip", review of 9 Dec 2026):
+// its reads then find only lowpowermode. The High Powers in the settings stay on disk, planned as Automatic meanwhile,
+// and come back with powermode (the first version dropped them at the first such read). Then a call's Low Power over a
+// High Power saved before it ends while only lowpowermode is there: the charger goes to Automatic, the nearest mode,
+// not to the call's Low Power (the first version dropped the saved mode with the call's, and left Low Power on).
+static void test_lowpower_flip(pthread_t th) {
+  wait_s(12);
+  // 0. High Power chosen on both sources, then a call: the charger at Automatic for it, High Power saved
+  CHECK(!strcmp(ask("energy-mode all 2"), "ok pending\n")); wait_s(4);
+  CHECK(pm_is('2', '2') && keys_are("-1", "-1", "2", "2") && has("\"energy_high_power\":{\"ac\":true,\"battery\":true}"));
+  CHECK(!strcmp(ask("quiet 600"), "ok\n")); wait_s(4);
+  CHECK(pm_is('0', '2') && keys_are("2", "-1", "2", "2") && strstr(status, "call_powermode_ac=0\n"));
+  // 1. pmset shows only lowpowermode (High Power as lowpowermode 0): the reads say so, the call goes on, nothing in the
+  // settings or in macOS changes, and the app is told the Automatic the High Powers are meanwhile
+  size_t sets = pm_sets();
+  fclose(fopen(RUN_DIR "/pm_low", "w")); wait_s(65);
+  CHECK(has("\"energy_high_power\":{\"ac\":false,\"battery\":false}") && has("\"energy_mode\":{\"ac\":0,\"battery\":0,\"error\":null}"));
+  CHECK(pm_sets() == sets && keys_are("2", "-1", "2", "2") && strstr(status, "pending_powermode_ac=0\npending_powermode_battery=0\ncall_powermode_ac=0\n"));
+  CHECK(has("\"energy_override\":{\"ac\":{\"by\":\"quiet\",\"after\":0,\"released\":false,\"choice\":0,\"mode\":0},\"battery\":null}"));
+  CHECK(logged("power mode (ac): this Mac has no High Power") == 1 && logged("changed outside fancurve") == 0);
+  // 2. powermode is back: the settings are as they were, and the end of the call puts High Power back on the charger
+  unlink(RUN_DIR "/pm_low"); wait_s(65);
+  CHECK(has("\"energy_high_power\":{\"ac\":true,\"battery\":true}") && pm_sets() == sets && keys_are("2", "-1", "2", "2"));
+  CHECK(logged("power mode (ac): this Mac has High Power: powermode, Automatic, Low Power or High Power") == 1);
+  CHECK(!strcmp(ask("quiet off"), "ok\n")); wait_s(4);
+  CHECK(pm_is('2', '2') && keys_are("-1", "-1", "2", "2") && strstr(read_file(RUN_DIR "/pm_log") + sets, "-c powermode 2 "));
+  CHECK(logged("quiet: power mode (ac) back to High Power, the mode before quiet") == 1);
+  // 3. a new call, and the chip gets hot: the call's Low Power over the High Power saved. pmset then shows only
+  // lowpowermode and the call ends: Automatic in the High Power's place, written with lowpowermode, never Low Power
+  CHECK(!strcmp(ask("quiet 600"), "ok\n")); wait_s(4);
+  sim_temp = 101; wait_s(7);
+  CHECK(pm_is('1', '2') && keys_are("2", "-1", "2", "2") && strstr(status, "call_powermode_ac=1\n"));
+  sim_temp = 50;
+  fclose(fopen(RUN_DIR "/pm_low", "w")); wait_s(65);
+  sets = pm_sets();
+  CHECK(pm_is('1', '2') && keys_are("2", "-1", "2", "2") && strstr(status, "call_powermode_ac=1\n"));
+  CHECK(!strcmp(ask("quiet off"), "ok\n")); wait_s(4);
+  CHECK(pm_is('0', '2') && strstr(read_file(RUN_DIR "/pm_log") + sets, "-c lowpowermode 0 ") && keys_are("-1", "-1", "2", "2"));
+  CHECK(logged("quiet: power mode (ac) back to Automatic, the mode before quiet") == 1 && has("\"error\":null}"));
+  CHECK(logged("lowpowermode 1") == 0 && logged("no high power on") == 0);
+  unlink(RUN_DIR "/pm_low");
+  term(th);
+}
+
 // Fan f's keys by number (md and tg above are for fans 0 and 1).
 static int mdn(int f) { char k[5]; snprintf(k, 5, "F%dmd", f); return key_named(k)->b[0]; }
 static float tgn(int f) { char k[5]; snprintf(k, 5, "F%dTg", f); return getf(k); }
@@ -2868,6 +3042,8 @@ int main(int argc, char **argv) {
   if (machine && !strcmp(machine, "ringkill")) sim_ring_die = 1;
   if (machine && !strncmp(machine, "migrate-", 8)) migration_fixture(atoi(machine + 8), 1);
   if (machine && !strcmp(machine, "choice")) choice_old_settings();
+  if (machine && (!strcmp(machine, "lowpower") || !strcmp(machine, "lowpower2"))) fclose(fopen(RUN_DIR "/pm_low", "w"));  // no High Power
+  if (machine && !strcmp(machine, "lowpower")) lowpower_fixture();
   if (machine && !strncmp(machine, "wake-", 5)) wake_start_fixture(!strcmp(machine, "wake-unsure"));
   if (machine && !strcmp(machine, "energy-crash")) energy_crash_fixture();
   if (machine && !strcmp(machine, "energy-crash-call")) energy_crash_call_fixture();
@@ -2932,6 +3108,9 @@ int main(int argc, char **argv) {
     else if (!strcmp(machine, "release2")) test_release2(th);
     else if (!strcmp(machine, "choice")) test_choice(th);
     else if (!strcmp(machine, "choice2")) test_choice2(th);
+    else if (!strcmp(machine, "lowpower")) test_lowpower(th);
+    else if (!strcmp(machine, "lowpower2")) test_lowpower2(th);
+    else if (!strcmp(machine, "lowpower-flip")) test_lowpower_flip(th);
     else if (!strcmp(machine, "m6")) test_research(th, machine, 2, 30, "Te0c");
     else if (!strcmp(machine, "m6mini")) test_research(th, machine, 1, 30, "Te0c");
     else if (!strcmp(machine, "neofan")) test_research(th, machine, 1, 9, "Tp0D");

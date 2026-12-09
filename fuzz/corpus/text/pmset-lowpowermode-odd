@@ -1,0 +1,11 @@
+AC Power:
+ lowpowermode 2
+ lowpowermode -1
+	lowpowermode 1
+UPS Power:
+ lowpowermode 1
+Battery Power:
+ lowpowermode 1 1
+ powermode 7
+ lowpowermodex 0
+ lowpowermode

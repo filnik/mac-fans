@@ -113,6 +113,7 @@ enum EnergyModeError {
     static func message(_ error: String) -> String {
         if error.hasPrefix("powermode "), error.contains(" not in effect on ") { return String(localized: "macOS did not apply the energy mode.") }
         if error.hasPrefix("no powermode for ") { return String(localized: "This Mac does not report an energy mode for this power source.") }
+        if error.hasPrefix("no high power on ") { return String(localized: "This Mac has no High Power Mode.") }
         if error == "pmset -g custom failed" || error == "pmset failed" || error == "pmset timed out" {
             return String(localized: "Could not read or change the energy mode (pmset).")
         }
@@ -120,10 +121,15 @@ enum EnergyModeError {
         return String(localized: "Energy mode: \(error)", comment: "An energy-mode error the app has no words for: the daemon's English code")
     }
 
-    /// The footer's words when fancurve refuses `energy-mode` because macOS reports no mode there; nil for any other failure.
+    /// The footer's words when fancurve refuses `energy-mode` because macOS reports no mode there, or because this Mac has
+    /// no High Power (only an app or a hand that offers it sends one); nil for any other failure.
     static func notice(for error: any Error) -> String? {
-        guard case DaemonClient.Failure.refused("no powermode") = error else { return nil }
-        return message("no powermode for ")
+        guard case DaemonClient.Failure.refused(let reason) = error else { return nil }
+        switch reason {
+        case "no powermode": return message("no powermode for ")
+        case "no high power": return message("no high power on ")
+        default: return nil
+        }
     }
 }
 
@@ -136,6 +142,9 @@ struct EnergyRow: Sendable, Equatable {
     var choice: Int?
     /// Who holds the mode, or whose it is, and what comes back afterwards.
     var caption: String?
+    /// What the menu offers: Automatic and Low Power, and High Power unless fancurve says the source has none
+    /// (`energy_high_power`); all three with a fancurve that does not say.
+    var modes = [0, 1, 2]
 
     /// Apple's own names, as in System Settings › Battery.
     static func name(_ mode: Int) -> String {
@@ -146,6 +155,7 @@ struct EnergyRow: Sendable, Equatable {
     static func make(_ source: StatusV2.PowerSource, _ v2: StatusV2) -> EnergyRow {
         let mode = v2.energyMode?.mode(on: source)
         var row = EnergyRow(source: source, mode: mode, choice: mode)
+        if v2.energyHighPower?.has(on: source) == false { row.modes = [0, 1] }
         if let owner = v2.energyOverride?.owner(of: source) {
             row.choice = owner.choice ?? owner.after
             let after = name(owner.after)

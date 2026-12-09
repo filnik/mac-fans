@@ -1,0 +1,8 @@
+AC Power:
+ lowpowermode         1
+ powermode            0
+Battery Power:
+ powermode            2
+ lowpowermode         0
+AC Power:
+ lowpowermode         0

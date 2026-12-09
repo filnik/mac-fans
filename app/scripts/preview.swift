@@ -635,10 +635,25 @@ enum Preview {
             ("call", with(quietStatus, ["energy_override": ["ac": ["by": "quiet", "after": 2], "battery": NSNull()]])),
             ("released", ["energy_override": ["ac": ["by": "quiet", "after": 1, "released": true], "battery": NSNull()]]),
             ("no-mode", ["energy_mode": ["ac": 0, "battery": -1, "error": NSNull()]]),
+            // A Mac without High Power (16" M1 Pro): only lowpowermode. The menus offer Automatic and Low Power; before
+            // 9 Dec 2026 both rows were "—" and grey there. Then a call's Low Power step on such a Mac.
+            ("no-high-power", ["energy_high_power": ["ac": false, "battery": false],
+                               "energy_mode": ["ac": 0, "battery": 1, "error": NSNull()]]),
+            ("no-high-power-call", with(quietStatus, [
+                "energy_high_power": ["ac": false, "battery": false], "energy_mode": ["ac": 1, "battery": 0, "error": NSNull()],
+                "energy_override": ["ac": ["by": "quiet", "after": 0, "released": false, "mode": 1], "battery": NSNull()],
+            ])),
         ]
         for (name, changes) in energyStates {
             shots.append(Shot(name: "settings-energy-\(name)", model: model(changes, sample), settings: true, settingsTab: .energy))
         }
+        // (9 Dec 2026) High Power on a Mac without it: refused by fancurve (the footer: an older app, or a hand at the
+        // socket), and a choice of it from before the first read settled as Automatic (the section's note)
+        let noHigh: [String: Any] = ["energy_high_power": ["ac": false, "battery": false], "energy_mode": ["ac": 0, "battery": 0, "error": NSNull()]]
+        shots.append(Shot(name: "settings-energy-no-high-power-refused", model: model(noHigh, sample), settings: true, settingsTab: .energy,
+                          notice: EnergyModeError.notice(for: DaemonClient.Failure.refused("no high power"))))
+        shots.append(Shot(name: "settings-energy-no-high-power-error", model: model(with(noHigh, [
+            "energy_mode": ["ac": 0, "battery": 0, "error": "no high power on ac"]]), sample), settings: true, settingsTab: .energy))
         let serviceStates: [(String, ServiceModel)] = [
             ("update", .make(state: .enabled, running: true, outdated: true)),
             ("repair", .make(state: .enabled, running: false)),

@@ -26,6 +26,7 @@ CHECK = more(6)                                             # the signature work
 EXPIRE = more(7)                                            # 301 s go by
 ANSWERS, HANGS = bytes([0x12]), bytes([0x0a])              # the last step: a pass; then the worker answers, or hangs
 def state(bits): return bytes([0x12 | bits << 5])           # the same, with the daemon in a state that refuses (fz_reset)
+NO_HIGH = bytes([0x12 | 8])                                 # ANSWERS on a Mac without High Power (bit 3: lowpowermode only)
 
 # A new connection takes one pass to be accepted and one to be read: after ask() its challenge has left.
 def ask(who, clients, line): return reads(who, clients) + send(who, line) + run() * 2
@@ -78,6 +79,9 @@ SEEDS = {
     "app-previous-response": connect(APP) + exchange(0, 1, "auto\n") + connect(APP) + ask(1, 2, "auto\n") + answer_of(1, 0) + run() + CHECK + run(),
     "response-first": connect(APP) + ask(0, 1, "response 0123456789abcdef\n"),
     "app-second-command": connect(APP) + ask(0, 1, "auto\n") + send(0, "quiet 150\n") + run() + CHECK + run(),
+    # (9 Dec 2026) a Mac without High Power: High Power refused with "no high power", Low Power queued, over the socket
+    "app-energy-no-high-power": connect(APP) + exchange(0, 1, "energy-mode ac 2\n") + connect(ROOT) + ask(1, 2, "energy-mode all 2\n")
+                                + connect(APP) + exchange(2, 3, "energy-mode battery 1\n") + NO_HIGH,
     "app-nine-checks": b"".join(connect(APP) + exchange(k, k + 1, "auto\n") + EXPIRE for k in range(9)),
     # the challenge: strangers. None of these may get "ok".
     "stranger-answers": connect(STRANGER) + exchange(0, 1, "auto\n"),

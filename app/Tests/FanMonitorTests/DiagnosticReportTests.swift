@@ -328,6 +328,18 @@ struct DiagnosticReportTests {
         #expect(full.contains(#""low_power_since":1796467100"#) && full.contains(#""mode":1"#) && !full.contains("fields omitted)\n```"))
     }
 
+    @Test func `whether a source has High Power reaches the report as flags only`() async throws {
+        var object = try #require(try JSONSerialization.jsonObject(with: Data(statusJSON.utf8)) as? [String: Any])
+        object["energy_high_power"] = ["ac": false, "battery": NSNull()]
+        var status = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        var full = DiagnosticReport.text(await DiagnosticReport.gather(sources(status: status), selectedCrash: nil), description: "")
+        #expect(full.contains(#""energy_high_power":{"ac":false,"battery":null}"#) && !full.contains("fields omitted)\n```"))
+        object["energy_high_power"] = ["ac": "alice", "battery": 1]  // not flags: left out
+        status = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        full = DiagnosticReport.text(await DiagnosticReport.gather(sources(status: status), selectedCrash: nil), description: "")
+        #expect(full.contains(#""energy_high_power":{}"#) && !full.contains("alice"))
+    }
+
     @Test func `a crash keeps the words crash reports use for its fields`() throws {
         func parsed(_ exception: String, _ termination: String) throws -> CrashSummary {
             try #require(CrashSummary.parse("{}\n{\"exception\":\(exception),\"termination\":\(termination)}", process: "FanMonitor", date: now))

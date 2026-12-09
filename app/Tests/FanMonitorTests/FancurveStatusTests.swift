@@ -55,6 +55,21 @@ struct FancurveStatusTests {
         #expect(status.v2?.energyMode?.error == "powermode refused")
     }
 
+    /// (9 Dec 2026) energy_high_power: optional, per source, and never a reason to drop the whole status.
+    @Test func `whether a source has High Power decodes with and without the key`() throws {
+        let both = try #require(Samples.status(Samples.v2(["energy_high_power": ["ac": false, "battery": true]])))
+        #expect(both.v2?.energyHighPower == StatusV2.EnergyHighPower(ac: false, battery: true))
+        #expect(both.v2?.energyHighPower?.has(on: .ac) == false && both.v2?.energyHighPower?.has(on: .battery) == true)
+        let unread = try #require(Samples.status(Samples.v2(["energy_high_power": ["ac": NSNull(), "battery": NSNull()]])))
+        #expect(unread.v2?.energyHighPower?.has(on: .ac) == nil && unread.v2?.energyHighPower?.has(on: .battery) == nil)
+        let older = try #require(Samples.status(Samples.v2()))
+        #expect(older.v2 != nil && older.v2?.energyHighPower == nil)
+        for odd: Any in [["ac": "false", "battery": 1], "false", [false, true], NSNull()] {
+            let status = try #require(Samples.status(Samples.v2(["energy_high_power": odd])))
+            #expect(status.v2 != nil && status.v2?.energyHighPower?.has(on: .ac) == nil, "\(odd)")
+        }
+    }
+
     @Test func `quiet low power since and the mode a call holds decode with and without the keys`() throws {
         let call: [String: Any] = ["active": true, "until": 1_764_680_150.0]
         let hot = try #require(Samples.status(Samples.v2([

@@ -618,24 +618,48 @@ static int desired_mode(const Settings *set, int i, int call, int cur, int low) 
   return -1;
 }
 
-// From the output of "pmset -g custom" the powermode of charger [0] and battery [1]: -1 if the section or the line is
-// missing. A missing line does not mean 0: it is not known, and a mode that is not known is not touched.
-void parse_powermode(const char *text, int mode[2]) {
-  int sec = -1;
+// From the output of "pmset -g custom" the energy mode of charger [0] and battery [1], in powermode's numbers (0
+// Automatic, 1 Low Power, 2 High Power): -1 if the section or the line is missing. A missing line does not mean 0: it is
+// not known, and a mode that is not known is not touched. top[]: the highest mode that source takes, which says the key
+// pmset writes it with. macOS has powermode (0, 1, 2) only on the Macs with High Power: 2. The others have only
+// lowpowermode (0 Automatic, 1 Low Power: the same numbers), as a 16" M1 Pro on macOS 27.2 (9 Dec 2026): 1. With
+// neither, -1. A section with any powermode line is a Mac with High Power, whatever the line's value and wherever the
+// other line is: powermode wins, and a value it cannot read leaves the mode unknown (-1, top 2), never lowpowermode's.
+// The last line with a value read wins, as %d reads it. (pmset -g cap cannot say this instead: it lists only the
+// power source in use.)
+void parse_powermode(const char *text, int mode[2], int top[2]) {
+  int sec = -1, low[2] = {-1, -1}, any[2] = {0, 0};
   mode[0] = mode[1] = -1;
   while (*text) {
     const char *end = strchr(text, '\n');
     size_t n = end ? (size_t)(end - text) : strlen(text);
-    char line[128], key[32]; int v;
+    char line[128], key[32]; int v, at = 0;
     if (n < sizeof line) {
       memcpy(line, text, n); line[n] = 0;
       if (line[0] != ' ' && line[0] != '\t') {
         sec = !strcmp(line, "AC Power:") ? 0 : !strcmp(line, "Battery Power:") ? 1 : -1;
-      } else if (sec >= 0 && sscanf(line, " %31s %d", key, &v) == 2 && !strcmp(key, "powermode") && v >= 0 && v <= 2)
-        mode[sec] = v;
+      } else if (sec >= 0 && sscanf(line, " %31s%n", key, &at) == 1) {
+        int value = sscanf(line + at, "%d", &v) == 1;
+        if (!strcmp(key, "powermode")) { any[sec] = 1; if (value && v >= 0 && v <= 2) mode[sec] = v; }
+        else if (!strcmp(key, "lowpowermode") && value && (v == 0 || v == 1)) low[sec] = v;
+      }
     }
     text += n + (end ? 1 : 0);
   }
+  for (int i = 0; i < 2; i++) {
+    top[i] = any[i] ? 2 : low[i] >= 0 ? 1 : -1;
+    if (!any[i]) mode[i] = low[i];
+  }
+}
+
+// The mode to plan on a source from the kind its last read found (top): a 2 where there is only lowpowermode is
+// Automatic, the nearest mode, never the one macOS has. Decided on 9 Dec 2026: the settings keep the 2, so a later read
+// that finds powermode there (a Mac whose pmset left the line out once) plans High Power again; writes and their checks
+// use this value. A top not known (0, or -1) leaves the mode as it is: nothing is written before a read.
+static int fit_mode(int mode, int top) { return mode == 2 && top == 1 ? 0 : mode; }
+// desired_mode, fitted to the source's kind.
+static int planned_mode(const Settings *set, int i, int call, int cur, int low, int top) {
+  return fit_mode(desired_mode(set, i, call, cur, low), top);
 }
 
 // --- Socket commands -----------------------------------------------------------------------------------------------
@@ -1156,6 +1180,7 @@ typedef struct {
   int battery_low;       // the setting would keep the Mac awake, but the battery is at AWAKE_BATTERY percent or less
   int energy_yield[2];   // call released this source after an external change
   const int *pending;    // latest target awaiting verification, -1 if none
+  int energy_top[2];     // what the last read found: 2 High Power, 1 none (lowpowermode only), anything else not known
 } Status;
 
 // Returns the length, -1 if buf is too small (2 KB is enough). On a Mac without fans (nfans = 0) no curve is in
@@ -1209,6 +1234,11 @@ int status_json(char *buf, size_t n, const Status *st) {
     if (w < 0) return -1;
     len += (size_t)w;
   } else ADD("null");
+  // Whether each source has High Power (powermode) or not (only lowpowermode): the modes the app offers there.
+  ADD("},\"energy_high_power\":{");
+  for (int i = 0; i < 2; i++)
+    ADD("%s\"%s\":%s", i ? "," : "", i ? "battery" : "ac",
+        st->energy_top[i] == 2 ? "true" : st->energy_top[i] == 1 ? "false" : "null");
   ADD("},\"manual\":{\"active\":%s,\"percent\":%d,\"until\":", st->man->active ? "true" : "false",
       st->man->active ? st->man->percent : 0);
   if (st->man->active && st->man->until > 0) ADD("%.1f", st->man->until_wall); else ADD("null");
@@ -1240,7 +1270,8 @@ int status_json(char *buf, size_t n, const Status *st) {
   for (int i = 0; i < 2; i++) {
     ADD("%s\"%s\":", i ? "," : "", i ? "battery" : "ac");
     if (st->energy[i] >= 0 && st->quiet->active && i == st->on_battery) {
-      int user = st->set->user_powermode[i], saved = st->set->saved_powermode[i];
+      // A 2 on a source without High Power is shown as the Automatic it is planned as (fit_mode)
+      int user = fit_mode(st->set->user_powermode[i], st->energy_top[i]), saved = fit_mode(st->set->saved_powermode[i], st->energy_top[i]);
       int released = st->energy_yield[i];
       int after = released ? st->energy[i] : user >= 0 ? user : saved >= 0 ? saved : st->energy[i];
       ADD("{\"by\":\"quiet\",\"after\":%d,\"released\":%s", after, released ? "true" : "false");
@@ -1747,16 +1778,52 @@ static void test_settings(void) {
   assert(!strcmp(rp.text, "1200"));
   assert(rpm_plausible(0) && rpm_plausible(7000) && !rpm_plausible(-1) && !rpm_plausible(1e30f) && !rpm_plausible(NAN) && !rpm_plausible(INFINITY));
 
-  int mode[2];
+  int mode[2], top[2];
   parse_powermode("Battery Power:\n Sleep On Power Button 1\n powermode            1\n sleep                1\n"
-                  "AC Power:\n sleep                0\n powermode            2\n", mode);
-  assert(mode[0] == 2 && mode[1] == 1);
-  parse_powermode("Battery Power:\n sleep 1\n powermode 0\nAC Power:\n sleep 0\n lowpowermode 1\nSystem-wide power settings:\n powermode 2\n", mode);
-  assert(mode[0] == -1 && mode[1] == 0);  // the line is missing: not known (it is not 0), so the daemon leaves it alone
-  parse_powermode("AC Power:\n powermode 7\n powermode x\n", mode);
-  assert(mode[0] == -1 && mode[1] == -1);  // Mac without a battery; absurd values ignored
-  parse_powermode("", mode);
-  assert(mode[0] == -1 && mode[1] == -1);
+                  "AC Power:\n sleep                0\n powermode            2\n", mode, top);
+  assert(mode[0] == 2 && mode[1] == 1 && top[0] == 2 && top[1] == 2);
+  // A charger with only lowpowermode is a source without High Power (9 Dec 2026). This used to assert mode[0] == -1
+  // ("the line is missing: not known"): on a Mac without High Power macOS has no powermode at all, only lowpowermode,
+  // so the energy mode was never known there and Settings could not set it. lowpowermode 1 is Low Power, 1 in
+  // powermode's numbers too. A line outside the two sections still counts for neither.
+  parse_powermode("Battery Power:\n sleep 1\n powermode 0\nAC Power:\n sleep 0\n lowpowermode 1\nSystem-wide power settings:\n powermode 2\n", mode, top);
+  assert(mode[0] == 1 && mode[1] == 0 && top[0] == 1 && top[1] == 2);
+  // The maintainer's MacBookPro18,1 (16" M1 Pro, macOS 27.2), as pmset -g custom prints it: both sources lowpowermode only
+  parse_powermode("Battery Power:\n lowpowermode         0\n standby              1\n powernap             1\n"
+                  "AC Power:\n lowpowermode         0\n womp                 1\n", mode, top);
+  assert(mode[0] == 0 && mode[1] == 0 && top[0] == 1 && top[1] == 1);
+  // Both lines in a section: a Mac with High Power, powermode wins before or after the other line
+  parse_powermode("AC Power:\n lowpowermode 1\n powermode 2\nBattery Power:\n powermode 0\n lowpowermode 1\n", mode, top);
+  assert(mode[0] == 2 && mode[1] == 0 && top[0] == 2 && top[1] == 2);
+  // lowpowermode has no High Power: a 2 there, or anything but 0 and 1, is not a reading
+  parse_powermode("AC Power:\n lowpowermode 2\nBattery Power:\n lowpowermode -1\n lowpowermode x\n", mode, top);
+  assert(mode[0] == -1 && mode[1] == -1 && top[0] == -1 && top[1] == -1);
+  // Mac without a battery; absurd values ignored. A powermode line is a Mac with High Power whatever its value (it used
+  // to be top -1 here): the mode is unknown, and its kind still says powermode
+  parse_powermode("AC Power:\n powermode 7\n powermode x\n", mode, top);
+  assert(mode[0] == -1 && mode[1] == -1 && top[0] == 2 && top[1] == -1);
+  // ... so a powermode it cannot read never falls back to lowpowermode's value, before or after it (review, 9 Dec)
+  parse_powermode("AC Power:\n lowpowermode 1\n powermode 3\nBattery Power:\n powermode\n lowpowermode 0\n", mode, top);
+  assert(mode[0] == -1 && mode[1] == -1 && top[0] == 2 && top[1] == 2);
+  // The last line with a value read wins, as %d reads it ("1x" is 1, "+2" is 2), for either key
+  parse_powermode("AC Power:\n powermode 1\n powermode +2\n powermode 9\nBattery Power:\n lowpowermode 1x\n lowpowermode 0\n", mode, top);
+  assert(mode[0] == 2 && mode[1] == 0 && top[0] == 2 && top[1] == 1);
+  parse_powermode("", mode, top);
+  assert(mode[0] == -1 && mode[1] == -1 && top[0] == -1 && top[1] == -1);
+
+  // A 2 on a source whose last read found only lowpowermode is planned as Automatic, never as the mode macOS has, and the
+  // settings keep it: a later read that finds powermode plans High Power again (review, 9 Dec; it used to be dropped)
+  assert(fit_mode(2, 1) == 0 && fit_mode(2, 2) == 2 && fit_mode(1, 1) == 1 && fit_mode(0, 1) == 0 && fit_mode(-1, 1) == -1);
+  assert(fit_mode(2, 0) == 2 && fit_mode(2, -1) == 2);  // not read yet, or no mode: nothing is written there anyway
+  Settings dh = SETTINGS_DEFAULT, kept;
+  dh.user_powermode[0] = 2; dh.pending[0] = 1;  // High Power chosen, waiting
+  kept = dh;
+  assert(planned_mode(&dh, 0, 0, 1, 0, 1) == 0 && planned_mode(&dh, 0, 0, 0, 0, 1) == 0);  // Automatic, Low Power on or not
+  assert(planned_mode(&dh, 0, 0, 0, 0, 2) == 2 && !memcmp(&dh, &kept, sizeof dh));          // powermode again: High Power
+  dh = SETTINGS_DEFAULT; dh.saved_powermode[0] = 2; dh.call_powermode[0] = 1;  // a call's Low Power over a High Power saved
+  kept = dh;
+  assert(planned_mode(&dh, 0, 0, 1, 0, 1) == 0 && planned_mode(&dh, 0, 0, 1, 0, 2) == 2);  // after the call: Automatic, not Low Power
+  assert(planned_mode(&dh, 0, 1, 1, 0, 1) == 1 && !memcmp(&dh, &kept, sizeof dh));          // during it the call keeps its Low Power
 }
 
 static const char *cmd_err(const char *line, Command *c) { return parse_command(line, strlen(line), c); }
@@ -2502,6 +2569,7 @@ int main(void) {
                     "\"hold\":180,\"hold_far\":60,\"emergency_on\":105,\"emergency_off\":100,\"step\":20,\"step_slow\":30,\"hold_last\":90,\"busy_cpu\":150}"));
   assert(strstr(js, "\"power_source\":\"ac\",\"profile\":\"moderate\",\"profile_ac\":\"moderate\",\"profile_battery\":\"moderate\","
                     "\"energy_mode\":{\"ac\":0,\"battery\":0,\"error\":null},"
+                    "\"energy_high_power\":{\"ac\":null,\"battery\":null},"  // (9 Dec) not known: nothing in .energy_top
                     "\"manual\":{\"active\":false,\"percent\":0,\"until\":null},"
                     "\"keep_awake\":{\"enabled\":true,\"active\":false},\"dark\":false,"
                     "\"quiet\":{\"active\":false,\"until\":null,\"low_power_since\":null},"
@@ -2543,6 +2611,12 @@ int main(void) {
   assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"level\":0,\"curve_level\":0,\"target_rpm\":1200,\"reason\":\"manual\"") && strstr(js, "\"curve\":null"));
   assert(strstr(js, "\"power_source\":\"battery\",\"profile\":\"apple\",\"profile_ac\":\"moderate\",\"profile_battery\":\"apple\""));
   assert(strstr(js, "\"error\":\"powermode 1 refused on battery\"}") && strstr(js, "\"keep_awake\":{\"enabled\":false,\"active\":false}"));
+  // energy_high_power (9 Dec): null until a read says, false where the source has only lowpowermode
+  assert(strstr(js, "\"error\":\"powermode 1 refused on battery\"},\"energy_high_power\":{\"ac\":null,\"battery\":null},\"manual\":{"));
+  st.energy_top[0] = 1; st.energy_top[1] = 2;
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"energy_high_power\":{\"ac\":false,\"battery\":true},"));
+  st.energy_top[0] = st.energy_top[1] = -1;
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"energy_high_power\":{\"ac\":null,\"battery\":null},"));
   // Apple profile in DarkWake: the moderate curve runs and the state says so, with the profile staying the same
   st.act = ACT_CURVE; st.dark = 1;
   assert(status_json(js, sizeof js, &st) > 0);
@@ -2575,6 +2649,10 @@ int main(void) {
   set.user_powermode[0] = 2; qt.low = 1; qt.low_wall = 1500000061;  // the step: since when, and Low Power on the source in use
   assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"by\":\"quiet\",\"after\":2,\"released\":false,\"choice\":2,\"mode\":1}"));
   assert(strstr(js, "\"quiet\":{\"active\":true,\"until\":1500000150.0,\"low_power_since\":1500000061.0},"));
+  // (9 Dec) the same High Power choice on a source with only lowpowermode: the app is told the Automatic it becomes
+  st.energy_top[0] = 1;
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"by\":\"quiet\",\"after\":0,\"released\":false,\"choice\":0,\"mode\":1}"));
+  st.energy_top[0] = 0;
   st.energy_yield[0] = 1;  // released by a change in System Settings: the step no longer holds it
   assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"released\":true,\"choice\":2}") && strstr(js, "\"low_power_since\":null}"));
   st.energy_yield[0] = 0; set.user_powermode[0] = 1; qt.low = 0;
@@ -3216,7 +3294,10 @@ static int cur_profile = -1, cur_battery, cur_act = ACT_APPLE, was_maxc;
 static float cur_t = -1, cur_target;
 static int last_err[FAN_MAX_COUNT], fan_apple[FAN_MAX_COUNT];  // fans left to Apple because they are higher
 static int energy_cur[2] = {-1, -1}, energy_due = 1;
-static int energy_absent[2];  // only a completed read can establish that a source has no powermode
+// What the last completed read found on each source: 2 a mode with powermode, 1 a mode with only lowpowermode (no High
+// Power), -1 no mode it can read (no line, or a powermode line without a value it takes), 0 no read completed yet. Only a
+// completed read can establish that a source has no mode (< 0). It picks the key pmset writes with (> 0).
+static int energy_top[2];
 static int energy_yield[2], last_call_mode[2] = {-1, -1}, energy_pending[2] = {-1, -1};
 static char energy_error[64];
 static TempAcc acc_5s, acc_1m;
@@ -3232,7 +3313,8 @@ static void write_status(const char *state) {
                .on_battery = cur_battery, .profile = cur_profile < 0 ? settings.profile[cur_battery] : cur_profile,
                .set = &settings, .energy = {energy_cur[0], energy_cur[1]}, .energy_error = energy_error,
                .man = &manual, .quiet = &quiet, .awake = awake_held, .dark = dark_wake, .ev_seq = ev_seq, .ev_type = ev_type, .ev_time = ev_time,
-               .pending = energy_pending, .resp = &resp, .battery_low = battery_low, .energy_yield = {energy_yield[0], energy_yield[1]}};
+               .pending = energy_pending, .resp = &resp, .battery_low = battery_low, .energy_yield = {energy_yield[0], energy_yield[1]},
+               .energy_top = {energy_top[0], energy_top[1]}};
   int n = status_json(js, sizeof js, &st);
   static double failed_at;
   if (n <= 0) errno = EOVERFLOW;
@@ -3262,8 +3344,13 @@ static int verifying[2] = {-1, -1}, energy_refused[2], timed_out[2];  // timed_o
 static double last_energy_read;
 static char pass_error[64];
 
+// A write uses the key of the source's last read: lowpowermode where it has no High Power, powermode otherwise. pm_takes:
+// that key takes the mode. energy_observed checks it before it plans a write and says why when it does not (fit_mode
+// leaves no such case); pm_start refuses one all the same, whoever asks.
+static int pm_takes(int source, int target) { return energy_top[source] > 0 && target >= 0 && target <= energy_top[source]; }
 static int pm_start(int source, int target) {
   int fd[2];
+  if (source >= 0 && !pm_takes(source, target)) return -1;
   if (pipe(fd)) return -1;
   if (fcntl(fd[0], F_SETFL, O_NONBLOCK) < 0) { close(fd[0]); close(fd[1]); return -1; }
   posix_spawn_file_actions_t fa;
@@ -3275,8 +3362,9 @@ static int pm_start(int source, int target) {
   posix_spawnattr_init(&at);
   posix_spawnattr_setflags(&at, POSIX_SPAWN_CLOEXEC_DEFAULT);
   char num[2] = {(char)('0' + target), 0};
-  char *argv[] = {(char *)PMSET, source < 0 ? "-g" : source ? "-b" : "-c", source < 0 ? "custom" : "powermode",
-                  source < 0 ? NULL : num, NULL}, *envp[] = {NULL};
+  char *argv[] = {(char *)PMSET, source < 0 ? "-g" : source ? "-b" : "-c",
+                  source < 0 ? "custom" : energy_top[source] == 1 ? "lowpowermode" : "powermode", source < 0 ? NULL : num, NULL},
+       *envp[] = {NULL};
   pid_t pid;
   int rc = posix_spawn(&pid, PMSET, &fa, &at, argv, envp);
   posix_spawn_file_actions_destroy(&fa); posix_spawnattr_destroy(&at);
@@ -3342,9 +3430,10 @@ static PmTries pm_tries[2] = {{-1, 0, 0, 0}, {-1, 0, 0, 0}};
 static int kept_error;
 
 // What the first read after a start decided for one source (E02), with why. branch: which rule of energy_observed
-// took it; before: the settings found at start.
+// took it; before: the settings found at start; high: the mode the settings ask for there is High Power, on a source
+// that has none (fit_mode: Automatic in its place).
 enum { OBS_NONE, OBS_RELEASED, OBS_LATER, OBS_REFUSED, OBS_ADOPTED_CALL, OBS_FOLLOWED };
-static void energy_start_line(int i, int cur, int branch, int call, int target, const Settings *before) {
+static void energy_start_line(int i, int cur, int branch, int call, int target, int high, const Settings *before) {
   char why[160];
   int user = before->user_powermode[i], saved = before->saved_powermode[i];
   if (branch == OBS_ADOPTED_CALL)
@@ -3354,6 +3443,9 @@ static void energy_start_line(int i, int cur, int branch, int call, int target, 
   else if (call && target == 1 && before->pending[i] && user == 1)
     snprintf(why, sizeof why, "a call is on: Low Power, the choice made in the app, until it ends");
   else if (call) snprintf(why, sizeof why, "a call is on: %s until it ends", target == 1 ? "Low Power" : "Automatic");
+  else if (high)
+    snprintf(why, sizeof why, "powermode 2 (High Power) is not on this Mac: %s", target < 0 || target == cur ? "Automatic in its place, in effect"
+                                                                                                    : "writing Automatic in its place");
   else if (target < 0) snprintf(why, sizeof why, user >= 0 ? "the choice, in effect" : "no choice made: left as it is");
   else if (target == cur) snprintf(why, sizeof why, "the choice, in effect");
   else if (before->pending[i] && target == user) snprintf(why, sizeof why, "the choice powermode %d was not confirmed before the stop: writing it", target);
@@ -3388,15 +3480,28 @@ static void call_ended(void) {
 // retains its source until we get a usable read-back. The other source can still change externally.
 static void energy_observed(void) {
   static int seen;  // a read was completed since the start
-  int cur[2], next_write = -1, calls[2] = {0, 0};
-  parse_powermode(pm.output, cur);
+  static int top_said[2] = {-1, -1};  // the kind of each source the log last named
+  int cur[2], top[2], next_write = -1, calls[2] = {0, 0};
+  parse_powermode(pm.output, cur, top);
+  for (int i = 0; i < 2; i++) {
+    // The kind of source, kept only with a mode read: a powermode line without a value it takes is no mode at all.
+    // The settings are not touched here: a 2 on a source without High Power stays on disk (planned_mode).
+    energy_top[i] = cur[i] < 0 ? -1 : top[i];
+    // Which key this source has, once known, and again only if it changes: a Mac with High Power, the usual case, says
+    // nothing new at start.
+    if (energy_top[i] > 0 && energy_top[i] != top_said[i] && (energy_top[i] == 1 || top_said[i] > 0)) {
+      if (energy_top[i] == 1) logf_("power mode (%s): this Mac has no High Power: lowpowermode, Automatic or Low Power", source_name[i]);
+      else logf_("power mode (%s): this Mac has High Power: powermode, Automatic, Low Power or High Power", source_name[i]);
+    }
+    if (energy_top[i] > 0) top_said[i] = energy_top[i];
+  }
   Settings before = settings;
   for (int i = 0; i < 2; i++) {
-    int call = quiet.active && i == cur_battery && !energy_yield[i];
-    int target = desired_mode(&settings, i, call, cur[i], quiet.low);
+    int call = quiet.active && i == cur_battery && !energy_yield[i], kind = energy_top[i];
+    // Every comparison with macOS below uses the planned mode: a 2 where there is no High Power counts as Automatic
+    int target = planned_mode(&settings, i, call, cur[i], quiet.low, kind);
     int own = verifying[i] >= 0, later = 0, branch = OBS_NONE;
-    energy_absent[i] = cur[i] < 0;
-    if (energy_absent[i]) {
+    if (kind < 0) {
       if (target >= 0 && !*pass_error) snprintf(pass_error, sizeof pass_error, "no powermode for %s", source_name[i]);
       energy_cur[i] = -1;
       energy_pending[i] = target;
@@ -3422,7 +3527,7 @@ static void energy_observed(void) {
         settings.user_powermode[i] = settings.saved_powermode[i] >= 0 ? settings.saved_powermode[i] : cur[i];
       } else energy_refused[i] = 1;
     } else if (!own && (!call || !seen) && last_call_mode[i] < 0 && settings.saved_powermode[i] >= 0 &&
-               !call_left(&settings, i, cur[i]) && cur[i] != settings.saved_powermode[i]) {
+               !call_left(&settings, i, cur[i]) && cur[i] != fit_mode(settings.saved_powermode[i], kind)) {
       // A mode is still saved from a call, and macOS has neither it nor a mode of the call (Automatic, or the Low Power
       // recorded in call_powermode): the daemon died during the call and somebody chose this mode since. It stays, as
       // the choice (it used to be written over).
@@ -3430,13 +3535,19 @@ static void energy_observed(void) {
       settings.user_powermode[i] = cur[i]; branch = OBS_ADOPTED_CALL;
       logf_("power mode (%s): changed outside fancurve to powermode %d: left as it is", source_name[i], cur[i]);
     } else if (!own && !settings.pending[i] && settings.saved_powermode[i] < 0 && last_call_mode[i] < 0 &&
-               settings.user_powermode[i] >= 0 && settings.user_powermode[i] != cur[i]) {
+               settings.user_powermode[i] >= 0 && fit_mode(settings.user_powermode[i], kind) != cur[i]) {
       settings.user_powermode[i] = cur[i];  // System Settings, including changes while the daemon was stopped
       branch = OBS_FOLLOWED;
     }
     verifying[i] = -1; timed_out[i] = 0;
     energy_cur[i] = cur[i]; last_call_mode[i] = call ? cur[i] : -1; calls[i] = call;
-    target = desired_mode(&settings, i, call, cur[i], quiet.low);
+    int raw = desired_mode(&settings, i, call, cur[i], quiet.low);
+    target = fit_mode(raw, kind);
+    // High Power planned as Automatic (fit_mode) because this source has none. A choice of it still waiting says so, in
+    // the words the app has for this ("This Mac has no High Power Mode."), and is then settled as Automatic.
+    int high = kind == 1 && (raw == 2 || (raw < 0 && !call && settings.user_powermode[i] == 2));
+    if (!call && kind == 1 && raw == 2 && settings.pending[i] && settings.user_powermode[i] == 2 && !*pass_error)
+      snprintf(pass_error, sizeof pass_error, "no high power on %s", source_name[i]);
     if (call && target != cur[i] && settings.saved_powermode[i] < 0) settings.saved_powermode[i] = cur[i];
     // Saved with the mode found, before pmset is run: a restart must know the call's Low Power for its own.
     if (call && settings.saved_powermode[i] >= 0) settings.call_powermode[i] = target;
@@ -3455,7 +3566,7 @@ static void energy_observed(void) {
       snprintf(pass_error, sizeof pass_error, "pmset timed out");
       kept_error = 1;
     }
-    if (!seen) energy_start_line(i, cur[i], branch, call, target, &before);
+    if (!seen) energy_start_line(i, cur[i], branch, call, target, high, &before);
   }
   seen = 1;
   if ((energy_settings_dirty || memcmp(&before, &settings, sizeof settings)) && settings_save()) {
@@ -3465,8 +3576,11 @@ static void energy_observed(void) {
     snprintf(pass_error, sizeof pass_error, "cannot save settings");
   } else {
     energy_settings_dirty = 0;
-    if (next_write >= 0) {
-      int mode = energy_pending[next_write], w = next_write;
+    int mode = next_write >= 0 ? energy_pending[next_write] : -1, w = next_write;
+    if (w >= 0 && !pm_takes(w, mode)) {
+      // A mode this source's key does not take is never handed to pmset: it did not fail, it was not run.
+      snprintf(pass_error, sizeof pass_error, energy_top[w] > 0 ? "no high power on %s" : "no powermode for %s", source_name[w]);
+    } else if (w >= 0) {
       // The first attempt at a mode; the ones after a timeout are counted, and said when the run ends. A call's write,
       // and the one that puts a source back after a call, also say so in words.
       if (pm_tries_write(&pm_tries[w], mode, mono())) {
@@ -3476,7 +3590,8 @@ static void energy_observed(void) {
           logf_("quiet: power mode (%s) from %s to %s until quiet ends", source_name[w], MODE_NAME[cur[w]], MODE_NAME[mode]);
         else if (settings.saved_powermode[w] >= 0)
           logf_("quiet: power mode (%s) back to %s, %s", source_name[w], MODE_NAME[mode],
-                settings.pending[w] && settings.user_powermode[w] == mode ? "the choice made meanwhile" : "the mode before quiet");
+                settings.pending[w] && fit_mode(settings.user_powermode[w], energy_top[w]) == mode ? "the choice made meanwhile"
+                                                                                                    : "the mode before quiet");
         logf_("power mode (%s): powermode %d, was %d", source_name[w], mode, cur[w]);
       }
       if (pm_start(next_write, mode)) snprintf(pass_error, sizeof pass_error, "pmset failed");
@@ -3878,7 +3993,7 @@ static int cycle(void) {
   if (!nfans) act = ACT_APPLE;  // nothing to put at maximum
   int hush = quiet_rules(quiet.active, dark_wake, act, c != NULL, manual.active);
   // Quiet's Low Power step, on the source the call holds, when it changes the call's mode there (quiet_low_due).
-  if (quiet_low_due(&quiet, dark_wake, t, !warming(&ctl), ctl.avg) && !energy_yield[cur_battery] && !energy_absent[cur_battery] &&
+  if (quiet_low_due(&quiet, dark_wake, t, !warming(&ctl), ctl.avg) && !energy_yield[cur_battery] && energy_top[cur_battery] >= 0 &&
       !call_mode(&settings, cur_battery, energy_cur[cur_battery], 0)) {
     quiet.low = 1; quiet.low_wall = wall(); energy_due = 1;
     if (t >= QUIET_LOW_READ) logf_("quiet: reading %.1f °C (%s, %.0f °C or more): Low Power until quiet ends", t, which, QUIET_LOW_READ);
@@ -4248,6 +4363,13 @@ static void client_say(Client *c, const char *a, const char *b) {
   client_reply(c, text);
 }
 
+// "energy-mode" asks for source i and the last completed read found a mode there that it can take: not on a source
+// with no mode, nor High Power where there is only lowpowermode. Before the first read nothing is known: it waits.
+static int energy_asks(const Command *c, int i) { return c->source == 2 || c->source == i; }
+static int energy_takes(const Command *c, int i) {
+  return energy_asks(c, i) && energy_top[i] >= 0 && (!energy_top[i] || c->mode <= energy_top[i]);
+}
+
 // With smc_lock. The fans are moved by the cycle that starts right after. NULL, or the error to reply: a setting
 // that cannot be saved is not changed in memory either, otherwise on restart the previous one would come back.
 static const char *command(const Command *c) {
@@ -4281,16 +4403,18 @@ static const char *command(const Command *c) {
     break;
   case CMD_ENERGY: {
     Settings old = settings;
-    int any = 0;
+    int any = 0, high = 0;
     for (int i = 0; i < 2; i++) {
-      if ((c->source != 2 && c->source != i) || energy_absent[i]) continue;
+      if (!energy_takes(c, i)) { high |= energy_asks(c, i) && energy_top[i] > 0; continue; }
       settings.user_powermode[i] = c->mode;
       settings.pending[i] = any = 1;
     }
-    if (!any) return "no powermode";
+    // Skipped like a source with no mode, refused when no requested source takes it. One that came in before the first
+    // read stays in the settings and is planned as Automatic there (planned_mode).
+    if (!any) return high ? "no high power" : "no powermode";
     if (settings_save()) { settings = old; return "cannot save settings"; }
     for (int i = 0; i < 2; i++) {
-      if ((c->source != 2 && c->source != i) || energy_absent[i]) continue;
+      if (!energy_takes(c, i)) continue;
       int call = quiet.active && i == cur_battery && !energy_yield[i];
       // During quiet the choice is for after the call (a choice of Low Power also holds during it, call_mode). Only
       // advertise the call's mode as pending when the current reading or an outstanding write still needs reconciliation.

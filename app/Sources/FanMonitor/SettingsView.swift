@@ -245,7 +245,7 @@ extension SettingsView {
                     .padding(.vertical, energy.caption == nil ? 0 : 8)
                     Spacer(minLength: 0)
                     Menu {
-                        ForEach(0..<3, id: \.self) { mode in
+                        ForEach(energy.modes, id: \.self) { mode in
                             Toggle(EnergyRow.name(mode), isOn: Binding(get: { mode == energy.choice }, set: { _ in actions.setEnergyMode(energy.source, mode) }))
                         }
                     } label: {

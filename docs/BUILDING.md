@@ -72,7 +72,8 @@ sudo ./uninstall.sh
 It stops the service and at once puts the fans back in automatic (`fans auto`), whatever happens next. Then it puts
 back the energy mode if `fancurve` had changed it and could not put it back itself (the mode you chose in Settings,
 if any, else the one it found), reading it back to check, and removes the programs, the service, the log rotation, the
-settings and the history. If the energy mode cannot be put back it stops before removing anything: run it again. If
+settings and the history. On a Mac without High Power it writes `lowpowermode`, as `fancurve` does, and Automatic
+where High Power was saved or chosen. If the energy mode cannot be put back it stops before removing anything: run it again. If
 the fans do not read as automatic it says that too, and exits with an error. It does not touch a service installed
 by the app, nor the settings and the history when nothing of `install.sh` is on the Mac. The logs stay in
 `/var/log/fancurve.log*`, and the lock file `/var/run/fancurve.lock` stays too (removing it would let a second copy

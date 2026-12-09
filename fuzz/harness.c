@@ -258,7 +258,8 @@ static uint32_t state_hash(void) {
   return fz_hash((const uint8_t *)&v, sizeof v);
 }
 // The daemon as it is right after start on a Mac with two fans, with nobody connected. variant picks the states in
-// which a valid command is refused: bit 0 max cooling, bit 1 no fans, bit 2 power mode unknown.
+// which a valid command is refused: bit 0 max cooling, bit 1 no fans, bit 2 power mode unknown, bit 4 a Mac without
+// High Power (only lowpowermode: energy-mode 2 is refused). Otherwise the last read found powermode on both sources.
 static void fz_reset(unsigned variant) {
   for (int i = 0; i < NCLIENTS; i++) {
     if (clients[i].fd >= FZ_FD0) free(clients[i].out);
@@ -279,8 +280,8 @@ static void fz_reset(unsigned variant) {
   start(&ctl, &MODERATE, fz_now);
   ctl.emergency = variant & 1;
   nfans = variant & 2 ? 0 : 2;
-  energy_absent[0] = energy_absent[1] = (variant & 4) != 0;
-  energy_cur[0] = energy_cur[1] = energy_absent[0] || (variant & 8) ? -1 : 0;
+  energy_top[0] = energy_top[1] = variant & 4 ? -1 : variant & 16 ? 1 : 2;  // what the last read found
+  energy_cur[0] = energy_cur[1] = (variant & 4) || (variant & 8) ? -1 : 0;
   energy_yield[0] = energy_yield[1] = 0;
   cur_profile = -1; cur_battery = 0; dark_wake = 0; energy_due = 0;
 }
@@ -472,7 +473,7 @@ static int line_once(const uint8_t *d, size_t n, int uid, uint32_t split, unsign
 static void t_line(const uint8_t *d, size_t n) {
   char whole[64], pieces[64], app[64], stranger[64];
   uint32_t s_whole, s_pieces, s_app, s_stranger, h = fz_hash(d, n);
-  unsigned variant = h % 16 < 3 ? 1u << (h % 16) : 0;
+  unsigned variant = h % 16 < 3 ? 1u << (h % 16) : h % 16 == 3 ? 16 : 0;
   if (n > 600) n = 600;
   const uint8_t *nl = memchr(d, '\n', n);
   check_command(d, nl ? (size_t)(nl - d) : n);
@@ -483,6 +484,17 @@ static void t_line(const uint8_t *d, size_t n) {
   // How the bytes were cut must not matter, unless something follows the newline (then the pieces decide what was seen).
   if ((!nl || nl + 1 == d + n) && (strcmp(whole, pieces) || s_whole != s_pieces)) fz_fail("whole: %s in pieces: %s", whole, pieces);
   if (strcmp(whole, app) || s_whole != s_app) fz_fail("root: %s the app: %s", whole, app);
+  // A Mac without High Power (9 Dec 2026), whatever the hash picked above, straight to the command (the socket runs
+  // reach this state through the hash and the sock target): High Power is refused with "no high power" and changes
+  // nothing, Automatic and Low Power are queued as on any Mac.
+  Command ec;
+  if (!parse_command((const char *)d, nl ? (size_t)(nl - d) : n, &ec) && ec.kind == CMD_ENERGY) {
+    fz_reset(16);
+    uint32_t start = state_hash();
+    const char *why = command(&ec);
+    if (ec.mode == 2 && (!why || strcmp(why, "no high power") || state_hash() != start)) fz_fail("energy-mode 2 without High Power: %s", why ? why : "ok");
+    if (ec.mode < 2 && why) fz_fail("energy-mode %d without High Power: %s", ec.mode, why);
+  }
 }
 
 // --- sock -------------------------------------------------------------------------------------------------------
@@ -500,11 +512,12 @@ static void t_line(const uint8_t *d, size_t n) {
 //     2 client x answers its challenge, once              3 client x%8 sends the answer to the challenge of client x/8
 //     4 the stranger's process behind client x execs Fan Monitor
 //     5 that Fan Monitor writes a line of its log into the socket of client x
-// The last byte: bits 5-7 the daemon's state (fz_reset); bit 4 = after the script the signature worker answers, else it hangs.
+// The last byte: bits 5-7 the daemon's state (fz_reset); bit 3 a Mac without High Power (fz_reset's bit 4); bit 4 =
+// after the script the signature worker answers, else it hangs.
 static void t_sock(const uint8_t *d, size_t n) {
   int strangers_only = 1, changed = 0;
   long live = fz_live;
-  fz_reset(n ? d[n - 1] >> 5 : 0);
+  fz_reset(n ? (unsigned)(d[n - 1] >> 5) | (d[n - 1] & 8 ? 16u : 0u) : 0);
   uint32_t before = state_hash();
   for (size_t i = 0; i < n; i++) {
     int op = d[i] & 7, a = d[i] >> 3, who = fz_nconn ? a % fz_nconn : -1;
@@ -703,9 +716,16 @@ static void t_procs(const uint8_t *d, size_t n) {
 static void t_text(const uint8_t *d, size_t n) {
   char *text = malloc(n + 1), again[512];
   memcpy(text, d, n); text[n] = 0;
-  int mode[2] = {7, 7};
-  parse_powermode(text, mode);
-  for (int i = 0; i < 2; i++) if (mode[i] < -1 || mode[i] > 2) fz_fail("powermode %d", mode[i]);
+  int mode[2] = {7, 7}, top[2] = {7, 7};
+  parse_powermode(text, mode, top);
+  for (int i = 0; i < 2; i++) {
+    if (mode[i] < -1 || mode[i] > 2) fz_fail("powermode %d", mode[i]);
+    // top says the key pmset writes with: 2 powermode, 1 lowpowermode (no High Power), -1 neither. A mode read is one
+    // its key takes: never a 2 to write with lowpowermode, and never lowpowermode's where there is a powermode line (top 2
+    // with no mode read: unknown).
+    if (top[i] != -1 && top[i] != 1 && top[i] != 2) fz_fail("top %d", top[i]);
+    if ((mode[i] >= 0 && top[i] < 0) || (top[i] == 1 && mode[i] < 0) || mode[i] > top[i]) fz_fail("mode %d with top %d", mode[i], top[i]);
+  }
   Settings a, b;
   settings_parse(text, &a);
   for (int i = 0; i < 2; i++)
@@ -756,7 +776,7 @@ const char *const fz_targets[] = {"line", "sock", "procs", "text", "ring", NULL}
 const char *const fz_dict[] = {
   "profile", "manual", "auto", "keep-awake", "quiet", "energy-mode", "procs", "ac", "battery", "all", "on", "off", " ", "\n",
   "low-power", "apple", "high-power", "moderate", "aggressive", "0", "1", "2", "30", "100", "600", "601", "86400", "86401", "00",
-  "AC Power:\n", "Battery Power:\n", " powermode ", "profile_ac=", "profile_battery=", "keep_awake=", "saved_powermode_ac=",
+  "AC Power:\n", "Battery Power:\n", " powermode ", " lowpowermode ", "profile_ac=", "profile_battery=", "keep_awake=", "saved_powermode_ac=",
   "saved_powermode_battery=", "user_powermode_ac=", "user_powermode_battery=", "-1", "=", "java", "\t", "|",
   "GradleDaemon", "KotlinCompileDaemon", "/.local/share/claude/versions/", "2.1.334", "\"", "\\", "\x7f", "\xc3\xa8", "\xff", "\xed\xa0\x80",
   "FT5S", "FTEV", "FTP1", "\x01", "\x18", "response ", "challenge ", "0123456789abcdef", NULL};
