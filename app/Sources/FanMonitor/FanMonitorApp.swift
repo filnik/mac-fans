@@ -19,6 +19,7 @@ private struct PanelHost: View {
     let crashes: CrashOffers
     let guardian: GuardController
     let language: LanguageController
+    let loginItem: LoginItemController
     var body: some View {
         var actions = store.actions
         actions.donate = { donation.answer($0) }
@@ -35,11 +36,14 @@ private struct PanelHost: View {
         actions.setCommandScope = { guardian.setScope($0) }
         actions.setRunaway = { guardian.set($0, $1) }
         actions.setLanguage = { language.select($0) }
+        actions.toggleOpenAtLogin = { Task { await loginItem.toggle() } }
+        actions.openLoginItems = { loginItem.openLoginItems() }
+        actions.refreshLoginItem = { Task { await loginItem.refresh() } }
         return PanelView(
             model: store.model, history: store.history, data: store.data, sheet: store.sheet, donation: donation.showing,
             notice: store.notice, service: service.model(running: store.model.link != .notRunning, outdated: store.model.link.isOld), report: report.sheet,
             crashOffer: crashes.showing != nil,
-            runaway: guardian.settings, language: language.setting, updates: updates.settings, actions: actions)
+            runaway: guardian.settings, language: language.setting, updates: updates.settings, loginItem: loginItem.status, actions: actions)
     }
 }
 
@@ -62,18 +66,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var offerAtLaunch = true
     private let guardian = GuardController()
     private let language = LanguageController()
+    private let loginItem = LoginItemController()
     private var item: NSStatusItem!
     private var panel: PanelWindow?
     private var outsideClicks: Any?
     private var appearance: NSKeyValueObservation?
     private var wake: (any NSObjectProtocol)?
     private var sleep: (any NSObjectProtocol)?
+    private var active: (any NSObjectProtocol)?
+    private let launched = ContinuousClock.now
+    /// macOS opened this copy as a login item.
+    private var atLogin = false
     /// What the menu bar shows now. Setting the title makes AppKit announce `effectiveAppearance` again even when it
     /// did not change: without this check the observer and `updateStatusItem` call each other forever (a full core,
     /// about 5 W).
     private var shown: (state: MenuBarState, dark: Bool)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // The open event is current here, not in applicationWillFinishLaunching.
+        atLogin = LoginItemDefault.launchedAsLoginItem(NSAppleEventManager.shared().currentAppleEvent)
         if handOverToEarlierCopy() { return }
         NSApp.setActivationPolicy(.accessory)
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -83,7 +94,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             Task { @MainActor in self?.updateStatusItem() }
         }
         updates.start()
-        service.installAtFirstLaunch(developerID: SparkleController.isDistribution())
+        let developerID = SparkleController.isDistribution()
+        let firstInstall = service.installAtFirstLaunch(developerID: developerID)
+        Task { [loginItem, service, atLogin] in
+            _ = await firstInstall?.value
+            await LoginItemDefault.settle(busy: { service.activity != nil }, sleep: { try? await Task.sleep(for: $0) })
+            await loginItem.applyDefaultOnce(allowed: developerID && FanService.canInstall(), atLogin: atLogin)
+        }
+        service.removed = { [loginItem] in _ = Task { await loginItem.serviceRemoved() } }
+        active = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [loginItem] _ in
+            MainActor.assumeIsolated { _ = Task { await loginItem.refresh() } }
+        }
         store.onChange = { [weak self] in
             self?.updateStatusItem()
             self?.offerStartupCrash()
@@ -148,8 +171,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     /// Fan Monitor opened again (from Finder, Spotlight or a second copy): it has no window, so it shows its panel.
+    /// Not right after launch: a second login item for the same app arrives as a reopen.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if item != nil, panel?.isVisible != true { showPanel() }
+        let shows = SingleInstance.reopenShowsPanel(since: ContinuousClock.now - launched)
+        if !shows { AppLog.launch.notice("reopen right after launch: panel not shown") }
+        if shows, item != nil, panel?.isVisible != true { showPanel() }
         return false
     }
 
@@ -302,7 +328,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         panel.onCancel = { [weak self] in self?.closePanel() }
         let host = NSHostingView(rootView: PanelHost(
             store: store, donation: donation, updates: updates, closePanel: { [weak self] in self?.closePanel() },
-            service: service, report: report, crashes: crashes, guardian: guardian, language: language))
+            service: service, report: report, crashes: crashes, guardian: guardian, language: language, loginItem: loginItem))
         host.sizingOptions = []
         panel.contentView = host
         return panel

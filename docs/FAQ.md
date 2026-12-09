@@ -14,6 +14,7 @@ Each entry is titled by what you see. Back to the [documentation](README.md).
 - [The fans run after sleep, or with the lid closed](#the-fans-run-after-sleep-or-with-the-lid-closed)
 - [macOS says Fan Monitor is damaged or can't be checked](#macos-says-fan-monitor-is-damaged-or-cant-be-checked)
 - [Opening Fan Monitor again shows no window, or I see two icons](#opening-fan-monitor-again-shows-no-window-or-i-see-two-icons)
+- [Fan Monitor doesn't open at login](#fan-monitor-doesnt-open-at-login)
 - [The language doesn't change](#the-language-doesnt-change)
 - [How do I uninstall everything?](#how-do-i-uninstall-everything)
 - [Do my settings survive an update or a reinstall?](#do-my-settings-survive-an-update-or-a-reinstall)
@@ -158,6 +159,19 @@ and quits.
 
 **Solution:** click the temperature in the menu bar. If two temperatures show, quit both with **Quit** (⌘Q) in the
 panel and open the copy in Applications.
+
+## Fan Monitor doesn't open at login
+
+The fan service starts with the Mac, but the app is a login item of its own. It is on by default, once; after
+that, turning it off in the app or in System Settings keeps it off. **Remove** turns it off too. Without the app,
+the menu bar shows no temperature and nothing quiets the fans during calls, stops runaway commands or installs
+updates.
+
+**Solution:** **Settings › General › Startup › Open at login**. If **Login Items…** shows next to it, press it and
+turn Fan Monitor on under **Open at Login** in **System Settings › General › Login Items & Extensions** (on macOS
+14, **Login Items**). If the switch is greyed, move Fan Monitor to the Applications folder and open it from there.
+If you added Fan Monitor there by hand with **+** and it now shows twice, remove one of the two under **Open at
+Login**.
 
 ## The language doesn't change
 

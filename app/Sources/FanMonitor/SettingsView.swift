@@ -7,6 +7,8 @@ struct SettingsView: View {
     var runaway = GuardSettings()
     var language = LanguageSetting()
     var updates = UpdateSettings()
+    /// The previews show the default.
+    var loginItem = LoginItemStatus.on
     var tab = SettingsTab.general
     let t: Theme
     let actions: PanelActions
@@ -17,6 +19,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 22) {
             ForEach(tab.sections, id: \.self) { item in
                 switch item {
+                case .openAtLogin: openAtLoginSection
                 case .language: languageSection
                 case .sleep: sleepSection
                 case .calls: callsSection
@@ -172,6 +175,44 @@ struct SettingsView: View {
 }
 
 extension SettingsView {
+    static var openAtLoginTitle: String { String(localized: "Open at login") }
+
+    /// The switch reads what macOS has now, which System Settings can change too.
+    var openAtLoginSection: some View {
+        section("Startup") {
+            row(height: 44) {
+                Text(Self.openAtLoginTitle).font(.ui(13)).foregroundStyle(loginItem.changeable ? t.fg : t.fg3)
+                Spacer(minLength: 0)
+                if loginItem == .needsApproval {
+                    Button(action: actions.openLoginItems) {
+                        Text(String(localized: "Login Items…")).font(.ui(12, .semibold)).foregroundStyle(.white)
+                            .fixedSize()
+                            .padding(.horizontal, 10)
+                            .frame(height: 24)
+                            .background(t.manualButton, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                SettingsSwitch(on: loginItem == .on, label: Self.openAtLoginTitle, disabled: !loginItem.changeable, t: t) {
+                    actions.toggleOpenAtLogin()
+                }
+            }
+        } note: {
+            switch loginItem {
+            case .on, .off:
+                String(localized: "The fan service runs either way. Without Fan Monitor open, nothing quiets the fans during calls, stops runaway commands or installs updates.")
+            case .needsApproval:
+                String(localized: "Turn Fan Monitor on under Open at Login in System Settings › General › Login Items & Extensions.")
+            case .unavailable:
+                String(localized: "This build isn’t an app macOS can open at login.")
+            case .notInApplications:
+                String(localized: "Move Fan Monitor to the Applications folder to open it at login.")
+            }
+        }
+        .onAppear(perform: actions.refreshLoginItem)
+    }
+
     /// The popup's 1 €, any time: the same PayPal page, and the popup waits six months again.
     var donationsSection: some View {
         section("Donations") {

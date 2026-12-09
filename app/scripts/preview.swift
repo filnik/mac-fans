@@ -673,6 +673,7 @@ enum Preview {
             name: "history-10min-hover-power-nap", model: working, tab: .history, preset: PanelPreset(historyHover: 0.62),
             data: PanelData(rings: nap, processes: Preview.processes)))
 
+        let loginStates: [(String, LoginItemStatus)] = [("on", .on), ("off", .off), ("approval", .needsApproval), ("unavailable", .unavailable), ("outside", .notInApplications)]
         let removalStates = services.filter { $0.0.hasPrefix("remov") }
         let sampleUpdates = UpdateSettings(available: true, canCheck: true, version: AppVersion(version: "0.1.0", build: 1))
         for scheme in [ColorScheme.light, .dark] {
@@ -693,10 +694,11 @@ enum Preview {
             let t = Theme.of(scheme)
             func whole(
                 _ name: String, _ tab: SettingsTab, model: PanelModel? = nil, service: ServiceModel = .hidden, runaway: GuardSettings = GuardSettings(),
-                language: LanguageSetting = LanguageSetting()
+                language: LanguageSetting = LanguageSetting(), loginItem: LoginItemStatus = .on
             ) {
                 let view = SettingsView(
-                    model: (model ?? working).settings, service: service, runaway: runaway, language: language, updates: sampleUpdates, tab: tab, t: t,
+                    model: (model ?? working).settings, service: service, runaway: runaway, language: language, updates: sampleUpdates, loginItem: loginItem,
+                    tab: tab, t: t,
                     actions: PanelActions())
                     .padding(16).frame(width: PanelView.size.width).background(t.panel)
                 write(render(view, scheme), to: folder.appendingPathComponent("\(name)-\(suffix).png"))
@@ -716,6 +718,7 @@ enum Preview {
             write(render(donations, scheme), to: folder.appendingPathComponent("settings-donations-\(suffix).png"))
             for (name, runaway) in guards { whole("settings-runaway-\(name)", .processes, runaway: runaway) }
             for (name, language) in languages { whole("settings-language-\(name)", .general, language: language) }
+            for (name, status) in loginStates { whole("settings-login-\(name)", .general, loginItem: status) }
             // Remove at work, stopped with its reason, and done with a note: the whole About tab.
             for (name, model, service) in removalStates { whole("settings-whole-service-\(name)", .about, model: model, service: service) }
             for (name, service) in serviceStates { whole("settings-service-\(name)", .about, service: service) }
@@ -726,7 +729,7 @@ enum Preview {
         manualAsking.hand = true
         manualAsking.tone = .blue
         write(menuBar([overview[1].1.menu, asking.menu, manualAsking, quiet.menu]), to: folder.appendingPathComponent("menu-bar-call.png"))
-        print("Rendered \((shots.count + guards.count + languages.count + serviceStates.count + removalStates.count + 6) * 2 + 2) images to \(folder.path)")
+        print("Rendered \((shots.count + guards.count + languages.count + loginStates.count + serviceStates.count + removalStates.count + 6) * 2 + 2) images to \(folder.path)")
     }
 
     // MARK: The documentation's images: readme-images.sh sizes them into docs/img

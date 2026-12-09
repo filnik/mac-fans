@@ -334,6 +334,8 @@ final class ServiceController {
     @ObservationIgnored private var watching: Task<Void, Never>?
     /// Ends a call's quiet in the app as well, so a renewal can't take it again while the service is removed.
     @ObservationIgnored var endQuiet: (@MainActor () -> Void)?
+    /// Remove went through: the app stops opening at login too.
+    @ObservationIgnored var removed: (@MainActor () -> Void)?
 
     func model(running: Bool, outdated: Bool) -> ServiceModel {
         ServiceModel.make(state: state, running: running, outdated: outdated, activity: activity, problem: problem)
@@ -364,10 +366,11 @@ final class ServiceController {
     }
 
     /// At launch: installs the service when FirstLaunchInstall finds nothing against it. `developerID` comes from the
-    /// caller, which knows the signature (SparkleController.isDistribution).
-    func installAtFirstLaunch(developerID: Bool, defaults: UserDefaults = .standard) {
-        guard embedded else { return }
-        Task {
+    /// caller, which knows the signature (SparkleController.isDistribution). The task ends true when it registered.
+    @discardableResult
+    func installAtFirstLaunch(developerID: Bool, defaults: UserDefaults = .standard) -> Task<Bool, Never>? {
+        guard embedded else { return nil }
+        return Task {
             let state = await Self.read()
             let blocker = FirstLaunchInstall.blocker(
                 inApplications: FanService.canInstall(), developerID: developerID, sourceInstall: FanService.isLegacy(),
@@ -375,13 +378,14 @@ final class ServiceController {
             if activity == nil { self.state = state }
             if let blocker {
                 AppLog.service.notice("first launch install skipped: \(blocker.rawValue, privacy: .public)")
-                return
+                return false
             }
-            guard activity == nil else { return }
+            guard activity == nil else { return false }
             AppLog.service.notice("first launch install: begins")
             activity = .installing
             await install()
             await finish()
+            return true
         }
     }
 
@@ -568,6 +572,7 @@ final class ServiceController {
             return
         }
         endQuiet?()
+        removed?()
         activity = .handingBack
         let last = await FanHandback.wait(read: { await SMCReader.shared.handback() })
         ServiceLog.handback(last)

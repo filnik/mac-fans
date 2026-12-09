@@ -5,6 +5,10 @@ import Foundation
 enum SingleInstance {
     /// Passed to the copy a language change starts: it replaces the running one, which quits once it is up.
     static let replacingArgument = "--replaces-running-copy"
+    /// A reopen this soon after launch is a second login item, not the user: the panel stays closed.
+    static let reopenQuiet: Duration = .seconds(10)
+
+    static func reopenShowsPanel(since launch: Duration) -> Bool { launch >= reopenQuiet }
 
     struct Copy: Equatable, Sendable {
         var pid: pid_t

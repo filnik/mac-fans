@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The sections of Settings, each shown in exactly one tab.
 enum SettingsSection: CaseIterable {
-    case language, sleep, calls, profiles, energyMode, runaway, about, fanService, updates, donations, help
+    case openAtLogin, language, sleep, calls, profiles, energyMode, runaway, about, fanService, updates, donations, help
 
     var tab: SettingsTab { SettingsTab.allCases.first { $0.sections.contains(self) } ?? .general }
 }
@@ -18,7 +18,7 @@ enum SettingsTab: String, CaseIterable {
 
     var sections: [SettingsSection] {
         switch self {
-        case .general: [.language, .sleep, .calls]
+        case .general: [.openAtLogin, .language, .sleep, .calls]
         case .energy: [.profiles, .energyMode]
         case .processes: [.runaway]
         case .about: [.about, .fanService, .updates, .donations, .help]

@@ -4766,6 +4766,28 @@
         }
       }
     },
+    "Move Fan Monitor to the Applications folder to open it at login." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bewege Fan Monitor in den Ordner „Programme“, um es beim Anmelden zu öffnen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Déplacez Fan Monitor dans le dossier Applications pour l’ouvrir à la connexion."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sposta Fan Monitor nella cartella Applicazioni per aprirlo al login."
+          }
+        }
+      }
+    },
     "Needs a newer fancurve." : {
       "localizations" : {
         "de" : {
@@ -5465,6 +5487,28 @@
         }
       }
     },
+    "Open at login" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beim Anmelden öffnen"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir à la connexion"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apri al login"
+          }
+        }
+      }
+    },
     "Opens PayPal in your browser" : {
       "localizations" : {
         "de" : {
@@ -5889,10 +5933,10 @@
     "Quiet Fans on" : {
       "comment" : "Menu bar: spoken when quiet is on",
       "localizations" : {
-        "it" : {
+        "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ventole silenziate"
+            "value" : "Lüfter leise gestellt"
           }
         },
         "fr" : {
@@ -5901,10 +5945,10 @@
             "value" : "Ventilateurs en mode calme"
           }
         },
-        "de" : {
+        "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Lüfter leise gestellt"
+            "value" : "Ventole silenziate"
           }
         }
       }
@@ -6884,6 +6928,28 @@
         }
       }
     },
+    "Startup" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Démarrage"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avvio"
+          }
+        }
+      }
+    },
     "Stay Quiet" : {
       "comment" : "Keep the fans quiet after the call, until turned off",
       "localizations" : {
@@ -7302,6 +7368,28 @@
         }
       }
     },
+    "The fan service runs either way. Without Fan Monitor open, nothing quiets the fans during calls, stops runaway commands or installs updates." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Lüfterdienst läuft so oder so. Ist Fan Monitor nicht geöffnet, stellt nichts die Lüfter bei Anrufen leiser, stoppt außer Kontrolle geratene Befehle oder installiert Updates."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le service des ventilateurs tourne dans tous les cas. Sans Fan Monitor ouvert, rien ne calme les ventilateurs pendant les appels, n’arrête les commandes incontrôlées ni n’installe les mises à jour."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il servizio ventole funziona comunque. Se Fan Monitor non è aperto, nessuno silenzia le ventole durante le chiamate, arresta i comandi fuori controllo o installa gli aggiornamenti."
+          }
+        }
+      }
+    },
     "The fan service that is running is older than this app. It comes from a source build: run sudo ./install.sh again to update it." : {
       "localizations" : {
         "de" : {
@@ -7601,6 +7689,28 @@
         }
       }
     },
+    "This build isn’t an app macOS can open at login." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Build ist keine App, die macOS beim Anmelden öffnen kann."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette version n’est pas une app que macOS peut ouvrir à la connexion."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questa build non è un’app che macOS può aprire al login."
+          }
+        }
+      }
+    },
     "This build of Fan Monitor is not authorized to change settings." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7714,6 +7824,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Totale %@"
+          }
+        }
+      }
+    },
+    "Turn Fan Monitor on under Open at Login in System Settings › General › Login Items & Extensions." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aktiviere Fan Monitor unter „Beim Anmelden öffnen“ in Systemeinstellungen › Allgemein › Anmeldeobjekte & Erweiterungen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Activez Fan Monitor sous Ouvrir à la connexion, dans Réglages Système › Général › Ouverture et extensions."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Attiva Fan Monitor in Apri al login, in Impostazioni di Sistema › Generali › Elementi login ed estensioni."
           }
         }
       }

@@ -17,7 +17,7 @@ A menu bar fan control for Apple Silicon Macs: the fans start earlier than macOS
 1. Download `Fan-Monitor-<version>.dmg` from [GitHub Releases](https://github.com/filnik/mac-fans/releases/latest),
    open it and drag **Fan Monitor** to Applications. It is signed with a Developer ID and notarized by Apple.
 2. Open Fan Monitor from Applications. The chip temperature appears in the menu bar, and the app registers its fan
-   service by itself.
+   service by itself. From then on it opens at login (**Settings › General › Open at login**).
 3. macOS shows **Background item added**. Turn Fan Monitor on in **System Settings › General › Login Items &
    Extensions** (on macOS 14, **Login Items**); it takes an administrator. Until then the panel says **Waiting for
    approval**, and its **Login Items…** button opens that page.

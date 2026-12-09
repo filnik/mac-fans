@@ -13,15 +13,25 @@ Where each choice is kept matters when you update or remove the app: the service
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../img/settings-general-dark.png">
-  <img src="../img/settings-general-light.png" width="400" alt="Settings, General tab: Language set to System, Keep the Mac awake while it's hot switched on, and Quiet the fans during calls set to Ask">
+  <img src="../img/settings-general-light.png" width="400" alt="Settings, General tab: Open at login switched on, Language set to System, Keep the Mac awake while it's hot switched on, and Quiet the fans during calls set to Ask">
 </picture>
 
 | Section | Control | Choices | Default | Kept by |
 |---|---|---|---|---|
+| **Startup** | **Open at login** | on, off | on | macOS (Login Items) |
 | **Language** | **Fan Monitor** | **System**, English, Italiano, Français, Deutsch | **System** | the app |
 | **Sleep** | **Keep the Mac awake while it's hot** | on, off | on | the service |
 | **During calls** | **Quiet the fans** | **Ask**, **Always**, **Off** | **Ask** | the app |
 
+- **Open at login** opens Fan Monitor when you log in. It is on by default: the first launch of the first version
+  with this switch turns it on once, for new installs and updates alike, if it is the Developer ID release in
+  Applications. After that only you change it. The switch shows what macOS has, so turning Fan Monitor off in
+  **System Settings › General › Login Items & Extensions** turns it off here too, and it stays off. The fan service
+  starts with the Mac either way; without the app open, the menu bar shows no temperature and nothing quiets the fans
+  during calls, stops runaway commands or installs updates. **Login Items…** appears while macOS waits for you to
+  turn Fan Monitor on there; the switch then turns it off. **Remove** in **Settings › About** turns it off too, and
+  the default never turns it back on. Outside Applications, from the disk image or Downloads, the switch is off and
+  greyed, with *Move Fan Monitor to the Applications folder to open it at login.*
 - **Language**: Fan Monitor restarts to change language. **System** follows the Mac's languages, as the per-app
   language in System Settings does.
 - **Keep the Mac awake while it's hot**: see [keep awake](behaviours.md#keep-the-mac-awake-while-its-hot).

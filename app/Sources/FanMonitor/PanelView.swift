@@ -49,6 +49,9 @@ struct PanelActions {
     var setUpdateNotice: (Bool) -> Void = { _ in }
     var checkForUpdates: () -> Void = {}
     var setLanguage: (AppLanguage) -> Void = { _ in }
+    var toggleOpenAtLogin: () -> Void = {}
+    var openLoginItems: () -> Void = {}
+    var refreshLoginItem: () -> Void = {}
 }
 
 /// Where each tab starts: the defaults for the app, anything else for the preview renders.
@@ -89,6 +92,7 @@ struct PanelView: View {
     var runaway = GuardSettings()
     var language = LanguageSetting()
     var updates = UpdateSettings()
+    var loginItem = LoginItemStatus.on
     var actions = PanelActions()
     var preset = PanelPreset()
     @State var tab = PanelTab.overview
@@ -122,7 +126,8 @@ struct PanelView: View {
                     // Its notes grow with what went wrong: past the panel's height it scrolls, the scroller in the margin.
                     ScrollView {
                         SettingsView(
-                            model: model.settings, service: service, runaway: runaway, language: language, updates: updates, tab: settingsTab, t: t,
+                            model: model.settings, service: service, runaway: runaway, language: language, updates: updates, loginItem: loginItem,
+                            tab: settingsTab, t: t,
                             actions: actions)
                             .padding(.horizontal, 16).padding(.bottom, 16)
                     }

@@ -76,8 +76,8 @@ seconds.** The app then checks both results and tells you when something is off:
   speed, restart the Mac.
 - **Removed. Check the energy mode in System Settings › Battery.** `fancurve` could not confirm the final mode.
 
-Remove leaves the settings, the history and the logs on disk, and from then on the app does not install the service
-by itself again. To delete everything, see the [FAQ](../FAQ.md#how-do-i-uninstall-everything).
+Remove also turns off **Open at login** in **Settings › General**. It leaves the settings, the history and the logs
+on disk, and from then on the app does not install the service by itself again. To delete everything, see the [FAQ](../FAQ.md#how-do-i-uninstall-everything).
 
 ## When the service stops
 
