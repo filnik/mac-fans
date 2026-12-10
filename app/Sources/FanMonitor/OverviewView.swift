@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct OverviewView: View {
@@ -11,6 +12,7 @@ struct OverviewView: View {
     var openSettings: () -> Void = {}
     /// The slider's value while the pointer holds it, and until fancurve confirms it.
     @State private var pending: Int?
+    @Environment(\.displayScale) private var scale
     /// Quiet Fans as last switched, until the model shows it.
     @State private var pendingQuiet: Bool?
 
@@ -338,11 +340,12 @@ struct OverviewView: View {
     }
 
     private func fans(scrolling: Bool) -> some View {
-        VStack(spacing: 0) {
-            row(height: nil) {
+        let columns = FanColumns(model.fans, scale: scale)
+        return VStack(spacing: 0) {
+            row(height: nil, columns) {
                 Text("Fan")
             } rpm: {
-                Text("Min — \(Text("Current").fontWeight(.semibold).foregroundStyle(t.fg)) — Max rpm")
+                rpmHeader
             } control: {
                 Text("Control")
             }
@@ -352,31 +355,24 @@ struct OverviewView: View {
             if scrolling {
                 // More fans than the panel has room for: the rows scroll in what is left, and the tabs, the
                 // readings, By hand and the footer stay where they are.
-                ScrollView { fanRows }
+                ScrollView { fanRows(columns) }
                     .frame(minHeight: 40, maxHeight: Double(model.fans.count) * 40.5)
                     .scrollBounceBehavior(.basedOnSize)
                     .scrollIndicatorsFlash(onAppear: true)
             } else {
-                fanRows
+                fanRows(columns)
             }
         }
     }
 
-    private var fanRows: some View {
+    private func fanRows(_ columns: FanColumns) -> some View {
         VStack(spacing: 0) {
             ForEach(model.fans.indices, id: \.self) { index in
                 let fan = model.fans[index]
-                row(height: 40) {
+                row(height: 40, columns) {
                     Text(fan.name).font(.ui(13)).foregroundStyle(t.fg)
                 } rpm: {
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(fan.minimum).foregroundStyle(t.fg2).fixedSize().frame(width: 38, alignment: .trailing)
-                        Text(verbatim: "—").foregroundStyle(t.fg3)
-                        Text(fan.current).fontWeight(.bold).foregroundStyle(t.fg).fixedSize().frame(width: 42, alignment: .trailing)
-                        Text(verbatim: "—").foregroundStyle(t.fg3)
-                        Text(fan.maximum).foregroundStyle(t.fg2).fixedSize().frame(width: 38, alignment: .trailing)
-                    }
-                    .font(.ui(13)).monospacedDigit().lineLimit(1)
+                    numbers(fan, columns)
                 } control: {
                     HStack(spacing: 7) {
                         Circle().fill(fan.dot == .orange ? t.orange : fan.dot == .red ? t.red : fan.dot == .blue ? t.manual : t.ladderGray)
@@ -395,22 +391,67 @@ struct OverviewView: View {
         }
     }
 
+    private var rpmHeader: some View {
+        Text("Min — \(Text("Current").fontWeight(.semibold).foregroundStyle(t.fg)) — Max rpm")
+    }
+
+    private func numbers(_ fan: FanRow, _ columns: FanColumns) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: FanColumns.gap) {
+            Text(fan.minimum).fixedSize().frame(width: columns.minimum, alignment: .trailing).foregroundStyle(t.fg2)
+            Text(verbatim: "—").foregroundStyle(t.fg3)
+            Text(fan.current).fontWeight(.bold).fixedSize().frame(width: columns.current, alignment: .trailing).foregroundStyle(t.fg)
+            Text(verbatim: "—").foregroundStyle(t.fg3)
+            Text(fan.maximum).fixedSize().frame(width: columns.maximum, alignment: .trailing).foregroundStyle(t.fg2)
+        }
+        .font(.ui(13)).monospacedDigit().lineLimit(1)
+    }
+
     private func row(
-        height: CGFloat?, @ViewBuilder name: () -> some View, @ViewBuilder rpm: () -> some View,
+        height: CGFloat?, _ columns: FanColumns, @ViewBuilder name: () -> some View, @ViewBuilder rpm: () -> some View,
         @ViewBuilder control: () -> some View
     ) -> some View {
         HStack(spacing: 12) {
-            // As wide as the longest fan name, so the rows line up whatever the language.
-            ZStack(alignment: .leading) {
-                ForEach(model.fans.indices, id: \.self) { Text(model.fans[$0].name).font(.ui(13)).fixedSize().frame(height: 0).hidden() }
-                Color.clear.frame(width: 44, height: 0)
-                name()
-            }
-            .fixedSize()
-            rpm().frame(width: 164, alignment: .leading)
+            name().fixedSize().frame(width: columns.name, alignment: .leading)
+            rpm().fixedSize().frame(width: columns.rpm, alignment: .leading)
             control().frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(minHeight: height)
+    }
+}
+
+/// The fan table's column widths, worked out once for all the rows from the words and numbers they show, in the fonts the
+/// table draws them in: the names as wide as the longest (44 at least); each number column as wide as its widest value
+/// (38, 42, 38 at least), so five digits (a maximum that reads 65,535) widen it instead of running into the dash; the rpm
+/// column as wide as its numbers or the header's words (164 at least). So Control lines up whatever the language, the
+/// digits or the number of fans.
+struct FanColumns: Equatable {
+    static let gap = 4.0
+    var name = 44.0, minimum = 38.0, current = 42.0, maximum = 38.0, rpm = 164.0
+
+    /// `scale`: the display's pixels per point. SwiftUI lays a text out on whole pixels, so its width is rounded up to one.
+    init(_ fans: [FanRow], scale: Double) {
+        let label = NSFont.systemFont(ofSize: 13)
+        let digits = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        let bold = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .bold)
+        let scale = max(scale, 1)
+        func width(_ text: NSAttributedString) -> Double { (text.size().width * scale).rounded(.up) / scale }
+        func widest(_ texts: [String], _ font: NSFont, least: Double) -> Double {
+            texts.reduce(least) { max($0, width(NSAttributedString(string: $1, attributes: [.font: font]))) }
+        }
+        // The rows' names at 13 pt and the column's header at 11 pt: with no rows French "Ventilateur" must fit too.
+        name = widest(fans.map(\.name), label, least: max(name, width(NSAttributedString(
+            string: String(localized: "Fan"), attributes: [.font: NSFont.systemFont(ofSize: 11)]))))
+        minimum = widest(fans.map(\.minimum), digits, least: minimum)
+        current = widest(fans.map(\.current), bold, least: current)
+        maximum = widest(fans.map(\.maximum), digits, least: maximum)
+        let dash = width(NSAttributedString(string: "—", attributes: [.font: digits]))
+        // The header: "Min — Current — Max rpm", at 11 pt with "Current" semibold.
+        let word = String(localized: "Current")
+        let header = NSMutableAttributedString(
+            string: String(localized: "Min — \(word) — Max rpm"), attributes: [.font: NSFont.systemFont(ofSize: 11)])
+        let range = (header.string as NSString).range(of: word)
+        if range.location != NSNotFound { header.addAttribute(.font, value: NSFont.systemFont(ofSize: 11, weight: .semibold), range: range) }
+        rpm = max(rpm, minimum + current + maximum + 2 * dash + 4 * Self.gap, width(header))
     }
 }
 

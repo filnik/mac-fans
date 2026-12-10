@@ -329,6 +329,24 @@ struct DiagnosticReportTests {
         #expect(full.contains("\n```\n(1 field omitted)\n"))
     }
 
+    // (10 Dec 2026) who has the fans reaches the report: fancurve's word, its time and the fans' flags, nothing else
+    @Test func `who has the fans reaches the report as a code, a time and flags`() async throws {
+        var object = try #require(try JSONSerialization.jsonObject(with: Data(statusJSON.utf8)) as? [String: Any])
+        object["fans"] = [["by_apple": false, "error": true, "by_nobody": true], ["by_apple": false, "error": true, "no_limits": true]]
+        object["fans_by"] = "nobody"
+        object["fans_by_until"] = 1_796_900_000.5
+        var status = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        var full = DiagnosticReport.text(await DiagnosticReport.gather(sources(status: status), selectedCrash: nil), description: "")
+        #expect(full.contains(#""fans":[{"by_apple":false,"by_nobody":true,"error":true},{"by_apple":false,"error":true,"no_limits":true}],"#))
+        #expect(full.contains(#""fans_by":"nobody","fans_by_until":1796900000.5,"#))
+        // not a word: left out, and counted
+        object["fans_by"] = "macOS is driving the fans: /Users/someone"
+        object["fans_by_until"] = "soon"
+        status = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        full = DiagnosticReport.text(await DiagnosticReport.gather(sources(status: status), selectedCrash: nil), description: "")
+        #expect(!full.contains("fans_by") && !full.contains("someone") && full.contains("\n```\n(2 fields omitted)\n"))
+    }
+
     // (9 Dec 2026) each fan's curve levels reach the report, numbers only
     @Test func `each fan's levels reach the report as numbers only`() async throws {
         var object = try #require(try JSONSerialization.jsonObject(with: Data(statusJSON.utf8)) as? [String: Any])

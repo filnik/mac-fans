@@ -4,6 +4,8 @@
 # can replace the files that then run as root. It also installs 'fans', which uninstall.sh uses to
 # check that the fans went back to automatic.
 set -e
+# Nothing it runs as root comes from a folder in the caller's PATH.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
 [ "$(id -u)" = 0 ] || { echo "run it with sudo"; exit 1; }
 DIR=$(cd "$(dirname "$0")" && pwd)
 LABEL=dev.neednerd.fancurve

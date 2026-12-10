@@ -88,7 +88,7 @@ struct AppUpdatesTests {
 
     @MainActor @Test func `the store remembers when it sent manual and no other command`() {
         let store = MonitorStore(sample: { _ in SMCSample() }, detector: SilentDetector(), client: DaemonClient(path: "/dev/null"),
-                                 loadStatus: { _, _ in nil })
+                                 loadStatus: { _, _ in nil }, handback: { .init(modes: [0, 0], ftst: 0) })
         store.actions.backToProfile()
         store.actions.setKeepAwake(true)
         #expect(store.manualSent == nil)

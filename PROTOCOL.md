@@ -359,7 +359,14 @@ On SIGTERM, bootout or shutdown the daemon first finishes fan handback, includin
 fallback and retries. Only then may it spend up to five seconds finishing energy work. It ends quiet, reads
 the modes and restores the user's choice or the saved mode. A child still active at the stop deadline is
 killed. Unconfirmed work survives for restart or uninstall. The app's Remove waits for fan handback first,
-then checks the settings for unfinished energy work. A crash or power loss leaves the same durable settings.
+then checks the settings for unfinished energy work. Handed back means proven, and Update and Repair judge the same:
+no fans, or every fan on automatic with `Ftst` at 0 or absent. A reading with fans and `Ftst` unreadable never ends
+the wait before its limit (the next read, 0.5 s later, decides) and is never reported as back: a daemon that reads it
+so can't clear `Ftst` either, and holds the fans in manual at maximum, except one macOS still holds (raw mode 3),
+which it leaves alone (`hold_max`). A Mac without fans ends the wait at once, whatever `Ftst` reads, and the limit
+ends it on any reading. When the daemon's status isn't fresh (not running, or just woken) Remove waits the same way
+for up to about 10 s (the last read can land one poll after the limit), for a daemon alive with a stale status (just
+woken, just started by launchd); with a fresh one, up to 95 s. A crash or power loss leaves the same durable settings.
 Once the fans are handed back, and not before (a log line is file work), the log says who asked, `stopping:
 signal 15` (15 from launchd or `kill`, 2 Ctrl-C, 18 Ctrl-Z), and then `stopped: fans on automatic`.
 
@@ -406,7 +413,8 @@ The daemon finds out what the SMC of this Mac offers; it never writes a key it h
   - **All the fans or none** (since 10 Dec 2026). While a fan has never had plausible limits (see Each fan's levels)
     `Ftst` is not touched and no fan is taken, at max cooling and with failed readings too: that fan cannot be put in
     manual, as there is no target to write, and with `Ftst` at 1 nobody would drive it. Every fan stays with macOS and
-    shows `"error": true`, that one also `"no_limits": true`; each cycle line ends `(a fan has no plausible limits:
+    shows `"error": true`, that one also `"no_limits": true`, and the status has `"fans_by": "limits"` whenever the
+    profile, manual mode or max cooling would drive them; each cycle line ends `(a fan has no plausible limits:
     with Ftst they all stay with Apple)`. The log says `fans stay with Apple: fan 1 has no plausible limits, and with
     Ftst fancurve drives all of them or none` once, and `every fan has plausible limits now: fancurve drives the
     fans` when they read right; the fans are taken from that cycle, as usual. (Until then every cycle that took the
@@ -422,20 +430,22 @@ The daemon finds out what the SMC of this Mac offers; it never writes a key it h
     if macOS had taken them, the unlock is asked for all the same when a fan refuses, and every fan shows
     `"error": true` until `Ftst` reads again. The log line at start says which of the three it found.
   - If `Ftst` does not go back to 0 (three writes, each read back), macOS does not take the fans: the daemon puts
-    every fan in manual at its maximum, checks each one, and shows `"error": true`. While that lasts nothing lowers
+    every fan in manual at its maximum, checks each one, and shows `"error": true` with `"fans_by": "max_held"`. While that lasts nothing lowers
     them: not the curve, not manual, not a restart (a daemon that starts and finds `Ftst` not 0 with every fan in
     manual at its maximum goes on holding them). It writes `Ftst = 0` again every cycle, during sleep too; when it
     clears, the fans go back to Apple and control resumes as usual. That is the one case in which `Ftst` is cleared
     with the fans still in manual: at maximum they are safe, and on automatic with `Ftst` at 1 they would not be.
   - A fan that cannot be held at maximum in that state is driven by nobody. The log says which fan, at once and
-    then once a minute, and when it is held again; the daemon retries every cycle. While it lasts idle sleep is
+    then once a minute, and when it is held again; the status says `"fans_by": "nobody"` and that fan has
+    `"by_nobody": true`; the daemon retries every cycle. While it lasts idle sleep is
     refused (`kIOMessageCanSystemSleep`); a forced sleep (lid, Apple menu) cannot be refused: the daemon retries
     for up to 10 s, then lets it through and the log says what was left. Stopped in that state it also retries for
     10 s, leaves what it could in manual at maximum and exits with an error, so launchd starts it again.
 - **When macOS does not yield.** If a fan still refuses after 30 s (under heavy load macOS may not let go), or macOS
   takes back a fan we held more than 3 times in any 5 minutes, the daemon gives every fan back, clears `Ftst` and
-  leaves them to Apple for 10 minutes: it does not fight macOS. Meanwhile every fan has `"error": true` and `reason`,
-  `level` and `target_rpm` keep saying what the profile asks for. An accepted command ends the wait at once.
+  leaves them to Apple for 10 minutes: it does not fight macOS. Meanwhile every fan has `"error": true`, the status
+  has `"fans_by": "macos"` and `fans_by_until`, and `reason`, `level` and `target_rpm` keep saying what the profile
+  asks for. An accepted command ends the wait at once.
   - During the 30 s a refused fan already has `"error": true`: at once on a Mac without `Ftst`, after 10 s where
     `Ftst` is being tried (a normal unlock takes about 4), and until the fan is really commanded.
   - Never at the top level (`level` 6: max cooling or failed sensors): there is no 10-minute pause, and one already
@@ -645,12 +655,42 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
   fan: a failed write, macOS not yielding it, or (every fan) an `Ftst` that cannot be read or cleared (see Fans on
   other Macs). `not_turning` (new, 9 Dec 2026; optional): `true` while the daemon holds that fan in manual and it
   does not turn (see A fan that does not turn); otherwise the key is absent, never `false`. Older daemons never write
-  it, and neither does the status of a daemon `asleep` or `stopped`, which holds no fan. It does not change `error`,
+  it, and the status of a daemon `asleep` or `stopped` never carries it, even with `Ftst` stuck and the fans held at
+  their maximum: then only `fans_by` (below) says they are held. It does not change `error`,
   `reason`, `level` or `target_rpm`, which keep saying what the profile or manual mode asks for. For example
   `{"by_apple":false,"error":false,"not_turning":true}`. `no_limits` (new, 10 Dec 2026; optional): `true` when the
   fan never had plausible limits, so the daemon does not drive it, and on a Mac with `Ftst` no fan (see Each fan's
   levels); otherwise absent. It comes with `"error": true` whenever the profile would drive the fans, and with `null`
-  for that fan in `rpm_fans`. For example `{"by_apple":false,"error":true,"no_limits":true}`.
+  for that fan in `rpm_fans`. For example `{"by_apple":false,"error":true,"no_limits":true}`. `by_nobody` (new, 10
+  Dec 2026; optional): `true` on a fan nobody drives, with `fans_by` `nobody` (below); otherwise absent. In a fan it
+  comes after `error` and before `no_limits` and `not_turning`.
+- `fans_by` (new, 10 Dec 2026; optional): who has the fans while the daemon does not drive the ones its profile,
+  manual mode or max cooling hand it. It is what the daemon decided, never worked out from `error` and the SMC's
+  modes: a client cannot tell from those whether the Mac has `Ftst`, a raw mode 3 from a 0, or a read that failed.
+  Absent while the daemon drives them and in older daemons, which never write it: a client that finds no `fans_by`
+  goes by `fans` and `reason`, as before. `limits` and `macos` are also absent when the daemon is not asked to drive
+  the fans (the Apple profile, level 0, quiet); `max_held` and `nobody` are not: they hold whatever the profile, manual
+  mode or quiet ask. A value it does not know reads as absent. Right after `fans`, one of:
+  - `limits`: a fan never had plausible limits (see Each fan's levels), so the daemon drives no fan: with `Ftst`
+    while any fan lacks them, every fan staying with Apple (see Fans on other Macs, All the fans or none), and with or
+    without it when no fan has any. Those fans have `no_limits`. At max cooling and with failed readings too.
+  - `macos`: macOS does not give the fans up, and they stay with it (see When macOS does not yield).
+    `fans_by_until` (optional) is the Unix time the 10-minute pause ends, absent when an accepted command has just
+    ended it. Never at max cooling or with failed readings, which take no pause.
+  - `max_held`: `Ftst` cannot be cleared, so the daemon holds every fan in manual at its maximum, whatever the
+    profile, manual mode or quiet ask (a fan macOS still holds, raw mode 3, is left to it). Also `asleep` and in the
+    status a daemon `stopped` in that state leaves.
+  - `nobody`: the same, and a fan cannot be held at its maximum: nobody drives it, and it has `"by_nobody": true`.
+    A cooling failure: a client never shows it as the fans being with Apple.
+
+  `limits` and `macos` are written only while `running`. On a Mac without `Ftst` a fan without plausible limits
+  stays with Apple alone while the others are driven: its own `no_limits` says so, and `fans_by` is absent; when no
+  fan has plausible limits none is driven, and `fans_by` is `limits`. A status no daemon is writing any more (a
+  `stopped` one, or the `running` or `asleep` one of a daemon that died without stopping) with `max_held` or `nobody`
+  says only that the daemon left the fans held when it wrote it: a client must confirm it with the SMC (each fan's mode
+  and `Ftst`) before showing it, as what the fans do now is what the SMC reads. For
+  example `"fans":[{"by_apple":false,"error":true},{"by_apple":false,"error":true}],"fans_by":"macos",`
+  `"fans_by_until":1796900000.0`.
 - `down_hold` (next to `down_in` and `down_to_rpm`): the wait in seconds that applies now to the pending step
   down (180, 90, 60, 30, 20 or 0, see Profiles); `null` when nothing is pending. `down_in` counts from the request
   or from the previous step, whichever is later, and stays at 0 while only the current reading holds the level.

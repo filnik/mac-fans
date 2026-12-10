@@ -72,6 +72,48 @@ struct FancurveStatusTests {
         #expect(status.fans == [.init(byApple: true, error: true, notTurning: true)])
     }
 
+    /// (10 Dec 2026) fans_by, fans_by_until and by_nobody: optional. Absent, a word this app does not know or a value of
+    /// another kind reads as absent, and never drops the status; the time only with macos.
+    @Test func `who has the fans decodes the four words and nothing else`() throws {
+        func who(_ value: Any?, until: Any? = 1_764_680_482.0) throws -> (FancurveStatus.FansBy?, Double?) {
+            var changes: [String: Any] = [:]
+            changes["fans_by"] = value
+            changes["fans_by_until"] = until
+            let status = try #require(Samples.status(Samples.v2(changes)))
+            return (status.fansBy, status.fansByUntil)
+        }
+        #expect(try who(nil) == (nil, nil))
+        #expect(try who("limits") == (.limits, nil))
+        #expect(try who("macos") == (.macos, 1_764_680_482))
+        #expect(try who("macos", until: nil) == (.macos, nil))
+        #expect(try who("macos", until: "soon") == (.macos, nil))
+        #expect(try who("max_held") == (.maxHeld, nil))
+        #expect(try who("nobody") == (.nobody, nil))
+        for unknown: Any in ["someone", "MACOS", "", 1, true, NSNull(), ["macos"], ["who": "macos"]] {
+            #expect(try who(unknown) == (nil, nil), "\(unknown)")
+        }
+        #expect(try #require(Samples.status(Samples.v2(["fans_by": "limits"]))).fansWithApple)
+        #expect(try #require(Samples.status(Samples.v2(["fans_by": "macos"]))).fansWithApple)
+        #expect(try !#require(Samples.status(Samples.v2(["fans_by": "nobody"]))).fansWithApple)
+        // (10 Dec 2026, review) without the word, every fan saying it is not driven (no_limits, in error) is the same;
+        // some of them, or not in error (not asked to drive them), is not
+        let none: [[String: Any]] = [["by_apple": false, "error": true, "no_limits": true], ["by_apple": false, "error": true, "no_limits": true]]
+        #expect(try #require(Samples.status(["fans": none])).fansWithApple)
+        #expect(try !#require(Samples.status(["fans": [none[0], ["by_apple": false, "error": true]]])).fansWithApple)
+        #expect(try !#require(Samples.status(["fans": [["by_apple": false, "error": false, "no_limits": true]]])).fansWithApple)
+        #expect(try !#require(Samples.status(["fans": [] as [Any]])).fansWithApple)
+        #expect(try !#require(Samples.status(Samples.v2(["fans_by": "nobody", "fans": none]))).fansWithApple)
+        // What the card and the notification say: the word, or limits for every fan not driven without it
+        #expect(try #require(Samples.status(["fans": none])).whoHasFans == .limits)
+        #expect(try #require(Samples.status(Samples.v2(["fans_by": "max_held", "fans": none]))).whoHasFans == .maxHeld)
+        #expect(try #require(Samples.status(["fans": [none[0], ["by_apple": false, "error": true]]])).whoHasFans == nil)
+        // by_nobody: per fan, true or nothing
+        for (value, read): (Any, Bool) in [(true, true), (false, false), ("true", false), (1, false), (NSNull(), false)] {
+            let status = try #require(Samples.status(["fans": [["by_apple": false, "error": true, "by_nobody": value]]]))
+            #expect(status.fans.map(\.byNobody) == [read], "\(value)")
+        }
+    }
+
     /// (9 Dec 2026) energy_high_power: optional, per source, and never a reason to drop the whole status.
     @Test func `whether a source has High Power decodes with and without the key`() throws {
         let both = try #require(Samples.status(Samples.v2(["energy_high_power": ["ac": false, "battery": true]])))
@@ -214,7 +256,7 @@ struct WakeTests {
 
     private func store(_ file: File) -> MonitorStore {
         MonitorStore(sample: { _ in SMCSample() }, detector: SilentDetector(), client: DaemonClient(path: "/dev/null"),
-                     loadStatus: { FancurveStatus.current(from: file.data, now: $0, wokeAt: $1) })
+                     loadStatus: { FancurveStatus.current(from: file.data, now: $0, wokeAt: $1) }, handback: { .init(modes: [0, 0], ftst: 0) })
     }
 
     @Test func `after a wake the status from before the sleep is the service waking and not a stopped one`() async {
@@ -229,6 +271,36 @@ struct WakeTests {
         #expect(store.model.link != .notRunning)
         await store.tick(now: woke.addingTimeInterval(FancurveStatus.wakeGrace))
         #expect(store.model.link == .notRunning)
+    }
+
+    // (review 6) With no fancurve running, who has the fans is what the SMC reads each tick (`FanHandback.owner`), never
+    // a status file; while one runs the SMC isn't asked.
+    private final class SMC: @unchecked Sendable {
+        var reading = FanHandback.Reading(modes: [0, 0], ftst: 0)
+        var reads = 0
+    }
+
+    @Test func `with no fancurve running the card says who has the fans as the SMC reads them`() async {
+        let file = File(), smc = SMC(), now = Date.now
+        let store = MonitorStore(sample: { _ in Samples.smc(manual: false, rpm: 1800) }, detector: SilentDetector(),
+                                 client: DaemonClient(path: "/dev/null"),
+                                 loadStatus: { FancurveStatus.current(from: file.data, now: $0, wokeAt: $1) },
+                                 handback: { smc.reads += 1; return smc.reading })
+        file.write(updated: now)
+        await store.tick(now: now)
+        #expect(store.model.link != .notRunning && smc.reads == 0)
+        // Stopped with Ftst stuck (fans_by max_held in its last status): only the SMC counts
+        file.data = Samples.json(Samples.v2(["state": "stopped", "updated": now.timeIntervalSince1970, "fans_by": "max_held"]))
+        await store.tick(now: now.addingTimeInterval(1))
+        #expect(smc.reads == 1 && store.model.card.detail.hasPrefix("Apple controls the fans.") && store.model.menu.tone == .plain)
+        // (review 9) never red without fancurve: it alone knows whether a fan is driven
+        smc.reading = FanHandback.Reading(modes: [1, 0], ftst: 1)
+        await store.tick(now: now.addingTimeInterval(2))
+        #expect(store.model.card.title == "fancurve isn’t running" && store.model.menu.tone == .plain)
+        #expect(store.model.card.detail.hasPrefix("A fan is set manually: by another app, or left by fancurve."))
+        smc.reading = FanHandback.Reading(modes: [0, 0], ftst: 1)
+        await store.tick(now: now.addingTimeInterval(3))
+        #expect(store.model.card.detail.hasPrefix("macOS can’t take the fans back right now: something holds them."))
     }
 
     /// The loop's sleep ran out during the sleep: a tick read the old file before the wake notice got through.

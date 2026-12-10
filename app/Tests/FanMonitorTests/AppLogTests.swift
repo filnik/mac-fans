@@ -103,10 +103,18 @@ struct AppLogTests {
         #expect(ClientLog.code("/Users/someone/secret") == "other" && ClientLog.code(String(repeating: "a", count: 41)) == "other")
     }
 
-    @Test func `the handback line names the fan modes and what Ftst means`() {
-        #expect(ServiceLog.handback(text: .init(modes: [0, 0], ftst: -1)) == "confirmed (modes 0 0, no Ftst on this Mac)")
-        #expect(ServiceLog.handback(text: .init(modes: [1, 0], ftst: 1)) == "NOT confirmed (modes 1 0, Ftst 1)")
-        #expect(ServiceLog.handback(text: .init(modes: [], ftst: -2)) == "NOT confirmed (no fans, Ftst not readable)")
+    // (review 11) labelled as Remove, Update and Repair judge the fans (review 13: `FanHandback.proven`, where an unread
+    // Ftst is no proof), so the line never contradicts the "remove: done" after it; it holds the fan modes and Ftst,
+    // nothing else
+    @Test func `the handback line names who has the fans, the fan modes and what Ftst means`() {
+        #expect(ServiceLog.handback(text: .init(modes: [0, 0], ftst: -1)) == "back with macOS (modes 0 0, no Ftst on this Mac)")
+        #expect(ServiceLog.handback(text: .init(modes: [0, 0], ftst: -2)) == "NOT confirmed (modes 0 0, Ftst not readable)")
+        #expect(ServiceLog.handback(text: .init(modes: [], ftst: -2)) == "back with macOS (no fans, Ftst not readable)")
+        #expect(ServiceLog.handback(text: .init(modes: [1, 0], ftst: 1)) == "NOT back: a fan in manual (modes 1 0, Ftst 1)")
+        #expect(ServiceLog.handback(text: .init(modes: [1, 1], ftst: 0)) == "NOT back: every fan in manual (modes 1 1, Ftst 0)")
+        #expect(ServiceLog.handback(text: .init(modes: [3, 3], ftst: 1)) == "NOT back: macOS holds them while Ftst is set (modes 3 3, Ftst 1)")
+        #expect(ServiceLog.handback(text: .init(modes: [0, 3], ftst: 1)) == "NOT back: a fan let go while Ftst is set (modes 0 3, Ftst 1)")
+        #expect(ServiceLog.handback(text: .init(modes: [0, -1], ftst: 0)) == "NOT confirmed (modes 0 -1, Ftst 0)")
         #expect(ServiceLog.handback(text: .init(modes: [], ftst: 0, readable: false)) == "NOT confirmed (the SMC could not be read)")
     }
 

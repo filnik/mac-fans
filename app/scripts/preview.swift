@@ -36,10 +36,12 @@ enum Preview {
         return FancurveStatus.current(from: try! JSONSerialization.data(withJSONObject: object), now: now)
     }
 
-    static func curve(_ profile: Profile) -> [String: Any] {
-        let curve = profile.curve ?? .standard
-        return ["thresholds": curve.thresholds, "rpm": curve.rpm, "hysteresis": 4, "hold": 180, "hold_far": 60,
-                "step": 20, "step_slow": 30, "hold_last": 90, "busy_cpu": 150, "emergency_on": 105, "emergency_off": 100]
+    /// The profile's curve as fancurve sends it for these fans: fan 0's levels in `rpm`, every fan's in `rpm_fans` (9 Dec
+    /// 2026, `Curve.levelRpm`). The sample Mac's two fans have the reference maximum, so the levels are the curve's own rpm.
+    static func curve(_ profile: Profile, on fans: [FanLimits] = [FanLimits(minimum: 1350, maximum: 5777), FanLimits(minimum: 1350, maximum: 5777)]) -> [String: Any] {
+        let curve = (profile.curve ?? .standard).scaled(to: fans)
+        return ["thresholds": curve.thresholds, "rpm": curve.rpm, "rpm_fans": (curve.rpmFans ?? [curve.rpm]).map { $0.map { $0 as Any } ?? NSNull() }, "hysteresis": 4, "hold": 180,
+                "hold_far": 60, "step": 20, "step_slow": 30, "hold_last": 90, "busy_cpu": 150, "emergency_on": 105, "emergency_off": 100]
     }
 
     static func smc(_ rpm: [Double], manual: Bool, top: Double, key: String = "TVD0") -> SMCSample {
@@ -56,17 +58,20 @@ enum Preview {
         }
         return SMCSample(
             fans: rpm.enumerated().map {
-                FanReading(current: $1, target: $1, minimum: 1350, maximum: [5349.0, 5777][$0 % 2], isManual: manual)
+                // the sample Mac, a 16" M5 Pro: both fans to 5,777 rpm, the curves' reference (it said 5,349 for the first)
+                FanReading(current: $1, target: $1, minimum: 1350, maximum: 5777, isManual: manual)
             },
             sensors: SMCSample.sorted(sensors))
     }
 
+    /// `handback`: who has the fans as the SMC reads them, for when no fancurve runs (`nil` changes).
     static func model(
-        _ changes: [String: Any]?, _ smc: SMCSample, version: Int = 2, duration: ManualDuration = .untilSwitchBack, quiet: CallQuiet.Phase = .idle
+        _ changes: [String: Any]?, _ smc: SMCSample, version: Int = 2, duration: ManualDuration = .untilSwitchBack, quiet: CallQuiet.Phase = .idle,
+        handback: FanHandback.Reading = .init(modes: [0, 0], ftst: 0)
     ) -> PanelModel {
         PanelModel.make(
             status: changes.flatMap { status($0, version: version) }, smc: smc, fallbackCurve: .standard, now: now, lastDuration: duration,
-            quiet: quiet)
+            quiet: quiet, handback: handback)
     }
 
     /// The Sensors sample: a long translated name, a GPU sensor and an unknown key in the first few rows.
@@ -121,7 +126,7 @@ enum Preview {
         average = average.map { $0 + shift }
         reading[120] = 85.0
         var held = max(1, Curve.standard.level(for: average[0])), one = 2498.0, two = 2502.0
-        let target = [0.0, 2500, 3200, 4000, 4800, 5349]
+        let target = [0.0, 2500, 3200, 4000, 4800, 5777]
         for index in 0...120 {
             held = max(held, Curve.standard.level(for: average[index]))
             level.append(held)
@@ -183,15 +188,15 @@ enum Preview {
                 level = curve.level(for: temp)
                 var targets: (Double, Double)
                 if maxCooling {
-                    (targets, flags, level) = ((5349, 5777), flags | 2, 5)
+                    (targets, flags, level) = ((5777, 5777), flags | 2, 5)
                 } else if let percent {
-                    targets = (ManualSpeed.rpm(percent: percent, minimum: 1350, maximum: 5349), ManualSpeed.rpm(percent: percent, minimum: 1350, maximum: 5777))
+                    targets = (ManualSpeed.rpm(percent: percent, minimum: 1350, maximum: 5777), ManualSpeed.rpm(percent: percent, minimum: 1350, maximum: 5777))
                     flags |= 1
                 } else if level == 0 {
                     let apple = temp < 64 ? 0 : 1350 + (temp - 64) * 40
                     targets = (apple, apple * 1.06)
                 } else {
-                    targets = level == 5 ? (5349, 5777) : (curve.rpm[level], curve.rpm[level])
+                    targets = level == 5 ? (5777, 5777) : (curve.rpm[level], curve.rpm[level])
                 }
                 one = one == nil || targets.0 == 0 ? targets.0 : (one ?? 0) + (targets.0 - (one ?? 0)) * 0.6
                 two = two == nil || targets.1 == 0 ? targets.1 : (two ?? 0) + (targets.1 - (two ?? 0)) * 0.6
@@ -348,7 +353,7 @@ enum Preview {
             settings: "profile_ac=moderate\nprofile_battery=apple\nkeep_awake=1\nsaved_powermode_ac=-1\nsaved_powermode_battery=-1\n",
             smc: SMCSummary(
                 modeKey: "F0md", ftst: -1, fanCount: 2,
-                fans: [.init(minimum: 1350, maximum: 5349, actual: 4012, target: 4000, mode: 1),
+                fans: [.init(minimum: 1350, maximum: 5777, actual: 4012, target: 4000, mode: 1),
                        .init(minimum: 1350, maximum: 5777, actual: 3994, target: 4000, mode: 1)],
                 sensors: 138, answering: 138, hottest: SensorReading(key: "TVD0", value: 85.0)),
             log: ["02/12 11:02:14 start: 2 fans, 138 chip sensors",
@@ -394,10 +399,10 @@ enum Preview {
             ("overview-manual", model(
                 ["average": 79.8, "reading": 80.6, "level": 2, "curve_level": 2, "updated": stamp - 1,
                  "manual": ["active": true, "percent": 60, "until": stamp + 3492]],
-                smc([3749, 4006], manual: true, top: 80.6), duration: .hour)),
+                smc([4006, 4006], manual: true, top: 80.6), duration: .hour)),
             ("overview-manual-until-switched-back", model(
                 ["average": 81.2, "reading": 82.0, "level": 2, "curve_level": 2, "manual": ["active": true, "percent": 45, "until": NSNull()]],
-                smc([3150, 3342], manual: true, top: 82.0))),
+                smc([3342, 3342], manual: true, top: 82.0))),
             ("overview-manual-ended", model(
                 ["average": 103.9, "reading": 106.2, "level": 6, "curve_level": 5, "target_rpm": -1, "reason": "emergency", "updated": stamp - 1,
                  "event": ["seq": 9, "type": "manual_off_max_cooling", "time": stamp - 20]], smc([5180, 5590], manual: true, top: 106.2))),
@@ -415,7 +420,7 @@ enum Preview {
                 smc([5104, 5512], manual: true, top: 105.8))),
             ("overview-sensors-failed", model(
                 ["average": NSNull(), "reading": NSNull(), "level": 6, "curve_level": 5, "target_rpm": -1, "reason": "sensors",
-                 "failed_readings": 3, "keep_awake": asleep], SMCSample(fans: smc([5349, 5777], manual: true, top: 0).fans, sensors: []))),
+                 "failed_readings": 3, "keep_awake": asleep], SMCSample(fans: smc([5777, 5777], manual: true, top: 0).fans, sensors: []))),
             ("overview-measuring", model(
                 ["warming": true, "warm_readings": 3, "average": NSNull(), "reading": 58.2, "sensor": "TCMb", "level": 0, "curve_level": 0,
                  "target_rpm": 0, "keep_awake": asleep], smc([1352, 1455], manual: false, top: 58.2, key: "TCMb"))),
@@ -470,11 +475,24 @@ enum Preview {
                 problem: String(localized: "Move Fan Monitor to the Applications folder and open it from there: macOS starts the service from where the app is."))),
             ("removed-energy-unconfirmed", overview[15].1, .make(state: .notInstalled, running: false,
                 problem: String(localized: "Removed. Check the energy mode in System Settings › Battery. fancurve could not confirm the final mode."))),
+            // (review 11) Remove with the fans not back; an Update or Repair that failed with the fans not back; and one
+            // whose new service waits for the approval: no restart asked for, no Report…, Login Items… and Remove
+            ("removed-fans-not-back", overview[15].1, .make(state: .notInstalled, running: false,
+                problem: FanHandback.problem(.init(modes: [1, 0], ftst: 1)))),
+            ("update-failed", overview[15].1, .make(state: .notInstalled, running: false, problem: ServiceController.reinstallFailed(
+                nil, held: .init(modes: [0, 3], ftst: 1), notRemoved: false, state: .notInstalled))),
+            ("update-awaiting-approval", overview[15].1, .make(state: .needsApproval, running: false, problem: ServiceController.reinstallFailed(
+                nil, held: .init(modes: [0, 3], ftst: 1), notRemoved: false, state: .needsApproval), report: false)),
         ]
-        // The tallest About tab: the longest problem the service section shows, between the version and Updates.
+        // A tall About tab: a long problem between the version and Updates, a failed Update or Repair with the fans set
+        // manually and macOS's answer to register as SMAppService words it in that language. Not proven the tallest.
+        let registerError = Locale.preferredLanguages.first?.hasPrefix("de") == true
+            ? "Der Vorgang konnte nicht abgeschlossen werden. (SMAppServiceErrorDomain-Fehler 1.)"
+            : "The operation couldn’t be completed. (SMAppServiceErrorDomain error 1.)"
         shots.append(Shot(
             name: "settings-service-tallest", model: working, settings: true, settingsTab: .about,
-            service: .make(state: .enabled, running: true, problem: FanHandback.problem(FanHandback.Reading(modes: [1], ftst: -1)))))
+            service: .make(state: .enabled, running: true, problem: ServiceController.reinstallFailed(
+                registerError, held: FanHandback.Reading(modes: [1, 3], ftst: 1), notRemoved: false, state: .notInstalled))))
         for (name, model, service) in services {
             shots.append(Shot(name: "settings-service-\(name)", model: model, settings: true, settingsTab: .about, service: service))
         }
@@ -641,6 +659,110 @@ enum Preview {
             "profile": "aggressive", "profile_ac": "aggressive", "curve": curve(.aggressive), "average": 80.6, "reading": 81.4,
             "level": 4, "curve_level": 4, "target_rpm": 5000, "updated": stamp - 1,
             "fans": [["by_apple": false, "error": false], ["by_apple": false, "error": false, "not_turning": true]]], still)))
+        // (9 Dec 2026) The levels on each fan's limits. The 16" M1 Pro (fans 1,499 to 4,296 and 4,744 rpm) with Aggressive at
+        // level 3, where the two fans differ (3,765 and 4,300 rpm): the bar has fan 0's speeds, the card both fans', each fan
+        // row its own; then on its way down at 64.3 °C to level 2, which both reach (3,500). A 14" M4 Pro (7,826 rpm, from
+        // 2,317) with Moderate: every level louder than the reference.
+        func fans(_ limits: [FanLimits], _ rpm: [Double], top: Double, key: String = "TVD0") -> SMCSample {
+            var sample = smc(rpm, manual: true, top: top, key: key)
+            sample.fans = zip(limits, rpm).map { FanReading(current: $1, target: $1, minimum: $0.minimum, maximum: $0.maximum, isManual: true) }
+            return sample
+        }
+        let m1pro = [FanLimits(minimum: 1499, maximum: 4296), FanLimits(minimum: 1499, maximum: 4744)]
+        let m1proAggressive: [String: Any] = ["profile": "aggressive", "profile_ac": "aggressive", "curve": curve(.aggressive, on: m1pro)]
+        shots.append(Shot(name: "levels-m1pro-holding", model: model(with(m1proAggressive, [
+            "average": 77.4, "reading": 78.1, "level": 3, "curve_level": 3, "target_rpm": 3765, "updated": stamp - 1]),
+            fans(m1pro, [3771, 4296], top: 78.1))))
+        shots.append(Shot(name: "levels-m1pro-coming-down", model: model(with(m1proAggressive, [
+            "average": 64.3, "reading": 61.7, "sensor": "TCMb", "level": 3, "curve_level": 3, "target_rpm": 3765, "updated": stamp - 1,
+            "down_in": 15, "down_to_rpm": 3500, "down_hold": 20,
+            "descent": ["reason": "process_done", "process": ["pid": 4711, "name": "perl", "hint": "", "cpu": 12]]]),
+            fans(m1pro, [3760, 4307], top: 61.7, key: "TCMb"))))
+        // (10 Dec 2026) History on the M1 Pro: Aggressive throughout, each record at its level on these fans, so the label under
+        // the pointer at level 3, 90 s ago, gives both fans' speeds (3,765–4,300 rpm), as Overview's card does.
+        let m1Levels = (Profile.aggressive.curve ?? .standard).scaled(to: m1pro)
+        var m1Rings = Preview.rings
+        m1Rings.temps5s = m1Rings.temps5s.map { record in
+            var point = record
+            let level = record.level > 0 ? min(max(record.peakLevel, 1), 4) : 0
+            point.profile = 4
+            point.level = level
+            point.levelMax = 0
+            point.targetRpm = m1Levels.speed(fan: 0, level: level) ?? 0
+            point.fans = level > 0 ? [0, 1].map { (m1Levels.speed(fan: $0, level: level) ?? 0) + Double($0 * 6 - 3) } : record.fans
+            return point
+        }
+        shots.append(Shot(name: "history-m1pro-10min-hover", model: model(with(m1proAggressive, [
+            "average": 77.4, "reading": 78.1, "level": 3, "curve_level": 3, "target_rpm": 3765, "updated": stamp - 1]),
+            fans(m1pro, [3771, 4296], top: 78.1)), tab: .history, preset: PanelPreset(historyHover: 0.85), data: PanelData(rings: m1Rings)))
+        // (10 Dec 2026) A MacBook Pro with Ftst whose fan 2 reads a maximum of 65,535 rpm from the start: fancurve drives all the
+        // fans there or none, so both stay with macOS, both in error, fan 2 says why (`no_limits`) and the status says who has
+        // them (`fans_by`). It keeps Moderate's level 3 and 4,000 rpm: the card says the fans stay with Apple and why, the bar
+        // shows level 3 dashed, and the Max column widens for the five digits.
+        var wrong = smc([2410, 2480], manual: false, top: 85.0)
+        wrong.fans[1].maximum = 65535
+        let wrongLimits = [FanLimits(minimum: 1350, maximum: 5777), FanLimits(minimum: 1350, maximum: 65535)]
+        shots.append(Shot(name: "overview-limits-wrong", model: model([
+            "curve": curve(.moderate, on: wrongLimits), "average": 84.1, "reading": 85.0, "level": 3, "curve_level": 3,
+            "target_rpm": 4000, "updated": stamp - 1, "fans_by": "limits",
+            "fans": [["by_apple": false, "error": true], ["by_apple": false, "error": true, "no_limits": true]]], wrong)))
+        // (10 Dec 2026) macOS does not give the fans up (PROTOCOL.md, When macOS does not yield): fancurve leaves them to it
+        // for 10 minutes, every fan in error, while the status keeps saying what Moderate asks for; 8 of them are left.
+        shots.append(Shot(name: "overview-macos-keeps-fans", model: model([
+            "average": 84.1, "reading": 85.0, "level": 3, "curve_level": 3, "target_rpm": 4000, "updated": stamp - 1,
+            "fans_by": "macos", "fans_by_until": stamp + 480,
+            "fans": [["by_apple": false, "error": true], ["by_apple": false, "error": true]]], smc([2410, 2480], manual: false, top: 85.0))))
+        // The same Mac at max cooling, and with manual mode on: the cards never say the fans are at full speed or at 60%.
+        let wrongFans: [[String: Any]] = [["by_apple": false, "error": true], ["by_apple": false, "error": true, "no_limits": true]]
+        var wrongHot = smc([3100, 3150], manual: false, top: 106.2)
+        wrongHot.fans[1].maximum = 65535
+        shots.append(Shot(name: "overview-limits-wrong-max-cooling", model: model([
+            "curve": curve(.moderate, on: wrongLimits), "average": 101.2, "reading": 105.8, "level": 6, "curve_level": 5,
+            "target_rpm": -1, "reason": "emergency", "updated": stamp - 1, "fans_by": "limits", "fans": wrongFans], wrongHot)))
+        shots.append(Shot(name: "overview-limits-wrong-manual", model: model([
+            "curve": curve(.moderate, on: wrongLimits), "average": 79.8, "reading": 80.6, "level": 2, "curve_level": 2,
+            "target_rpm": 3749, "reason": "manual", "updated": stamp - 1, "manual": ["active": true, "percent": 60, "until": NSNull()],
+            "fans_by": "limits", "fans": wrongFans], wrong)))
+        // Without Ftst the same fan stays with Apple alone, and fancurve drives the other: no `fans_by`. Manual mode names
+        // the one fan it drives, and the card the one with Apple.
+        var single = wrong
+        single.fans[0] = FanReading(current: 3755, target: 3749, minimum: 1350, maximum: 5777, isManual: true)
+        shots.append(Shot(name: "overview-limits-wrong-no-ftst-manual", model: model([
+            "curve": curve(.moderate, on: wrongLimits), "average": 79.8, "reading": 80.6, "level": 2, "curve_level": 2,
+            "target_rpm": 3749, "reason": "manual", "updated": stamp - 1, "manual": ["active": true, "percent": 60, "until": NSNull()],
+            "fans": [["by_apple": false, "error": false], ["by_apple": false, "error": true, "no_limits": true]]], single)))
+        // (10 Dec 2026) Ftst that cannot be cleared (PROTOCOL.md, Fans on other Macs): every fan held in manual at its maximum
+        // whatever Moderate asks (`max_held`); then fan 2 not held there, so nobody drives it (`nobody`); and at max cooling
+        // with both fans refusing their maximum, where the app used to read "the fans stay with Apple".
+        let stuck: [[String: Any]] = [["by_apple": false, "error": true], ["by_apple": false, "error": true]]
+        shots.append(Shot(name: "overview-fans-held-max", model: model([
+            "average": 84.1, "reading": 85.0, "level": 3, "curve_level": 3, "target_rpm": 4000, "updated": stamp - 1,
+            "fans_by": "max_held", "fans": stuck], smc([5771, 5782], manual: true, top: 85.0))))
+        var unheld = smc([5771, 1820], manual: true, top: 85.0)
+        unheld.fans[1].isManual = false
+        shots.append(Shot(name: "overview-no-one-driving", model: model([
+            "average": 84.1, "reading": 85.0, "level": 3, "curve_level": 3, "target_rpm": 4000, "updated": stamp - 1, "fans_by": "nobody",
+            "fans": [["by_apple": false, "error": true], ["by_apple": false, "error": true, "by_nobody": true]]], unheld)))
+        shots.append(Shot(name: "overview-no-one-driving-max-cooling", model: model([
+            "average": 103.9, "reading": 106.2, "level": 6, "curve_level": 5, "target_rpm": -1, "reason": "emergency", "updated": stamp - 1,
+            "fans_by": "nobody", "fans": [["by_apple": false, "error": true, "by_nobody": true], ["by_apple": false, "error": true, "by_nobody": true]]],
+            smc([1910, 1985], manual: false, top: 106.2))))
+        // (review 6) No fancurve running: who has the fans, as the SMC reads them (`FanHandback.owner`). Apple's is
+        // overview-not-running; then set manually (Stats on an M4: fan 1 custom, Ftst 1), held (Ftst 1, macOS let go), a failed read,
+        // and a Mac without fans (review 7). Never red: only a running fancurve knows whether a fan is driven (review 9).
+        // (review 11) And macOS's for now: every fan in mode 3 with Ftst still 1.
+        let owners: [(String, SMCSample, FanHandback.Reading)] = [
+            ("manual", unheld, .init(modes: [1, 0], ftst: 1)), ("held", smc([1910, 1985], manual: false, top: 85.0), .init(modes: [0, 0], ftst: 1)),
+            ("macos", smc([1910, 1985], manual: false, top: 85.0), .init(modes: [3, 3], ftst: 1)),
+            ("unknown", smc([1357, 1462], manual: false, top: 84.1), .init(modes: [], ftst: -1, readable: false)),
+            ("no-fans", smc([], manual: false, top: 90.0), .init(modes: [], ftst: -1))]
+        for (name, sample, reading) in owners {
+            shots.append(Shot(name: "overview-not-running-\(name)", model: model(nil, sample, handback: reading)))
+        }
+        let m4pro = [FanLimits(minimum: 2317, maximum: 7826), FanLimits(minimum: 2317, maximum: 7826)]
+        shots.append(Shot(name: "levels-7826-holding", model: model([
+            "curve": curve(.moderate, on: m4pro), "average": 84.1, "reading": 85.0, "level": 3, "curve_level": 3, "target_rpm": 5419],
+            fans(m4pro, [5412, 5425], top: 85.0))))
         let blocked = model(["power_source": "battery", "profile_battery": "moderate", "keep_awake_blocked": "battery_low", "keep_awake": asleep], sample)
         shots.append(Shot(name: "overview-awake-blocked", model: blocked))
         shots.append(Shot(name: "settings-awake-blocked", model: blocked, settings: true))
@@ -702,6 +824,17 @@ enum Preview {
         let loginStates: [(String, LoginItemStatus)] = [("on", .on), ("off", .off), ("approval", .needsApproval), ("unavailable", .unavailable), ("outside", .notInApplications)]
         let removalStates = services.filter { $0.0.hasPrefix("remov") }
         let sampleUpdates = UpdateSettings(available: true, canCheck: true, version: AppVersion(version: "0.1.0", build: 1))
+        // PREVIEW_ONLY=name,name renders only the shots whose names start with one of them, and nothing else: a quick look,
+        // in another language too (preview.sh --locale). Empty, or only commas, is as if unset: everything.
+        let prefixes = (ProcessInfo.processInfo.environment["PREVIEW_ONLY"] ?? "").split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let only = prefixes.isEmpty ? nil : prefixes
+        if let only {
+            for prefix in only where !shots.contains(where: { $0.name.hasPrefix(prefix) }) {
+                FileHandle.standardError.write(Data("PREVIEW_ONLY: no shot's name starts with \"\(prefix)\"\n".utf8))
+            }
+            shots = shots.filter { shot in only.contains { shot.name.hasPrefix($0) } }
+        }
         for scheme in [ColorScheme.light, .dark] {
             let suffix = scheme == .dark ? "dark" : "light"
             for shot in shots {
@@ -716,6 +849,7 @@ enum Preview {
                 .background(scheme == .dark ? Color(white: 0.07) : Color(white: 0.86))
                 write(render(view, scheme), to: folder.appendingPathComponent("\(shot.name)-\(suffix).png"))
             }
+            if only != nil { continue }
             // A whole Settings tab without the panel around it, so nothing is below the fold.
             let t = Theme.of(scheme)
             func whole(
@@ -750,6 +884,10 @@ enum Preview {
             for (name, service) in serviceStates { whole("settings-service-\(name)", .about, service: service) }
             whole("settings-whole-needs-update", .about, model: old, service: .make(state: .enabled, running: true, outdated: true))
         }
+        if let only {
+            print("Rendered \(shots.count * 2) images to \(folder.path), only \(only.joined(separator: ", "))")
+            return
+        }
         write(menuBar(overview.map(\.1.menu)), to: folder.appendingPathComponent("menu-bar.png"))
         var manualAsking = asking.menu
         manualAsking.hand = true
@@ -774,7 +912,7 @@ enum Preview {
             smc([5104, 5512], manual: true, top: 105.8))
         let manual = model(
             ["average": 79.8, "reading": 80.6, "level": 2, "curve_level": 2, "updated": stamp - 1,
-             "manual": ["active": true, "percent": 60, "until": stamp + 3492]], smc([3749, 4006], manual: true, top: 80.6), duration: .hour)
+             "manual": ["active": true, "percent": 60, "until": stamp + 3492]], smc([4006, 4006], manual: true, top: 80.6), duration: .hour)
         var asking = working
         asking.call = CallCard(app: "Google Chrome")
         asking.menu.badge = true
@@ -978,9 +1116,11 @@ enum Preview {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let snapshot = processes.flatMap { try? decoder.decode(ProcessSnapshot.self, from: Data($0.utf8)) }
-        // The fans come from the last record: only the daemon talks to the (simulated) SMC.
+        // The fans come from the last record: only the daemon talks to the (simulated) SMC. The status has no limits, so
+        // these are the simulator's, in Tests/Integration/live_main.c (until 9 Dec 2026 they said 5,700 and 6,100 here,
+        // which the levels follow now: the panel would have shown other speeds than the daemon's).
         let last = rings.temps5s.last
-        let fans = zip(last?.fans ?? [0, 0], [(1200.0, 5700.0), (1300, 6100)]).map {
+        let fans = zip(last?.fans ?? [0, 0], [(1200.0, 5777.0), (1300, 5777)]).map {
             FanReading(current: $0, target: $0, minimum: $1.0, maximum: $1.1, isManual: (last?.targetRpm ?? 0) != 0)
         }
         let reading = status?.reading ?? 0

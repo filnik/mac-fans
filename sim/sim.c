@@ -640,6 +640,8 @@ static const char *read_file(const char *path) {
 }
 static const char *st(void) { return read_file(RUN_DIR "/fancurve.json"); }
 static int has(const char *sub) { return strstr(st(), sub) != NULL; }
+// The number after key in the status ("\"updated\":"), NAN if it is not there.
+static double st_num(const char *key) { const char *p = strstr(st(), key); return p ? strtod(p + strlen(key), NULL) : NAN; }
 static int md(int f) { return key_named(f ? "F1md" : "F0md")->b[0]; }
 static float tg(int f) { return getf(f ? "F1Tg" : "F0Tg"); }
 // (9 Dec 2026) what fan 1 gets where fan 0 gets ref rpm: the same level of Moderate or Aggressive on fan 1's own
@@ -837,6 +839,8 @@ static void test_m4(pthread_t th) {
   setf("F0Tg", 0); wait_s(12);
   CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 3200 && tg(1) == fan1_level(3200) && ftst() == 1 && sim_stray == 0);
   CHECK(has(BOTH_OK) && logged("requesting unlock") == 1 && logged("write failed") == 0);
+  // (10 Dec 2026) fancurve drives them: no "fans_by", as with the daemons before it
+  CHECK(!has("fans_by") && !has("by_nobody"));
   // 4. macOS takes them back once: they are retaken
   macos_takes(); wait_s(12);
   CHECK(MD(0) == 1 && MD(1) == 1 && tg(1) == fan1_level(3200) && ftst() == 1 && logged("requesting unlock") == 2);
@@ -861,12 +865,21 @@ static void test_m4(pthread_t th) {
   CHECK(MD(0) == 3 && MD(1) == 3 && ftst() == 0 && logged("macOS does not give up the fans: they stay with Apple") == 1);
   wait_s(6);
   CHECK(has(BOTH_ERROR) && has("\"reason\":\"curve\"") && logged("write failed") == 2);
+  // (10 Dec 2026) the status says macOS has them, and until when: the 10 minutes from the yield, as Unix time
+  double left = st_num("\"fans_by_until\":") - st_num("\"updated\":");
+  CHECK(has("}],\"fans_by\":\"macos\",\"fans_by_until\":") && left > 570 && left <= 600);
   int writes = sim_smc_writes;
   wait_s(120);
-  CHECK(sim_smc_writes == writes && ftst() == 0 && has(BOTH_ERROR));
-  // 7. a command from the app makes it retry at once
-  sim_refuse = 0; CHECK(!strcmp(ask("profile ac aggressive"), "ok\n")); wait_s(12);
+  CHECK(sim_smc_writes == writes && ftst() == 0 && has(BOTH_ERROR) && has("\"fans_by\":\"macos\""));
+  left = st_num("\"fans_by_until\":") - st_num("\"updated\":");
+  CHECK(left > 450 && left <= 480);
+  // 7. a command from the app makes it retry at once. (10 Dec 2026, review) The pause is over: right after the command the
+  // status has no time of it, nor "macos" (PROTOCOL.md: fans_by)
+  sim_refuse = 0; CHECK(!strcmp(ask("profile ac aggressive"), "ok\n")); wait_s(2);
+  CHECK(!has("fans_by_until") && !has("fans_by"));
+  wait_s(10);
   CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1 && tg(0) > 0 && has(BOTH_OK) && logged("no longer in error, now in MANUAL") == 2);  // was "driven again" (6 Dec log audit)
+  CHECK(!has("fans_by"));
   // 8. fan 1 does not take the target: with Ftst at 1 it would stay in manual with a target that is not ours, and on automatic
   // nobody would drive it. All go back to Apple at once, with Ftst at 0; when the 30 s of the unlock are over they stay Apple's
   sim_tg_drop = 1; macos_takes(); wait_s(15);
@@ -881,10 +894,13 @@ static void test_m4(pthread_t th) {
   for (int i = 0; i < 3; i++) { macos_takes(); wait_s(12); CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1); }
   macos_takes(); wait_s(12);
   CHECK(MD(0) == 3 && MD(1) == 3 && ftst() == 0 && logged("macOS does not give up the fans") == 3);
+  // (10 Dec 2026, review) taken back three times in 5 minutes (take_lost): the same pause, and the status says so
+  left = st_num("\"fans_by_until\":") - st_num("\"updated\":");
+  CHECK(has("}],\"fans_by\":\"macos\",\"fans_by_until\":") && left > 570 && left <= 600);
   wait_s(560);
-  CHECK(MD(0) == 3 && has(BOTH_ERROR));
+  CHECK(MD(0) == 3 && has(BOTH_ERROR) && has("\"fans_by\":\"macos\""));
   wait_s(50);
-  CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1 && has(BOTH_OK));
+  CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1 && has(BOTH_OK) && !has("fans_by"));
   // 10. Mac sleep: fans given back and Ftst to 0 before sleeping; on wake they are retaken
   on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
   CHECK(MD(0) == 3 && MD(1) == 3 && ftst() == 0 && has("\"state\":\"asleep\""));
@@ -935,11 +951,13 @@ static void test_stuck(pthread_t th) {
   // 1. Apple profile with Ftst stuck: manual at maximum, in error, a single line in the log
   m4_to_apple(); sim_ftst_stuck = 1; wait_s(11);
   CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 5777 && tg(1) == 6100 && ftst() == 1 && has(BOTH_ERROR));
+  // (10 Dec 2026) the status says so, with the Apple profile too: held at maximum, every fan held
+  CHECK(has("}],\"fans_by\":\"max_held\",\"power_source\"") && !has("by_nobody") && has("\"profile\":\"apple\""));
   wait_s(60);
   CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 5777 && ftst() == 1 && logged("Ftst does NOT return to 0") == 1);
   // 2. Ftst unblocks: on the next cycle the fans go back to macOS
   sim_ftst_stuck = 0; wait_s(6);
-  CHECK(MD(0) == 3 && MD(1) == 3 && ftst() == 0 && has(BOTH_OK) && logged("Ftst back to 0") == 1);
+  CHECK(MD(0) == 3 && MD(1) == 3 && ftst() == 0 && has(BOTH_OK) && logged("Ftst back to 0") == 1 && !has("fans_by"));
   // 3. macOS does not give up (fan 1 does not take the target) and Ftst is stuck: in the 10 minutes in which the fans
   // would be Apple's they stay in manual at maximum, and Ftst is retried every cycle
   CHECK(!strcmp(ask("profile ac moderate"), "ok\n")); wait_s(12);
@@ -966,6 +984,8 @@ static void test_stuck(pthread_t th) {
   CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1);
   void *rc; sim_ftst_stuck = 1; stop = 1; pthread_join(th, &rc);
   CHECK(rc != NULL && MD(0) == 1 && MD(1) == 1 && tg(0) == 5777 && tg(1) == 6100 && ftst() == 1);
+  // (10 Dec 2026, review) the last status says it: stopped, the fans held at maximum (the app keeps the red card)
+  CHECK(has("\"state\":\"stopped\"") && has("}],\"fans_by\":\"max_held\",") && !has("by_nobody"));
   CHECK(sim_unmanaged_max < 1);
   // Ftst cleared before the fans only where they were held at maximum (the stuck case), never in the usual handback
   CHECK(sim_order_bad == 0);
@@ -975,7 +995,7 @@ static void test_stuck(pthread_t th) {
 static void test_m1(pthread_t th) {
   // 1. start: a single fan in the state; it reads the E core and not the Th/Ts keys, the two Tg at 0 are off
   wait_s(12);
-  CHECK(MD(0) == 0 && sim_smc_writes == 0 && has("\"fans\":[{\"by_apple\":false,\"error\":false}]"));
+  CHECK(MD(0) == 0 && sim_smc_writes == 0 && has("\"fans\":[{\"by_apple\":false,\"error\":false}]") && !has("fans_by"));
   CHECK(has("\"reading\":51.0") && has("\"sensor\":\"Te3z\""));
   CHECK(logged("start: 1 fans, 10 chip sensors") == 1 && logged("mode in F0Md (now 0), without Ftst") == 1);
   // 2. at 80 °C: direct manual, and no target written while the fan was still Apple's
@@ -1002,6 +1022,30 @@ static void test_m1(pthread_t th) {
   float f[6] = {0};
   if (b) memcpy(f, b + 32 + 8, 24);
   CHECK(b && count > 10 && f[3] == 0 && f[4] == 0);
+}
+
+// "m1-limits" (10 Dec 2026, review): the 13" M1 (one fan, no Ftst) with its maximum read as 65535 from the start, never
+// plausible. Without Ftst a fan without plausible limits stays with Apple alone while the others are driven; here there
+// is no other, so fancurve drives none, and the status says so for the whole Mac ("fans_by": "limits") as it does with
+// Ftst. Until then it said nothing: the app showed "fancurve holds the fans at …" and "Manual: fans at 60%" with no fan
+// driven.
+static void test_m1_limits(pthread_t th) {
+  wait_s(12);
+  CHECK(MD(0) == 0 && sim_smc_writes == 0 && !has("fans_by"));  // level 0: fancurve is not asked to drive it
+  sim_temp = 79; wait_s(65);
+  CHECK(MD(0) == 0 && tg(0) == 0 && has("\"reason\":\"curve\""));
+  CHECK(has("\"fans\":[{\"by_apple\":false,\"error\":true,\"no_limits\":true}],\"fans_by\":\"limits\",\"power_source\"") && !has("fans_by_until"));
+  CHECK(!strcmp(ask("manual 60 0"), "ok\n")); wait_s(3);
+  CHECK(MD(0) == 0 && has("\"reason\":\"manual\"") && has("\"fans_by\":\"limits\""));
+  CHECK(!strcmp(ask("auto"), "ok\n"));
+  sim_temp = 106; wait_s(12);
+  CHECK(MD(0) == 0 && has("\"reason\":\"emergency\"") && has("\"fans_by\":\"limits\""));
+  sim_temp = 79; wait_s(12);
+  // a plausible maximum: driven from the next cycle, and the status no longer says it
+  setf("F0Mx", 5777); wait_s(12);
+  CHECK(MD(0) == 1 && tg(0) >= 3200 && !has("fans_by") && has("\"fans\":[{\"by_apple\":false,\"error\":false}]"));
+  stop = 1; pthread_join(th, NULL);
+  CHECK(MD(0) == 0 && tg(0) == 0 && sim_stray == 0);
 }
 
 // MacBook Air: the fan keys do not exist. fancurve keeps running for sensors, history and processes.
@@ -1043,11 +1087,13 @@ static void test_refuse(pthread_t th) {
   wait_s(30);
   CHECK(md(0) == 0 && md(1) == 0 && tg(0) == 0 && tg(1) == 0 && has(BOTH_ERROR) && logged("macOS does not give up the fans") == 1);
   CHECK(logged("requesting unlock") == 0 && logged("Apple keeps them higher") == 0);
+  CHECK(has("\"fans_by\":\"macos\",\"fans_by_until\":"));  // (10 Dec 2026) no Ftst: the same pause, the same word
   sim_refuse = 0; CHECK(!strcmp(ask("profile ac aggressive"), "ok\n")); wait_s(7);
   CHECK(md(0) == 1 && md(1) == 1 && tg(0) > 0 && has(BOTH_OK));
   // at maximum (105 °C) the 10-minute pause is never taken: it retries every cycle, with the state in error
   sim_refuse = 1; sim_temp = 106; wait_s(100);
   CHECK(md(0) == 0 && md(1) == 0 && has(BOTH_ERROR) && has("\"reason\":\"emergency\""));
+  CHECK(!has("fans_by"));  // (10 Dec 2026) no pause at maximum: the writes fail and are tried every cycle, nothing more
   CHECK(logged("retrying in 10 minutes") == 1 && logged("retrying every cycle") == 1);
   int writes = sim_smc_writes; wait_s(60);
   CHECK(sim_smc_writes - writes >= 12 && sim_smc_writes - writes <= 80);
@@ -2552,10 +2598,17 @@ static void test_stuck2(pthread_t th) {
   CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 5777 && tg(1) == 6100 && ftst() == 1 && has(BOTH_ERROR));
   CHECK(!strcmp(ask("manual 10 0"), "ok\n")); wait_s(12);
   CHECK(tg(0) == 5777 && tg(1) == 6100 && ftst() == 1 && has(BOTH_ERROR) && !strcmp(ask("auto"), "ok\n"));
+  // (10 Dec 2026, review) quiet does not move them either, and the status says so, with the reason quiet
+  CHECK(!strcmp(ask("quiet 150"), "ok\n")); wait_s(6);
+  CHECK(tg(0) == 5777 && tg(1) == 6100 && ftst() == 1 && has("\"reason\":\"quiet\"") && has("}],\"fans_by\":\"max_held\","));
+  CHECK(!strcmp(ask("quiet off"), "ok\n")); wait_s(6);
   // F04. fan 1 cannot be put at maximum either: nobody drives it. One loud line, then one a minute; retried every
   // cycle; idle sleep refused while it lasts
   sim_tg_drop = 1; setf("F1Tg", 0); wait_s(12);
-  CHECK(logged("fan 1 is NOT held at maximum") == 1 && MD(1) == 1 && tg(0) == 5777 && has(BOTH_ERROR));
+  CHECK(logged("fan 1 is NOT held at maximum") == 1 && MD(1) == 1 && tg(0) == 5777);
+  // (10 Dec 2026) both fans in error as before (BOTH_ERROR), and the status names the one nobody drives: "nobody", and
+  // by_nobody on fan 1 alone, which is not held at maximum
+  CHECK(has("\"fans\":[{\"by_apple\":false,\"error\":true},{\"by_apple\":false,\"error\":true,\"by_nobody\":true}],\"fans_by\":\"nobody\","));
   int writes = sim_smc_writes; wait_s(30);
   CHECK(sim_smc_writes - writes >= 6 && logged("fan 1 is NOT held at maximum") == 1);
   wait_s(40);
@@ -2571,9 +2624,10 @@ static void test_stuck2(pthread_t th) {
   CHECK(sim_sleep_allowed == 1 && vnow() - t0 >= 9 && vnow() - t0 <= 15 && logged("NOBODY drives it until wake") == 1);
   // with the cycle stopped for sleep, Ftst and the maximum are still retried
   writes = sim_smc_writes; wait_s(5);
-  CHECK(sim_smc_writes - writes >= 3 && has("\"state\":\"asleep\""));
+  CHECK(sim_smc_writes - writes >= 3 && has("\"state\":\"asleep\"") && has("\"fans_by\":\"nobody\"") && has("\"by_nobody\":true"));
   sim_tg_drop = 0; wait_s(3);
   CHECK(MD(1) == 1 && tg(1) == 6100 && logged("fan 1: held at maximum again") == 1);
+  CHECK(has("\"fans_by\":\"max_held\"") && !has("by_nobody"));  // asleep, the fans still held at maximum
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL); wait_s(7);
   on_power(NULL, 0, kIOMessageCanSystemSleep, NULL);
   // every fan at maximum: idle sleep is let through. Three refusals: two more were added on 6 Dec (log audit), and
@@ -2585,12 +2639,17 @@ static void test_stuck2(pthread_t th) {
   sim_ftst_stuck = 0; wait_s(6);
   CHECK(sim_recover_clears > clears && sim_order_bad == 0 && logged("Ftst back to 0") == back + 1);
   wait_s(12);
-  CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1 && tg(0) == 3200 && has(BOTH_OK));
+  CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1 && tg(0) == 3200 && has(BOTH_OK) && !has("fans_by"));
+  // (10 Dec 2026) at max cooling, Ftst stuck and fan 1 not taking its maximum: "nobody", never "the fans are Apple's"
+  // (the app used to guess from the errors and the SMC's modes, and could say macOS drove them)
+  sim_ftst_stuck = 1; sim_tg_drop = 1; sim_temp = 106; wait_s(12);
+  CHECK(has("\"reason\":\"emergency\"") && has("\"by_nobody\":true}],\"fans_by\":\"nobody\",") && tg(0) == 5777 && ftst() == 1);
   // stopped with Ftst stuck and a fan that cannot be held: retries, an error exit (launchd restarts it), and the log
   // names the fan nobody drives
-  sim_ftst_stuck = 1; sim_tg_drop = 1;
   void *rc; stop = 1; pthread_join(th, &rc);
   CHECK(rc != NULL && ftst() == 1 && MD(0) == 1 && tg(0) == 5777 && logged("fan 1 is NOT at maximum: NOBODY drives it") == 1);
+  // (10 Dec 2026, review) and the last status says it: stopped, nobody drives fan 1 (the app keeps the red card)
+  CHECK(has("\"state\":\"stopped\"") && has("\"fans_by\":\"nobody\"") && has("\"error\":true,\"by_nobody\":true}]"));
 }
 
 // A daemon that starts with Ftst stuck at 1 and the fans left at maximum by the one before (it exited with an error
@@ -2599,6 +2658,7 @@ static void test_restart(pthread_t th) {
   int low = 0;
   for (int i = 0; i < 40; i++) { wait_s(1); low += !(MD(0) == 1 && MD(1) == 1 && tg(0) == 5777 && tg(1) == 6100 && ftst() == 1); }
   CHECK(low == 0 && sim_unmanaged_total == 0 && has(BOTH_ERROR) && has("\"reason\":\"curve\"") && has("\"level\":2"));
+  CHECK(has("\"fans_by\":\"max_held\""));  // (10 Dec 2026) held at maximum, not at level 2's rpm
   CHECK(!strcmp(ask("manual 10 0"), "ok\n")); wait_s(8);
   CHECK(tg(0) == 5777 && tg(1) == 6100 && ftst() == 1);
   sim_ftst_stuck = 0; wait_s(20);
@@ -2960,6 +3020,8 @@ static void test_levels_bad(pthread_t th) {
   sim_temp = 75; wait_s(60);  // level 3
   CHECK(MD(0) == 1 && tg(0) == 3765 && MD(1) == 0 && tg(1) == 0 && has("\"target_rpm\":3765,") && logged("-> 3765/- rpm") >= 1);
   CHECK(has("\"fans\":[{\"by_apple\":false,\"error\":false},{\"by_apple\":false,\"error\":true,\"no_limits\":true}]") && logged("fan 1: write failed") == 1);
+  // (10 Dec 2026) without Ftst that fan alone stays with Apple: its no_limits says so, and no "fans_by" for the whole Mac
+  CHECK(!has("fans_by"));
   // 65535: still no good limits, so still not driven, even at maximum: max cooling and failed sensors leave it with
   // macOS (the one exception to them, PROTOCOL.md), and fan 0 goes to its maximum. A wrong reading a minute after the
   // last one: counted, not said
@@ -2967,6 +3029,7 @@ static void test_levels_bad(pthread_t th) {
   CHECK(logged("look wrong") == 1 && has("\"rpm_fans\":[[0,2800,3500,3765,4031,-1],null],"));
   sim_temp = 106; wait_s(12);
   CHECK(has("\"reason\":\"emergency\"") && tg(0) == 4296 && MD(1) == 0 && tg(1) == 0 && has("\"rpm_fans\":[[0,2800,3500,3765,4031,-1],null],"));
+  CHECK(!has("fans_by"));
   sim_temp = 75; sim_fail = 1; wait_s(20);
   CHECK(has("\"reason\":\"sensors\"") && tg(0) == 4296 && MD(1) == 0 && tg(1) == 0 && has("\"no_limits\":true}]"));
   sim_fail = 0; wait_s(240);
@@ -3023,23 +3086,32 @@ static void test_levels_bad(pthread_t th) {
 static void test_m4_limits(pthread_t th) {
   wait_s(12);
   CHECK(MD(0) == 3 && MD(1) == 3 && ftst() == 0 && sim_smc_writes == 0);
+  CHECK(!has("fans_by"));  // (10 Dec 2026) at level 0 the curve leaves the fans to Apple: fancurve is not asked to drive them
   CHECK(logged("fan 1: limits 1300 to 65535 rpm look wrong: fancurve does not drive it until they are right") == 1);
   // 1. macOS stops its fans at 83 °C: the curve would take them (Moderate's 4000). It does not, and says why
   setf("F0Tg", 0); setf("F1Tg", 0); sim_temp = 80; wait_s(120);
   CHECK(MD(0) == 3 && MD(1) == 3 && ftst() == 0 && sim_smc_writes == 0 && logged("requesting unlock") == 0);
   CHECK(has("\"reason\":\"curve\"") && has("{\"by_apple\":false,\"error\":true,\"no_limits\":true}]") && !logged("write failed"));
   CHECK(logged("fans stay with Apple: fan 1 has no plausible limits, and with Ftst fancurve drives all of them or none") == 1);
+  CHECK(has("\"no_limits\":true}],\"fans_by\":\"limits\",\"power_source\"") && !has("fans_by_until"));  // (10 Dec 2026)
   // 2. max cooling and failed sensors do not take them either
   sim_temp = 106; wait_s(30);
   CHECK(has("\"reason\":\"emergency\"") && MD(0) == 3 && MD(1) == 3 && ftst() == 0 && sim_smc_writes == 0);
+  CHECK(has("\"fans_by\":\"limits\""));
   sim_temp = 80; sim_fail = 1; wait_s(30);
   CHECK(has("\"reason\":\"sensors\"") && MD(0) == 3 && MD(1) == 3 && ftst() == 0 && sim_smc_writes == 0);
+  CHECK(has("\"fans_by\":\"limits\""));
   sim_fail = 0; wait_s(60);
   CHECK(logged("fans stay with Apple") == 1 && logged("requesting unlock") == 0);
+  // (10 Dec 2026, review) manual mode does not take them either, and the status says why (PROTOCOL.md: All the fans or none)
+  CHECK(!strcmp(ask("manual 60 0"), "ok\n")); wait_s(6);
+  CHECK(has("\"reason\":\"manual\"") && has("\"fans_by\":\"limits\"") && MD(0) == 3 && MD(1) == 3 && ftst() == 0 && sim_smc_writes == 0);
+  CHECK(!strcmp(ask("auto"), "ok\n")); wait_s(6);
   // 3. a plausible maximum: the unlock from the next cycle, and both fans on their levels
   setf("F1Mx", 6100); wait_s(12);
   CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1 && tg(0) == 4000 && tg(1) == fan1_level(4000) && has(BOTH_OK));
   CHECK(logged("requesting unlock") == 1 && logged("every fan has plausible limits now: fancurve drives the fans") == 1);
+  CHECK(!has("fans_by"));
   // 4. 65535 again: fan 1 keeps 1300 to 6100, and both stay driven (the line waits for the hour: limits_check)
   setf("F1Mx", 65535); wait_s(65);
   CHECK(logged("look wrong") == 1 && logged("every fan has plausible limits now") == 1);
@@ -3477,7 +3549,7 @@ int main(int argc, char **argv) {
     static const char *const m4[] = {"m4", "stuck", "lowtg", "ftst", "stuck2", "restart", "cli", "soak", "cli-soak", "stall-m4", "m4-limits"};
     int is_m4 = 0;
     for (size_t i = 0; i < sizeof m4 / sizeof *m4; i++) is_m4 |= !strcmp(machine, m4[i]);
-    sim_use(is_m4 ? SIM_M4 : !strcmp(machine, "m1") ? SIM_M1 : SIM_M5);
+    sim_use(is_m4 ? SIM_M4 : !strcmp(machine, "m1") || !strcmp(machine, "m1-limits") ? SIM_M1 : SIM_M5);
     sim_no_fans = !strcmp(machine, "air"); sim_no_mode = !strcmp(machine, "nomode"); sim_refuse = !strcmp(machine, "refuse");
   }
   if (machine && (!strcmp(machine, "m6") || !strcmp(machine, "m6mini"))) { sim_table(keys_m6, sizeof keys_m6 / sizeof *keys_m6); sim_fans = machine[2] ? 1 : 2; }
@@ -3497,6 +3569,7 @@ int main(int argc, char **argv) {
     setf("F0Mn", 1200); setf("F0Mx", 5777);
     if (key_named("F1Mn")) { setf("F1Mn", 1300); setf("F1Mx", f1_6100 ? 6100 : 5777); }
     if (machine && !strcmp(machine, "m4-limits")) setf("F1Mx", 65535);  // no plausible limits until the scenario says
+    if (machine && !strcmp(machine, "m1-limits")) setf("F0Mx", 65535);  // the one fan: none until the scenario says
   }
   if (machine && (!strcmp(machine, "stall") || !strncmp(machine, "levels", 6))) {  // the 16" M1 Pro and its fans
     sim_use(SIM_M1); sim_table(keys_m1pro, sizeof keys_m1pro / sizeof *keys_m1pro);
@@ -3605,6 +3678,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(machine, "levels")) test_levels(th);
     else if (!strcmp(machine, "levels-bad")) test_levels_bad(th);
     else if (!strcmp(machine, "m4-limits")) test_m4_limits(th);
+    else if (!strcmp(machine, "m1-limits")) test_m1_limits(th);
     else if (sim_machine == SIM_M4) test_m4(th);
     else if (sim_machine == SIM_M1) test_m1(th);
     else if (sim_no_fans) test_air(th);

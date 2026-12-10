@@ -74,6 +74,19 @@ struct EventNotifierTests {
         #expect(MaxCoolingNotice.body(profile: .aggressive)
             == "The chip is working hard, so the fans are at full speed and manual mode is off. Aggressive takes over once it cools.")
     }
+
+    // (10 Dec 2026, review) It says what the panel's card says: never "full speed" when the fans aren't.
+    @Test func `the notification says who has the fans when fancurve can't drive them`() {
+        let fullSpeed = "The chip is working hard, so the fans are at full speed and manual mode is off. Moderate takes over once it cools."
+        #expect(MaxCoolingNotice.body(profile: .moderate, fansBy: nil) == fullSpeed)
+        // Held at their maximum the fans stay there once it cools: never Moderate taking over
+        #expect(MaxCoolingNotice.body(profile: .moderate, fansBy: .maxHeld)
+            == "The chip is working hard, so the fans are at full speed and manual mode is off. They stay there until macOS can take them back.")
+        #expect(MaxCoolingNotice.body(profile: .moderate, fansBy: .limits)
+            == "The chip is working hard, so manual mode is off. The fans stay with Apple: a fan’s limits look wrong.")
+        #expect(MaxCoolingNotice.body(profile: .moderate, fansBy: .nobody)
+            == "The chip is working hard, so manual mode is off. No one is driving the fans: macOS can’t take them back. Restart the Mac if this lasts.")
+    }
 }
 
 struct ManualSpeedTests {

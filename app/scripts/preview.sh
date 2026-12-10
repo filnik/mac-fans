@@ -1,6 +1,9 @@
 #!/bin/bash
 # Renders the views to PNG without launching the app: scripts/preview.sh OUTPUT-FOLDER [--live|--readme] [--locale en|it|fr|de]
 # --readme renders only the documentation's images, at their final size: readme-images.sh puts them in docs/img.
+# PREVIEW_ONLY=prefix,prefix renders only the panel shots whose names start with one of them (none of the menu bar or
+# whole-Settings images), e.g. PREVIEW_ONLY=overview-limits,history-m1pro; it warns for a prefix no shot has. Empty is
+# as if unset. Not with --live or --readme.
 set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"

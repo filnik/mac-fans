@@ -76,7 +76,9 @@ struct AppSoak {
         offers.load(incidents)
         precondition(!offers.waiting)
         defaults.set("off", forKey: CallSetting.defaultsKey)
-        let store = MonitorStore(sample: { _ in Samples.smc(manual: false) }, detector: audio, client: client, defaults: defaults)
+        // Never the real SMC: a reading with the fans handed back
+        let store = MonitorStore(sample: { _ in Samples.smc(manual: false) }, detector: audio, client: client, defaults: defaults,
+                                 handback: { FanHandback.Reading(modes: [0, 0], ftst: 0) })
         let controller = GuardController(defaults: defaults, worker: GuardWorker(makeSampler: mySampler))
         let sparkle = SparkleController()
         sparkle.start()

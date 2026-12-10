@@ -401,8 +401,8 @@ struct HistoryView: View {
                     dot(fanColor(fan), size: 8).offset(x: left - 6, y: fansTop + fansY(point.fans[fan], s) - 6)
                 }
             }
-            Tooltip(title: title(point, series), rows: rows(point, series), t: t)
-                .offset(x: position > plotWidth / 2 ? left - 12 - 172 : left + 12, y: 66)
+            Tooltip(title: title(point, series), rows: rows(point, series), t: t, width: Tooltip.historyWidth, wraps: true)
+                .offset(x: position > plotWidth / 2 ? left - 12 - Tooltip.historyWidth : left + 12, y: 66)
         }
         .allowsHitTesting(false)
     }
@@ -429,28 +429,61 @@ struct AxisLabels: View {
 
 /// The floating readout next to the pointer.
 struct Tooltip: View {
+    /// History's: as wide as it can be on either side of the pointer without leaving the chart (from the middle, 12 + 180
+    /// reach the panel's edge), so an M1 Pro's "3,765–4,300 rpm" fits on one line by "Curve".
+    static let historyWidth = 180.0
     let title: String
     let rows: [(String, String, Color)]
     let t: Theme
+    var width = 172.0
+    /// History's: a row whose label and value don't fit side by side puts the value under its label, right-aligned, so
+    /// neither is cut ("Curva" and "3.765–4.300 giri/min" on an M1 Pro). Processes keeps one line a row.
+    var wraps = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title).font(.ui(11, .semibold)).monospacedDigit().foregroundStyle(t.fg)
             ForEach(rows.indices, id: \.self) { index in
-                HStack(spacing: 6) {
-                    Capsule().fill(rows[index].2).frame(width: 8, height: 2)
-                    Text(rows[index].0).foregroundStyle(t.fg2).lineLimit(1)
-                    Spacer(minLength: 0)
-                    Text(rows[index].1).fontWeight(.semibold).foregroundStyle(t.fg).monospacedDigit().fixedSize()
+                let row = rows[index]
+                if wraps {
+                    ViewThatFits(in: .horizontal) {
+                        line(row).frame(height: 14)
+                        VStack(alignment: .trailing, spacing: 0) {
+                            HStack(spacing: 6) {
+                                swatch(row.2)
+                                Text(row.0).foregroundStyle(t.fg2).lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .frame(height: 14)
+                            value(row.1).frame(height: 14)
+                        }
+                    }
+                    .font(.ui(11))
+                } else {
+                    line(row).font(.ui(11)).frame(height: 14)
                 }
-                .font(.ui(11)).frame(height: 14)
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .frame(width: 172)
+        .frame(width: width)
         .background(t.tooltip, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(t.border, lineWidth: 0.5))
         .shadow(color: t.tipShadow, radius: 9, y: 6)
+    }
+
+    private func line(_ row: (String, String, Color)) -> some View {
+        HStack(spacing: 6) {
+            swatch(row.2)
+            Text(row.0).foregroundStyle(t.fg2).lineLimit(1)
+            Spacer(minLength: 0)
+            value(row.1)
+        }
+    }
+
+    private func swatch(_ color: Color) -> some View { Capsule().fill(color).frame(width: 8, height: 2) }
+
+    private func value(_ text: String) -> some View {
+        Text(text).fontWeight(.semibold).foregroundStyle(t.fg).monospacedDigit().fixedSize()
     }
 }

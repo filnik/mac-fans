@@ -74,7 +74,18 @@ back the energy mode if `fancurve` had changed it and could not put it back itse
 if any, else the one it found), reading it back to check, and removes the programs, the service, the log rotation, the
 settings and the history. On a Mac without High Power it writes `lowpowermode`, as `fancurve` does, and Automatic
 where High Power was saved or chosen. If the energy mode cannot be put back it stops before removing anything: run it again. If
-the fans do not read as automatic it says that too, and exits with an error. It does not touch a service installed
+the fans do not read as automatic it says that too, and exits with an error. It runs `fans` as root only if it and
+every folder on the way to it are root's alone, as `install.sh` checks. A `fans` that isn't root's alone, isn't
+executable or has another name (a hard link) it deletes without running it (its folder is root's alone). In a folder
+others can change it runs nothing from that folder and removes nothing in it: `fancurve` and `fans` stay. When
+`install.sh`'s plist (`/Library/LaunchDaemons`) or log rotation (`/etc/newsyslog.d`) is on the Mac it still removes
+them, the status file and the socket in `/var/run`, the settings and the history; with neither (only `fancurve`, in
+that folder) it removes nothing. It says how to fix that folder, as `install.sh` does, then to delete
+`fans` without running it, build a new one, put it there and run it again: that run gives the fans back and removes
+the rest. If the fix was replacing a symbolic link, the run after finds only the new `fans`: the old `fancurve` and
+`fans` stay in the folder the link pointed to, for you to delete. A `fans` it cannot delete (a
+folder) it asks you to remove, then the same. Each time, and with `fans` missing, it says how to give the fans back
+from the project folder, or to restart the Mac. It does not touch a service installed
 by the app, nor the settings and the history when nothing of `install.sh` is on the Mac. The logs stay in
 `/var/log/fancurve.log*`, and the lock file `/var/run/fancurve.lock` stays too (removing it would let a second copy
 start next to one started by hand).

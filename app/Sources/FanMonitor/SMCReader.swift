@@ -18,11 +18,15 @@ actor SMCReader {
         return SMCSample(fans: fans(), sensors: sensors ? readSensors() : [])
     }
 
-    /// Who holds the fans, for the check after the service is removed.
+    /// Who holds the fans: for the check after the service is removed, and for the panel while no fancurve runs.
     func handback() -> FanHandback.Reading {
         if !isOpen { isOpen = csmc_open() == 0 }
         guard isOpen else { return FanHandback.Reading(modes: [], ftst: -1, readable: false) }
-        return FanHandback.reading(count: csmc_fan_count(), ftst: csmc_ftst()) { csmc_fan_mode($0) }
+        // The raw mode: 3 is a fan macOS holds, which with Ftst at 1 is still driven (fancurve leaves it alone too)
+        return FanHandback.reading(count: csmc_fan_count(), ftst: csmc_ftst()) { fan in
+            let mode = csmc_fan_mode_raw(fan)
+            return [0, 1, 3].contains(mode) ? mode : -1
+        }
     }
 
     /// The shared reader's summary, for the report's sources.

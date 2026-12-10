@@ -59,8 +59,23 @@ struct MaxCoolingGate: Sendable {
 enum MaxCoolingNotice {
     static var title: String { String(localized: "Max cooling on", comment: "Notification title") }
 
-    static func body(profile: Profile) -> String {
-        String(localized: "The chip is working hard, so the fans are at full speed and manual mode is off. \(profile.name) takes over once it cools.")
+    /// What the panel's card says too (`FancurveStatus.whoHasFans`): at full speed, unless the fans stay with Apple (a
+    /// fan's limits look wrong) or nobody drives one. Never "full speed" when they aren't, and never the profile taking
+    /// over while the fans are held at their maximum: that lasts until macOS can take them back, not until it cools.
+    static func body(profile: Profile, fansBy: FancurveStatus.FansBy? = nil) -> String {
+        switch fansBy {
+        case .maxHeld:
+            String(localized: "The chip is working hard, so the fans are at full speed and manual mode is off. They stay there until macOS can take them back.",
+                   comment: "Notification: max cooling while fancurve holds the fans at their maximum (Ftst stuck)")
+        case .limits:
+            String(localized: "The chip is working hard, so manual mode is off. The fans stay with Apple: a fan’s limits look wrong.",
+                   comment: "Notification: max cooling, but fancurve can't drive the fans")
+        case .nobody:
+            String(localized: "The chip is working hard, so manual mode is off. No one is driving the fans: macOS can’t take them back. Restart the Mac if this lasts.",
+                   comment: "Notification: max cooling, and a fan nobody drives")
+        case .macos, nil:
+            String(localized: "The chip is working hard, so the fans are at full speed and manual mode is off. \(profile.name) takes over once it cools.")
+        }
     }
 
     /// UNUserNotificationCenter needs a bundle: there is none under `swift run` or the tests.
@@ -72,7 +87,7 @@ enum MaxCoolingNotice {
         center?.requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
-    static func post(profile: Profile) { post(title: title, body: body(profile: profile)) }
+    static func post(profile: Profile, fansBy: FancurveStatus.FansBy?) { post(title: title, body: body(profile: profile, fansBy: fansBy)) }
 
     /// The app's other notices go the same way: the memory guard's.
     static func post(title: String, body: String) {

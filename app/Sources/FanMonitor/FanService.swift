@@ -114,28 +114,92 @@ struct ServiceSettings: Sendable, Equatable {
         let deadline = ContinuousClock.now + limit
         while settings()?.pending.isEmpty != true {
             guard ContinuousClock.now < deadline else { return false }
-            try? await Task.sleep(for: poll)
+            do { try await Task.sleep(for: poll) } catch { return false }
         }
         return true
     }
 }
 
 /// With the service gone nobody drives the fans: one left in manual, or `Ftst` left at 1 (M3 and M4 laptops, where
-/// macOS then takes no fan back), stays as it is until the Mac restarts.
+/// macOS then takes no fan back), stays as it is until the Mac restarts. The panel says who has them as the SMC reads
+/// them (`owner`); Remove, Update and Repair count them as back only on proof (`provenBack`).
 enum FanHandback {
     struct Reading: Sendable, Equatable {
-        /// Each fan's mode: 0 automatic, 1 manual, -1 not readable.
+        /// Each fan's mode: 0 automatic, 1 manual, 3 automatic with macOS holding it (smc.h: fan_mode_raw), -1 not
+        /// readable.
         var modes: [Int32]
         /// 1 while macOS has let the fans go; -1 on a Mac without the key; -2 when it could not be read.
         var ftst: Int32
         /// false when the SMC could not be opened or the fans not counted: then nothing is known.
         var readable = true
+    }
 
-        /// Proven, never assumed: every fan reads automatic, and `Ftst` reads 0 or this Mac has none. A fan or an
-        /// `Ftst` that could not be read is not handed back. A Mac without fans has none to hold.
-        var handedBack: Bool { readable && modes.allSatisfy { $0 == 0 } && (ftst == 0 || ftst == -1) }
-        /// Read, and still with fancurve: a fan in manual, or `Ftst` at 1.
-        var held: Bool { readable && (modes.contains(1) || ftst == 1) }
+    /// Who has the fans as the SMC reads them with no fancurve running: the panel's card and Settings say the same,
+    /// except every fan on automatic with an `Ftst` that can't be read, which after Remove, Update or Repair gives
+    /// "Can't tell who has the fans." (`proven`).
+    /// Only a running fancurve knows whether a fan is driven (`fans_by`): another app (Stats) holds them as fancurve
+    /// does, so this never says nobody drives one, nor alarms on a key it can't read.
+    enum Owner: Sendable, Equatable {
+        /// Every fan on automatic (raw mode 0 or 3) and `Ftst` at 0, absent (-1), or a read that failed (-2).
+        case apple
+        /// Every fan in mode 3 with `Ftst` at 1: macOS holds them now, and with nobody to clear `Ftst` it may let go.
+        case macOS
+        /// A fan in manual (`every`: all of them): another app, or fancurve left it so.
+        case manual(every: Bool)
+        /// `Ftst` at 1, no fan in manual and one on automatic (mode 0): macOS has let it go, whoever holds it.
+        case held
+        /// The SMC counts no fans, and the sample (when there is one) has none either: a MacBook Air.
+        case noFans
+        /// Not read, a fan count other than the sample's, a mode that isn't 0, 1 or 3, or, with no fan in manual, an
+        /// `Ftst` value it never has (not 0, 1, -1 or -2).
+        case unknown
+
+        var fact: String {
+            switch self {
+            case .apple: String(localized: "Apple controls the fans.")
+            case .macOS: String(localized: "macOS drives the fans for now.")
+            case .manual(every: true): String(localized: "The fans are set manually: by another app, or left by fancurve.")
+            case .manual: String(localized: "A fan is set manually: by another app, or left by fancurve.")
+            case .held: String(localized: "macOS can’t take the fans back right now: something holds them.")
+            case .noFans: String(localized: "This Mac has no fans.")
+            case .unknown: String(localized: "Can’t tell who has the fans.")
+            }
+        }
+
+        /// Back with macOS, as this owner tells it. Remove, Update and Repair ask `proven` for the owner: an `Ftst`
+        /// that fails to read is never back there.
+        var isBack: Bool { self == .apple || self == .noFans }
+
+        /// Who has the fans, and what to do. `afterRemove`: Remove, or a failed Update or Repair: no fan service of
+        /// ours any more, so nobody will clear `Ftst` and a restart is what gives the fans back. A fan in manual, or
+        /// one let go while `Ftst` is set, may be another app's (Stats): that advice allows for it, as on the panel.
+        func sentence(afterRemove: Bool = false) -> String {
+            let restart = String(localized: "Restart the Mac: macOS takes the fans back when it starts.")
+            let advice: String? = switch self {
+            case .apple, .noFans: nil
+            // Nobody will clear Ftst: after Remove only a restart does
+            case .macOS: afterRemove ? restart : nil
+            case .manual, .held:
+                String(localized: "If no app of yours is running the fans, restart the Mac: macOS takes the fans back when it starts.")
+            case .unknown: afterRemove ? restart : String(localized: "If they stay at a fixed speed, restart the Mac.")
+            }
+            return [fact, advice].compactMap { $0 }.joined(separator: " ")
+        }
+    }
+
+    /// `fans`: how many fans the SMC's sample has, when there is one (the panel; Settings has none).
+    static func owner(_ last: Reading, fans: Int? = nil) -> Owner {
+        if last.readable, last.modes.isEmpty, (fans ?? 0) == 0 { return .noFans }
+        guard last.readable, !last.modes.isEmpty, fans.map({ $0 == last.modes.count }) ?? true,
+              last.modes.allSatisfy({ [0, 1, 3].contains($0) }) else { return .unknown }
+        if last.modes.contains(1) { return .manual(every: last.modes.allSatisfy { $0 == 1 }) }
+        switch last.ftst {
+        // Not held: 0, no key on this Mac (-1), or a read that failed (-2), which alarms nobody on the panel; it proves
+        // nothing either, so after a stop it is no proof (`proven`)
+        case 0, -1, -2: return .apple
+        case 1: return last.modes.contains(0) ? .held : .macOS
+        default: return .unknown
+        }
     }
 
     /// From the SMC's answers: `count` as `csmc_fan_count` gives it (below 0: not readable), `ftst` as `csmc_ftst`.
@@ -144,25 +208,46 @@ enum FanHandback {
         return Reading(modes: (0..<count).map(mode), ftst: ftst)
     }
 
+    /// The fans not proven back with macOS after Remove: who has them (`proven`), and when to restart the Mac.
     static func problem(_ last: Reading) -> String {
-        last.held
-            ? String(localized: "Removed, but the fans are still held at a fixed speed: fancurve was stopped before it could hand them back to macOS. They may stay like that until the Mac restarts, so restart it now.")
-            : String(localized: "Removed, but Fan Monitor couldn’t read the fans to check they are back with macOS. If they stay at a fixed speed, restart the Mac.")
+        String(localized: "Removed.", comment: "The fan service; followed by who has the fans") + " " + proven(last).sentence(afterRemove: true)
     }
 
-    /// The last reading: handed back, or what was still wrong when `limit` ran out. `limit` covers the 90 s launchd
-    /// gives fancurve to stop (`ExitTimeOut`): killed after that, it hands nothing back. A stop takes a few seconds as
-    /// a rule; the whole time only with fans that do not answer.
+    /// Who has the fans after Remove, Update or Repair: `owner`, with only proof counted as back. A read of `Ftst` that
+    /// failed (-2) is never proof that it is 0 (smc.h, `fan_ftst`), so every fan on automatic with it can't be told
+    /// (`unknown`), and is not Apple's. A Mac without fans has none to give back, `Ftst` read or not.
+    static func proven(_ last: Reading) -> Owner {
+        let who = owner(last)
+        return who == .apple && last.ftst == -2 ? .unknown : who
+    }
+
+    /// The fans proven back with macOS (`proven`): no fans, or every fan on automatic with `Ftst` at 0 or absent. What
+    /// ends `wait`, and what Remove, Update and Repair report as back: one rule, so they can't disagree.
+    static func provenBack(_ last: Reading) -> Bool { proven(last).isBack }
+
+    /// `wait`'s limit with a fancurve to stop: launchd gives it 90 s (`ExitTimeOut`), and killed after that, it hands
+    /// nothing back.
+    static let stopLimit: Duration = .seconds(95)
+
+    /// Remove's limit: `stopLimit` when fancurve's status is fresh; 10 s when it isn't, for a fancurve alive with a
+    /// stale status (just woken, just started by launchd) that still hands the fans back.
+    static func removeLimit(running: Bool) -> Duration { running ? stopLimit : .seconds(10) }
+
+    /// The first reading proven back with macOS (`provenBack`), or the last one when `limit` runs out or the task is
+    /// cancelled. A reading with fans and `Ftst` unread (-2) never ends the wait before `limit`: the next one, a `poll`
+    /// later, decides. A Mac without fans ends it at once, whatever `Ftst` reads; `limit` ends it on any reading.
+    /// A stop takes a few seconds as a rule; the whole `limit` only with fans that do not answer, or a key that never
+    /// reads.
     static func wait(
-        read: @Sendable () async -> Reading, limit: Duration = .seconds(95), poll: Duration = .milliseconds(500)
+        read: @Sendable () async -> Reading, limit: Duration = stopLimit, poll: Duration = .milliseconds(500)
     ) async -> Reading {
         let deadline = ContinuousClock.now + limit
-        var last = await read()
-        while !last.handedBack, ContinuousClock.now < deadline {
-            try? await Task.sleep(for: poll)
-            last = await read()
+        while true {
+            let last = await read()
+            if provenBack(last) || ContinuousClock.now >= deadline { return last }
+            // Cancelled: what was read last, never reads back to back
+            do { try await Task.sleep(for: poll) } catch { return last }
         }
-        return last
     }
 }
 
@@ -191,8 +276,9 @@ enum ServiceReinstall {
         /// Not a service the app registered and macOS allowed: nothing was done.
         case skipped
         /// The replacement could not take over. `held` records an unconfirmed handback to macOS. `notRemoved`: the
-        /// old service refused to go and still has the fans, and the text is macOS's answer to unregister.
-        case failed(String?, held: FanHandback.Reading?, notRemoved: Bool = false)
+        /// old service refused to go, and the text is macOS's answer to unregister; with `held` nil it still has the
+        /// fans (a fan in manual, or `Ftst` set). `state`: the service's at the end, such as waiting for the approval.
+        case failed(String?, held: FanHandback.Reading?, notRemoved: Bool = false, state: ServiceState)
     }
 
     /// `running`: fancurve's status is fresh, so there is a fancurve to stop and fans to wait for.
@@ -211,12 +297,22 @@ enum ServiceReinstall {
             if index == 0 { _ = await system.unregister() }
             failure = await system.register()
         }
-        switch await system.state() {
-        // A fancurve that refused to go and still has the fans was not replaced, whatever the registration reads.
-        case .enabled where refusal != nil && last?.handedBack == false: return .failed(refusal, held: nil, notRemoved: true)
+        let state = await system.state()
+        // The fans proven back with macOS, as Remove judges them (`FanHandback.provenBack`); nil: no fancurve to wait for
+        let back = last.map(FanHandback.provenBack)
+        switch state {
+        // A fancurve that refused to go, with the fans not proven back, was not replaced, whatever the registration
+        // reads. It still has them only when a fan is in manual or `Ftst` is set; fans that can't be told go in `held`,
+        // so Settings says who has them.
+        case .enabled where refusal != nil && back == false:
+            let still = switch last.map(FanHandback.proven) ?? .unknown {
+            case .manual, .held, .macOS: true
+            default: false
+            }
+            return .failed(refusal, held: still ? nil : last, notRemoved: true, state: state)
         case .enabled: return .registered
-        case .needsApproval where last?.handedBack != false: return .registered
-        default: return .failed(failure, held: last.flatMap { $0.handedBack ? nil : $0 })
+        case .needsApproval where back != false: return .registered
+        default: return .failed(failure, held: back == false ? last : nil, state: state)
         }
     }
 }
@@ -248,7 +344,7 @@ struct ServiceModel: Sendable, Equatable {
     /// `running`: fancurve's status file is fresh. `outdated`: the fancurve that is running is older than this app.
     /// `problem`: what went wrong with the last Install, Remove, Update or Repair.
     static func make(
-        state: ServiceState, running: Bool, outdated: Bool = false, activity: Activity? = nil, problem: String? = nil
+        state: ServiceState, running: Bool, outdated: Bool = false, activity: Activity? = nil, problem: String? = nil, report: Bool = true
     ) -> ServiceModel {
         var model = ServiceModel(visible: true)
         let outdated = running && outdated
@@ -316,7 +412,7 @@ struct ServiceModel: Sendable, Equatable {
         }
         if let problem {
             model.note = problem
-            model.report = true
+            model.report = report
         }
         return model
     }
@@ -330,6 +426,8 @@ final class ServiceController {
     private(set) var state = ServiceState.unavailable
     private(set) var activity: ServiceModel.Activity?
     private(set) var problem: String?
+    /// The problem offers the report: not while the new service only waits for the approval.
+    private(set) var reportsProblem = true
     @ObservationIgnored private let embedded = FanService.isEmbedded()
     @ObservationIgnored private var watching: Task<Void, Never>?
     /// Ends a call's quiet in the app as well, so a renewal can't take it again while the service is removed.
@@ -338,7 +436,7 @@ final class ServiceController {
     @ObservationIgnored var removed: (@MainActor () -> Void)?
 
     func model(running: Bool, outdated: Bool) -> ServiceModel {
-        ServiceModel.make(state: state, running: running, outdated: outdated, activity: activity, problem: problem)
+        ServiceModel.make(state: state, running: running, outdated: outdated, activity: activity, problem: problem, report: reportsProblem)
     }
 
     /// While the panel is open: the approval happens in System Settings, and nothing announces it.
@@ -363,6 +461,7 @@ final class ServiceController {
         watching?.cancel()
         watching = nil
         problem = nil
+        reportsProblem = true
     }
 
     /// At launch: installs the service when FirstLaunchInstall finds nothing against it. `developerID` comes from the
@@ -438,6 +537,7 @@ final class ServiceController {
     func perform(_ action: ServiceModel.Action) {
         guard activity == nil else { return }
         problem = nil
+        reportsProblem = true
         switch action {
         case .openLoginItems:
             SMAppService.openSystemSettingsLoginItems()
@@ -467,7 +567,24 @@ final class ServiceController {
     private func refresh() async {
         guard embedded, activity == nil else { return }
         let fresh = await Self.read()
-        if activity == nil { state = fresh }
+        guard activity == nil else { return }
+        update(fresh)
+    }
+
+    /// The state macOS gives now, and the end of the approval note once it no longer applies (`endsApprovalNote`).
+    private func update(_ fresh: ServiceState) {
+        if problem != nil, Self.endsApprovalNote(reportsProblem: reportsProblem, fresh: fresh) {
+            problem = nil
+            reportsProblem = true
+        }
+        state = fresh
+    }
+
+    /// The note of an Update or Repair that ended waiting for the approval (the one problem without the report) ends
+    /// with the wait: approved in System Settings, or the service gone from there. Whatever the state read before, so
+    /// an approval that lands before the step's own last read (`finish`) ends it too.
+    nonisolated static func endsApprovalNote(reportsProblem: Bool, fresh: ServiceState) -> Bool {
+        !reportsProblem && fresh != .needsApproval
     }
 
     /// Off the main thread: the status is a round trip to the system.
@@ -554,9 +671,23 @@ final class ServiceController {
             })
         let outcome = await ServiceReinstall.run(system, running: FancurveStatus.load(now: .now) != nil, canBegin: canBegin)
         AppLog.service.notice("\(step, privacy: .public): \(ServiceLog.name(outcome), privacy: .public)")
-        if case .failed(let failure, let held, let notRemoved) = outcome {
-            problem = held.map(FanHandback.problem) ?? (notRemoved ? failure.map(Self.notRemoved) : nil) ?? Self.notRegistered(failure)
+        if case .failed(let failure, let held, let notRemoved, let state) = outcome {
+            problem = Self.reinstallFailed(failure, held: held, notRemoved: notRemoved, state: state)
+            reportsProblem = state != .needsApproval
         }
+    }
+
+    /// Update or Repair failed: who has the fans when they are not back with macOS, then why. macOS's own text goes
+    /// last, whatever it ends with. Waiting for the approval is no failure: approving gives the fans to the new
+    /// fancurve, so no restart is asked for.
+    static func reinstallFailed(_ failure: String?, held: FanHandback.Reading?, notRemoved: Bool, state: ServiceState) -> String {
+        let why = (notRemoved ? failure.map(Self.notRemoved) : nil) ?? Self.notRegistered(failure)
+        guard let held else { return why }
+        guard state != .needsApproval else {
+            return String(localized: "The fan service waits for approval in Login Items: approving it gives the fans to the new fancurve.")
+                + " " + FanHandback.proven(held).fact
+        }
+        return FanHandback.proven(held).sentence(afterRemove: true) + " " + why
     }
 
     private func remove() async {
@@ -565,6 +696,8 @@ final class ServiceController {
             AppLog.service.notice("remove: nothing to do, service \("\(before)", privacy: .public)")
             return
         }
+        // As Update and Repair judge it: a fresh status is a fancurve to stop, and the whole stop to wait for
+        let running = FancurveStatus.load(now: .now) != nil
         let failure = await Self.unregister()
         if let failure, await Self.read() != .notInstalled {
             AppLog.service.error("remove: the service is still registered")
@@ -574,9 +707,12 @@ final class ServiceController {
         endQuiet?()
         removed?()
         activity = .handingBack
-        let last = await FanHandback.wait(read: { await SMCReader.shared.handback() })
+        // Without a fresh status, 10 s: a fancurve may be alive all the same, and hand the fans back meanwhile
+        let last = await FanHandback.wait(
+            read: { await SMCReader.shared.handback() }, limit: FanHandback.removeLimit(running: running))
         ServiceLog.handback(last)
-        if !last.handedBack {
+        // As the wait judges it: only proof is back (`FanHandback.provenBack`)
+        if !FanHandback.provenBack(last) {
             problem = FanHandback.problem(last)
         } else if !(await ServiceSettings.waitForEnergy()) {
             AppLog.service.error("remove: fancurve did not confirm the final power mode in time")
@@ -589,7 +725,7 @@ final class ServiceController {
     private func finish() async {
         let fresh = await Self.read()
         activity = nil
-        state = fresh
+        update(fresh)
     }
 }
 
@@ -610,8 +746,9 @@ enum ServiceLog {
         switch outcome {
         case .registered: "registered again"
         case .skipped: "skipped: not an enabled service, or no longer safe to begin"
-        case .failed(_, let held, let notRemoved):
-            "failed" + (notRemoved ? ", the old service refused to go and still has the fans" : "")
+        case .failed(_, let held, let notRemoved, _):
+            // Refused with `held`: the fans can't be told, so it isn't said to have them (`ServiceReinstall.run`)
+            "failed" + (notRemoved ? ", the old service refused to go" + (held == nil ? " and still has the fans" : "") : "")
                 + (held != nil ? ", the fans were not confirmed back with macOS" : "")
         }
     }
@@ -628,10 +765,12 @@ enum ServiceLog {
     }
 
     static func handback(_ last: FanHandback.Reading) {
-        AppLog.service.notice("fans back to macOS: \(handback(text: last), privacy: .public)")
+        AppLog.service.notice("handback: \(handback(text: last), privacy: .public)")
     }
 
-    /// "confirmed (modes 0 0, no Ftst on this Mac)": each fan's mode, 0 automatic and 1 manual, and the unlock key.
+    /// "back with macOS (modes 0 0, no Ftst on this Mac)": who has the fans as Remove, Update and Repair judge it
+    /// (`FanHandback.proven`), then each fan's raw mode (0 automatic, 1 manual, 3 automatic with macOS holding it, -1 not
+    /// readable) and the unlock key. Nothing else.
     static func handback(text last: FanHandback.Reading) -> String {
         guard last.readable else { return "NOT confirmed (the SMC could not be read)" }
         let ftst = switch last.ftst {
@@ -640,6 +779,14 @@ enum ServiceLog {
         default: "Ftst \(last.ftst)"
         }
         let modes = last.modes.isEmpty ? "no fans" : "modes " + last.modes.map(String.init).joined(separator: " ")
-        return (last.handedBack ? "confirmed" : "NOT confirmed") + " (\(modes), \(ftst))"
+        let owner = switch FanHandback.proven(last) {
+        case .apple, .noFans: "back with macOS"
+        case .macOS: "NOT back: macOS holds them while Ftst is set"
+        case .held: "NOT back: a fan let go while Ftst is set"
+        case .manual(every: true): "NOT back: every fan in manual"
+        case .manual: "NOT back: a fan in manual"
+        case .unknown: "NOT confirmed"
+        }
+        return owner + " (\(modes), \(ftst))"
     }
 }

@@ -150,7 +150,8 @@ struct LevelsTests {
         #expect(apple.card.detail == "This profile leaves them to macOS. Moderate would run them at 4,148–4,372 rpm.")
         // fancurve not running: the curve from before, on these fans the same way; a 14" with 7826 rpm runs every level louder
         let stopped = PanelModel.make(
-            status: nil, smc: Self.fans([7826, 7826], minimum: 2317, rpm: 2400, manual: false), fallbackCurve: .standard, now: Samples.now)
+            status: nil, smc: Self.fans([7826, 7826], minimum: 2317, rpm: 2400, manual: false), fallbackCurve: .standard, now: Samples.now,
+            handback: FanHandback.Reading(modes: [0, 0], ftst: 0))
         #expect(stopped.card.detail == "Apple controls the fans. fancurve would run them at 4,335 rpm.")
         #expect(stopped.ladder.labels == ["Apple", "3,387", "4,335", "5,419", "6,502", "Max"])
     }

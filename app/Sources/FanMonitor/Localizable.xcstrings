@@ -598,6 +598,82 @@
         }
       }
     },
+    "%lld readings in a row failed." : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Messung fehlgeschlagen."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Messungen in Folge fehlgeschlagen."
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld reading failed."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld readings in a row failed."
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld mesure a échoué."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld mesures ont échoué d’affilée."
+                }
+              }
+            }
+          }
+        },
+        "it" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld lettura non riuscita."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld letture di fila non riuscite."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld readings in a row failed. Maximum until the sensors answer again." : {
       "localizations" : {
         "de" : {
@@ -981,6 +1057,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "7 giorni"
+          }
+        }
+      }
+    },
+    "A fan is set manually: by another app, or left by fancurve." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein Lüfter ist manuell eingestellt: von einer anderen App oder von fancurve so gelassen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un ventilateur est réglé manuellement : par une autre app, ou laissé ainsi par fancurve."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Una ventola è impostata a mano: da un’altra app, o lasciata così da fancurve."
           }
         }
       }
@@ -2038,6 +2136,28 @@
         }
       }
     },
+    "Can’t tell who has the fans." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nicht erkennbar, wer die Lüfter steuert."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de dire qui contrôle les ventilateurs."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossibile dire chi gestisce le ventole."
+          }
+        }
+      }
+    },
     "Check for Updates…" : {
       "localizations" : {
         "de" : {
@@ -2647,6 +2767,98 @@
         }
       }
     },
+    "Drag to set the fan yourself. %@ pauses until you switch back." : {
+      "comment" : "A Mac with one fan",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ziehe, um den Lüfter selbst einzustellen. Das Profil „%@“ pausiert, bis du zurückwechselst."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Faites glisser pour régler vous-même le ventilateur. Le profil %@ se met en pause jusqu’à ce que vous reveniez."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trascina per regolare tu la ventola. Il profilo %@ resta in pausa finché non torni indietro."
+          }
+        }
+      }
+    },
+    "Drag to set the fan yourself. Apple's fan control pauses until you switch back." : {
+      "comment" : "A Mac with one fan",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ziehe, um den Lüfter selbst einzustellen. Apples Lüftersteuerung pausiert, bis du zurückwechselst."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Faites glisser pour régler vous-même le ventilateur. Le contrôle des ventilateurs par Apple se met en pause jusqu’à ce que vous reveniez."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trascina per regolare tu la ventola. Il controllo delle ventole di Apple resta in pausa finché non torni indietro."
+          }
+        }
+      }
+    },
+    "Drag to set the fans yourself. %@ pauses until you switch back." : {
+      "comment" : "A Mac with three fans or more",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ziehe, um die Lüfter selbst einzustellen. Das Profil „%@“ pausiert, bis du zurückwechselst."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Faites glisser pour régler vous-même les ventilateurs. Le profil %@ se met en pause jusqu’à ce que vous reveniez."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trascina per regolare tu le ventole. Il profilo %@ resta in pausa finché non torni indietro."
+          }
+        }
+      }
+    },
+    "Drag to set the fans yourself. Apple's fan control pauses until you switch back." : {
+      "comment" : "A Mac with three fans or more",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ziehe, um die Lüfter selbst einzustellen. Apples Lüftersteuerung pausiert, bis du zurückwechselst."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Faites glisser pour régler vous-même les ventilateurs. Le contrôle des ventilateurs par Apple se met en pause jusqu’à ce que vous reveniez."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trascina per regolare tu le ventole. Il controllo delle ventole di Apple resta in pausa finché non torni indietro."
+          }
+        }
+      }
+    },
     "Draws the screen" : {
       "localizations" : {
         "de" : {
@@ -2868,6 +3080,28 @@
         }
       }
     },
+    "Fan %lld isn’t held at its maximum, and macOS can’t take it back." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lüfter %lld wird nicht auf Maximum gehalten, und macOS kann ihn nicht zurücknehmen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le ventilateur %lld n’est pas maintenu à son maximum, et macOS ne peut pas le reprendre."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La ventola %lld non è tenuta al massimo, e macOS non può riprenderla."
+          }
+        }
+      }
+    },
     "Fan %lld isn’t turning: fancurve asks for %@" : {
       "comment" : "One line under the card: keep it short",
       "localizations" : {
@@ -2945,6 +3179,75 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ventola %1$lld: %2$@"
+          }
+        }
+      }
+    },
+    "Fan %lld’s limits look wrong, so fancurve leaves it to Apple." : {
+      "comment" : "Its minimum or maximum speed reads wrong",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Grenzwerte von Lüfter %lld sind fehlerhaft, daher überlässt fancurve ihn Apple."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les limites du ventilateur %lld sont incorrectes, donc fancurve le laisse à Apple."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "I limiti della ventola %lld sono errati, quindi fancurve la lascia ad Apple."
+          }
+        }
+      }
+    },
+    "Fan %lld’s limits look wrong, so fancurve leaves the fans to Apple." : {
+      "comment" : "Its minimum or maximum speed reads wrong",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Grenzwerte von Lüfter %lld sind fehlerhaft, daher überlässt fancurve die Lüfter Apple."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les limites du ventilateur %lld sont incorrectes, donc fancurve laisse les ventilateurs à Apple."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "I limiti della ventola %lld sono errati, quindi fancurve lascia le ventole ad Apple."
+          }
+        }
+      }
+    },
+    "Fan %lld’s limits look wrong, so it stays with Apple." : {
+      "comment" : "Its minimum or maximum speed reads wrong",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Grenzwerte von Lüfter %lld sind fehlerhaft, daher bleibt er bei Apple."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les limites du ventilateur %lld sont incorrectes, il reste donc confié à Apple."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "I limiti della ventola %lld sono errati, quindi resta ad Apple."
           }
         }
       }
@@ -3195,6 +3498,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ventole da 68 °C, media su 30 s."
+          }
+        }
+      }
+    },
+    "Fans held at maximum" : {
+      "comment" : "macOS can't take the fans back",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lüfter auf Maximum gehalten"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ventilateurs maintenus au maximum"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ventole tenute al massimo"
           }
         }
       }
@@ -3686,6 +4012,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Se ti è stato utile, vuoi donare 1 € per sostenerne lo sviluppo? Si apre PayPal nel browser."
+          }
+        }
+      }
+    },
+    "If no app of yours is running the fans, restart the Mac: macOS takes the fans back when it starts." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn keine deiner Apps die Lüfter steuert, starte den Mac neu: macOS übernimmt sie beim Start wieder."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si aucune de vos apps ne pilote les ventilateurs, redémarrez le Mac : macOS les reprend au démarrage."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se nessuna tua app sta gestendo le ventole, riavvia il Mac: macOS se le riprende all’avvio."
+          }
+        }
+      }
+    },
+    "If they stay at a fixed speed, restart the Mac." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn sie auf fester Drehzahl bleiben, starte den Mac neu."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "S’ils restent à vitesse fixe, redémarrez le Mac."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se restano a velocità fissa, riavvia il Mac."
           }
         }
       }
@@ -4520,6 +4890,28 @@
         }
       }
     },
+    "Manual resumes when fancurve can." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der manuelle Modus geht weiter, sobald fancurve es kann."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le mode manuel reprend dès que fancurve le peut."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La modalità manuale riprende quando fancurve potrà."
+          }
+        }
+      }
+    },
     "Manual resumes when the Mac wakes up fully." : {
       "localizations" : {
         "de" : {
@@ -4560,6 +4952,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Manuale: entrambe le ventole al %lld%%"
+          }
+        }
+      }
+    },
+    "Manual: fan %lld at %lld%%" : {
+      "comment" : "The one fan manual mode drives",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manuell: Lüfter %lld bei %lld %%"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manuel : ventilateur %lld à %lld %%"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manuale: ventola %lld al %lld%%"
+          }
+        }
+      }
+    },
+    "Manual: fans at %lld%%" : {
+      "comment" : "Some fans: the others' limits look wrong",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manuell: Lüfter bei %lld %%"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manuel : ventilateurs à %lld %%"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manuale: ventole al %lld%%"
           }
         }
       }
@@ -4694,6 +5132,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Raffreddamento massimo: ventole al massimo"
+          }
+        }
+      }
+    },
+    "Max cooling: the fans stay with Apple" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Maximale Kühlung: Die Lüfter bleiben bei Apple"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refroidissement maximal : ventilateurs à Apple"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Raffreddamento massimo: ventole ad Apple"
           }
         }
       }
@@ -5027,6 +5487,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ancora nessuna cronologia per questo intervallo"
+          }
+        }
+      }
+    },
+    "No one" : {
+      "comment" : "Who controls a fan: nobody, a cooling failure",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Niemand"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Personne"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nessuno"
+          }
+        }
+      }
+    },
+    "No one is driving the fans" : {
+      "comment" : "A cooling failure: no one controls a fan",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Niemand steuert die Lüfter"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Personne ne pilote les ventilateurs"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nessuno comanda le ventole"
           }
         }
       }
@@ -6506,46 +7012,25 @@
         }
       }
     },
-    "Removed, but Fan Monitor couldn’t read the fans to check they are back with macOS. If they stay at a fixed speed, restart the Mac." : {
+    "Removed." : {
+      "comment" : "The fan service; followed by who has the fans",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Entfernt, aber Fan Monitor konnte die Lüfter nicht lesen, um zu prüfen, ob macOS sie wieder steuert. Wenn sie auf fester Drehzahl bleiben, starte den Mac neu."
+            "value" : "Dienst entfernt."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Supprimé, mais Fan Monitor n’a pas pu lire les ventilateurs pour vérifier qu’ils sont revenus à macOS. S’ils restent à vitesse fixe, redémarrez le Mac."
+            "value" : "Service supprimé."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Rimosso, ma Fan Monitor non è riuscito a leggere le ventole per verificare che siano tornate a macOS. Se restano a velocità fissa, riavvia il Mac."
-          }
-        }
-      }
-    },
-    "Removed, but the fans are still held at a fixed speed: fancurve was stopped before it could hand them back to macOS. They may stay like that until the Mac restarts, so restart it now." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Entfernt, aber die Lüfter laufen weiter mit fester Drehzahl: fancurve wurde gestoppt, bevor es sie an macOS zurückgeben konnte. Das kann bis zum Neustart des Mac so bleiben, starte ihn also jetzt neu."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Supprimé, mais les ventilateurs restent bloqués à vitesse fixe : fancurve a été arrêté avant de pouvoir les rendre à macOS. Ils risquent de rester ainsi jusqu’au redémarrage du Mac, alors redémarrez-le maintenant."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rimosso, ma le ventole sono ancora bloccate a velocità fissa: fancurve è stato fermato prima di restituirle a macOS. Potrebbero restare così fino al riavvio del Mac, quindi riavvialo ora."
+            "value" : "Servizio rimosso."
           }
         }
       }
@@ -6702,6 +7187,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Segnala…"
+          }
+        }
+      }
+    },
+    "Restart the Mac if this lasts." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Starte den Mac neu, wenn das anhält."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Redémarrez le Mac si cela dure."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se dura, riavvia il Mac."
+          }
+        }
+      }
+    },
+    "Restart the Mac: macOS takes the fans back when it starts." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Starte den Mac neu: macOS übernimmt die Lüfter beim Start wieder."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Redémarrez le Mac : macOS reprend les ventilateurs au démarrage."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Riavvia il Mac: macOS si riprende le ventole all’avvio."
           }
         }
       }
@@ -6927,6 +7456,28 @@
         }
       }
     },
+    "Sensors not answering: the fans stay with Apple" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sensoren antworten nicht: Lüfter bei Apple"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capteurs sans réponse : ventilateurs à Apple"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "I sensori non rispondono: ventole ad Apple"
+          }
+        }
+      }
+    },
     "Set up the fan service" : {
       "localizations" : {
         "de" : {
@@ -7078,6 +7629,74 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Rallentano: %@ ha finito."
+          }
+        }
+      }
+    },
+    "Some fans aren’t held at their maximum, and macOS can’t take them back." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einige Lüfter werden nicht auf Maximum gehalten, und macOS kann sie nicht zurücknehmen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Certains ventilateurs ne sont pas maintenus à leur maximum, et macOS ne peut pas les reprendre."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alcune ventole non sono tenute al massimo, e macOS non può riprenderle."
+          }
+        }
+      }
+    },
+    "Some fans’ limits look wrong, so fancurve leaves the fans to Apple." : {
+      "comment" : "Their minimum or maximum speed reads wrong",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Grenzwerte einiger Lüfter sind fehlerhaft, daher überlässt fancurve die Lüfter Apple."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les limites de certains ventilateurs sont incorrectes, donc fancurve laisse les ventilateurs à Apple."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "I limiti di alcune ventole sono errati, quindi fancurve lascia le ventole ad Apple."
+          }
+        }
+      }
+    },
+    "Some fans’ limits look wrong, so they stay with Apple." : {
+      "comment" : "Their minimum or maximum speed reads wrong",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Grenzwerte einiger Lüfter sind fehlerhaft, daher bleiben sie bei Apple."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les limites de certains ventilateurs sont incorrectes, ils restent donc confiés à Apple."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "I limiti di alcune ventole sono errati, quindi restano ad Apple."
           }
         }
       }
@@ -7512,6 +8131,52 @@
         }
       }
     },
+    "The chip is working hard, so manual mode is off. No one is driving the fans: macOS can’t take them back. Restart the Mac if this lasts." : {
+      "comment" : "Notification: max cooling, and a fan nobody drives",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Chip arbeitet stark, daher ist der manuelle Modus aus. Niemand steuert die Lüfter: macOS kann sie nicht zurücknehmen. Starte den Mac neu, wenn das anhält."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La puce travaille beaucoup, le mode manuel est donc désactivé. Personne ne pilote les ventilateurs : macOS ne peut pas les reprendre. Redémarrez le Mac si cela dure."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il chip sta lavorando molto, quindi la modalità manuale è disattivata. Nessuno comanda le ventole: macOS non può riprenderle. Se dura, riavvia il Mac."
+          }
+        }
+      }
+    },
+    "The chip is working hard, so manual mode is off. The fans stay with Apple: a fan’s limits look wrong." : {
+      "comment" : "Notification: max cooling, but fancurve can't drive the fans",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Chip arbeitet stark, daher ist der manuelle Modus aus. Die Lüfter bleiben bei Apple: Die Grenzwerte eines Lüfters sind fehlerhaft."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La puce travaille beaucoup, le mode manuel est donc désactivé. Les ventilateurs restent confiés à Apple : les limites d’un ventilateur sont incorrectes."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il chip sta lavorando molto, quindi la modalità manuale è disattivata. Le ventole restano ad Apple: i limiti di una ventola sono errati."
+          }
+        }
+      }
+    },
     "The chip is working hard, so the fans are at full speed and manual mode is off. %@ takes over once it cools." : {
       "localizations" : {
         "de" : {
@@ -7530,6 +8195,51 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Il chip sta lavorando molto, quindi le ventole sono al massimo e la modalità manuale è disattivata. Il profilo %@ riprende quando si raffredda."
+          }
+        }
+      }
+    },
+    "The chip is working hard, so the fans are at full speed and manual mode is off. They stay there until macOS can take them back." : {
+      "comment" : "Notification: max cooling while fancurve holds the fans at their maximum (Ftst stuck)",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Chip arbeitet stark, daher laufen die Lüfter auf voller Drehzahl und der manuelle Modus ist aus. Sie bleiben dort, bis macOS sie zurücknehmen kann."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La puce travaille beaucoup : les ventilateurs sont à fond et le mode manuel est désactivé. Ils y restent jusqu’à ce que macOS puisse les reprendre."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il chip sta lavorando molto, quindi le ventole sono al massimo e la modalità manuale è disattivata. Restano lì finché macOS non può riprenderle."
+          }
+        }
+      }
+    },
+    "The chip read %@ °C or more twice in a row, so manual mode is off." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Chip hatte zweimal in Folge %@ °C oder mehr, daher ist der manuelle Modus aus."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La puce a atteint %@ °C ou plus deux fois de suite, donc le mode manuel est désactivé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il chip ha segnato %@ °C o più due volte di fila, quindi la modalità manuale è disattivata."
           }
         }
       }
@@ -7558,6 +8268,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Il chip ha segnato %1$@ °C o più due volte di fila, quindi la modalità manuale è disattivata. Ventole al massimo finché non scende sotto %2$@ °C, poi il profilo %3$@."
+          }
+        }
+      }
+    },
+    "The chip read %@ °C or more twice in a row." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Chip hatte zweimal in Folge %@ °C oder mehr."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La puce a atteint %@ °C ou plus deux fois de suite."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il chip ha segnato %@ °C o più due volte di fila."
           }
         }
       }
@@ -7700,24 +8432,68 @@
         }
       }
     },
-    "The fans are set manually." : {
+    "The fan service waits for approval in Login Items: approving it gives the fans to the new fancurve." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die Lüfter sind manuell eingestellt."
+            "value" : "Der Lüfterdienst wartet auf die Freigabe unter Anmeldeobjekte: Die Freigabe übergibt die Lüfter dem neuen fancurve."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Les ventilateurs sont réglés manuellement."
+            "value" : "Le service des ventilateurs attend votre autorisation dans Ouverture : l’autoriser donne les ventilateurs au nouveau fancurve."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Le ventole sono impostate a mano."
+            "value" : "Il servizio delle ventole attende l’approvazione in Elementi login: approvarlo dà le ventole al nuovo fancurve."
+          }
+        }
+      }
+    },
+    "The fans are set manually: by another app, or left by fancurve." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Lüfter sind manuell eingestellt: von einer anderen App oder von fancurve so gelassen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les ventilateurs sont réglés manuellement : par une autre app, ou laissés ainsi par fancurve."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le ventole sono impostate a mano: da un’altra app, o lasciate così da fancurve."
+          }
+        }
+      }
+    },
+    "The fans aren’t held at their maximum, and macOS can’t take them back." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Lüfter werden nicht auf Maximum gehalten, und macOS kann sie nicht zurücknehmen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les ventilateurs ne sont pas maintenus à leur maximum, et macOS ne peut pas les reprendre."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le ventole non sono tenute al massimo, e macOS non può riprenderle."
           }
         }
       }
@@ -7774,6 +8550,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Le ventole rallentano dopo %1$@ sotto %2$@ °C."
+          }
+        }
+      }
+    },
+    "The fans stay with Apple" : {
+      "comment" : "fancurve drives none of the fans",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Lüfter bleiben bei Apple"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les ventilateurs restent confiés à Apple"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le ventole restano ad Apple"
+          }
+        }
+      }
+    },
+    "The fans’ limits look wrong, so fancurve leaves them to Apple." : {
+      "comment" : "Their minimum or maximum speed reads wrong",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Grenzwerte der Lüfter sind fehlerhaft, daher überlässt fancurve sie Apple."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les limites des ventilateurs sont incorrectes, donc fancurve les laisse à Apple."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "I limiti delle ventole sono errati, quindi fancurve le lascia ad Apple."
           }
         }
       }
@@ -7929,6 +8751,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Questo Mac non ha ventole"
+          }
+        }
+      }
+    },
+    "This Mac has no fans." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Mac hat keine Lüfter."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce Mac n’a pas de ventilateur."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questo Mac non ha ventole."
           }
         }
       }
@@ -9107,6 +9951,50 @@
         }
       }
     },
+    "macOS can’t take the fans back right now: something holds them." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS kann die Lüfter gerade nicht zurücknehmen: Etwas hält sie fest."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS ne peut pas reprendre les ventilateurs pour l’instant : quelque chose les bloque."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Per ora macOS non può riprendersi le ventole: qualcosa le blocca."
+          }
+        }
+      }
+    },
+    "macOS can’t take the fans back, so fancurve keeps them at full speed until it can." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS kann die Lüfter nicht zurücknehmen, daher hält fancurve sie auf voller Drehzahl, bis es das kann."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS ne peut pas reprendre les ventilateurs, fancurve les garde donc à fond jusqu’à ce qu’il le puisse."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS non può riprendersi le ventole, quindi fancurve le tiene al massimo finché non potrà."
+          }
+        }
+      }
+    },
     "macOS did not apply the energy mode." : {
       "localizations" : {
         "de" : {
@@ -9191,6 +10079,73 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "macOS non ha rimosso il servizio ventole: %@"
+          }
+        }
+      }
+    },
+    "macOS drives the fans for now." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vorerst steuert macOS die Lüfter."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS pilote les ventilateurs pour l’instant."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Per ora le ventole le gestisce macOS."
+          }
+        }
+      }
+    },
+    "macOS is driving the fans: fancurve can’t take them right now." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS steuert die Lüfter: fancurve kann sie gerade nicht übernehmen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS pilote les ventilateurs : fancurve ne peut pas les reprendre pour l’instant."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS sta comandando le ventole: per ora fancurve non può prenderle."
+          }
+        }
+      }
+    },
+    "macOS is driving the fans: fancurve tries again at %@." : {
+      "comment" : "A time of day",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS steuert die Lüfter: fancurve versucht es um %@ erneut."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS pilote les ventilateurs : fancurve réessaie à %@."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS sta comandando le ventole: fancurve riprova alle %@."
           }
         }
       }
@@ -9302,6 +10257,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "memguard sorveglia già i comandi degli agenti AI"
+          }
+        }
+      }
+    },
+    "not at maximum" : {
+      "comment" : "A fan fancurve can't hold at its maximum while macOS can't take it back",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "nicht auf Maximum"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "pas au maximum"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "non al massimo"
           }
         }
       }

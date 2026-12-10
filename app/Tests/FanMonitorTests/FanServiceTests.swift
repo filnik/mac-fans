@@ -84,27 +84,107 @@ struct FanServiceTests {
         let reads = ReadCount()
         let handedBack = await FanHandback.wait(
             read: { await reads.next() < 3 ? .init(modes: [1, 1], ftst: -1) : .init(modes: [0, 0], ftst: -1) },
-            limit: .seconds(5), poll: .milliseconds(10))
-        #expect(handedBack.handedBack)
+            limit: .seconds(20), poll: .milliseconds(10))
+        #expect(FanHandback.provenBack(handedBack))
         #expect(await reads.count == 3)
+    }
+
+    // (review 13) The wait ends only on proof (`provenBack`), the rule Remove, Update and Repair report by. An Ftst that
+    // fails to read (-2) is none: a daemon that reads it so can't clear Ftst either, and holds the fans in manual at
+    // maximum. With nothing but -2 the wait runs to its limit, and Remove can't tell who has the fans
+    @Test func `an unread Ftst alone never ends the wait`() async {
+        let reads = ReadCount()
+        let start = ContinuousClock.now
+        let last = await FanHandback.wait(
+            read: { _ = await reads.next(); return .init(modes: [0, 0], ftst: -2) }, limit: .milliseconds(200), poll: .milliseconds(10))
+        #expect(ContinuousClock.now - start >= .milliseconds(200))
+        #expect(last == .init(modes: [0, 0], ftst: -2) && !FanHandback.provenBack(last))
+        #expect(FanHandback.proven(last) == .unknown && FanHandback.proven(last).fact == "Can’t tell who has the fans.")
+        #expect(FanHandback.problem(last) == "Removed. Can’t tell who has the fans. Restart the Mac: macOS takes the fans back when it starts.")
+    }
+
+    // (review 13) Each -2 leaves the decision to the next read: here the fifth, which reads Ftst at 0
+    @Test func `unread Ftst readings then Ftst at 0 end the wait at the 0, back`() async {
+        let reads = ReadCount()
+        let last = await FanHandback.wait(
+            read: { await reads.next() < 5 ? .init(modes: [0, 0], ftst: -2) : .init(modes: [0, 0], ftst: 0) },
+            limit: .seconds(30), poll: .milliseconds(10))
+        #expect(last == .init(modes: [0, 0], ftst: 0) && FanHandback.provenBack(last))
+        #expect(await reads.count == 5)
+    }
+
+    // Proof at the first read ends the wait there: Ftst at 0 or absent, or no fans, Ftst read or not
+    @Test func `Ftst at 0 or absent and a Mac without fans end the wait at once`() async {
+        for reading in [FanHandback.Reading(modes: [0, 0], ftst: -1), .init(modes: [0, 3], ftst: 0), .init(modes: [], ftst: -1),
+                        .init(modes: [], ftst: -2)] {
+            let reads = ReadCount()
+            let last = await FanHandback.wait(read: { _ = await reads.next(); return reading }, limit: .seconds(30), poll: .milliseconds(10))
+            #expect(last == reading && FanHandback.provenBack(last), "\(reading)")
+            #expect(await reads.count == 1, "\(reading)")
+        }
+    }
+
+    // (review 12) fancurve could not clear Ftst and holds the fans in manual at maximum: an unread Ftst changes nothing
+    // about a fan in manual, in the outcome too
+    @Test func `fans in manual with an unread Ftst stay in manual in the outcome`() async {
+        let last = await FanHandback.wait(read: { .init(modes: [1, 1], ftst: -2) }, limit: .milliseconds(50), poll: .milliseconds(10))
+        #expect(last == .init(modes: [1, 1], ftst: -2) && !FanHandback.provenBack(last))
+        #expect(FanHandback.proven(last) == .manual(every: true))
+        #expect(FanHandback.problem(last).hasPrefix("Removed. The fans are set manually: by another app, or left by fancurve."))
+    }
+
+    // (review 13) Remove without a fresh status: a fancurve alive with a stale one (just woken, just started by launchd)
+    // still hands the fans back, so the same wait, for 10 s; with a fresh status the whole stop, 95 s
+    @Test func `removeLimit: 10 s when fancurve's status isn't fresh, 95 s when it is`() {
+        #expect(FanHandback.removeLimit(running: false) == .seconds(10))
+        #expect(FanHandback.removeLimit(running: true) == .seconds(95) && FanHandback.stopLimit == .seconds(95))
+    }
+
+    // (review 13, ML-08) Cancelled, the wait returns what it read last: no read after read with the sleep swallowed
+    @Test func `a cancelled wait ends without reading again`() async {
+        let reads = ReadCount()
+        let waiting = Task {
+            await FanHandback.wait(read: { _ = await reads.next(); return .init(modes: [0, 0], ftst: 1) }, limit: .seconds(60), poll: .seconds(5))
+        }
+        waiting.cancel()
+        let last = await waiting.value
+        #expect(last == .init(modes: [0, 0], ftst: 1))
+        #expect(await reads.count <= 2)
     }
 
     @Test func `remove reports a fan left in manual and Ftst left at 1`() async {
         func wait(_ reading: FanHandback.Reading) async -> Bool {
-            await FanHandback.wait(read: { reading }, limit: .milliseconds(60), poll: .milliseconds(10)).handedBack
+            FanHandback.provenBack(await FanHandback.wait(read: { reading }, limit: .milliseconds(60), poll: .milliseconds(10)))
         }
         #expect(await !wait(.init(modes: [0, 1], ftst: -1)))
         // M3 and M4 laptops: in automatic, but macOS takes no fan back while Ftst is 1.
         #expect(await !wait(.init(modes: [0, 0], ftst: 1)))
         #expect(await wait(.init(modes: [0, 0], ftst: 0)))
-        // No fans (MacBook Air): nothing to report.
+        // No fans (MacBook Air): nothing to report, Ftst read or not.
         #expect(await wait(.init(modes: [], ftst: -1)))
+        let fanless = FanHandback.Reading(modes: [], ftst: -2)
+        #expect(await wait(fanless) && FanHandback.proven(fanless) == .noFans)
         // (A fan whose mode could not be read used to pass here, as "no mode key": unknown is not handed back.)
         #expect(await !wait(.init(modes: [-1], ftst: -1)))
         // An SMC that can't be opened: unknown, so it is reported, with its own message.
         let unreadable = FanHandback.Reading(modes: [], ftst: -1, readable: false)
         #expect(await !wait(unreadable))
-        #expect(FanHandback.problem(unreadable).contains("couldn’t read the fans"))
+        #expect(FanHandback.problem(unreadable) == "Removed. Can’t tell who has the fans. Restart the Mac: macOS takes the fans back when it starts.")
+    }
+
+    // (review 11) Approved in System Settings while the panel is open: the note of an Update or Repair that ended
+    // waiting for the approval (the one problem without the report) goes with the wait; any other problem stays.
+    // (review 12) Whatever the state read before: an approval that lands between the step's last read and its end
+    // (`finish`, which applies the same rule) ends the note too, not only one the panel's refresh sees change
+    @Test func `the approval note ends once the service no longer waits for approval`() {
+        #expect(ServiceController.endsApprovalNote(reportsProblem: false, fresh: .enabled))
+        #expect(ServiceController.endsApprovalNote(reportsProblem: false, fresh: .notInstalled))
+        #expect(!ServiceController.endsApprovalNote(reportsProblem: false, fresh: .needsApproval))
+        #expect(!ServiceController.endsApprovalNote(reportsProblem: true, fresh: .enabled))
+        #expect(!ServiceController.endsApprovalNote(reportsProblem: true, fresh: .notInstalled))
+        // and with the note gone the section is the running service's, with no report to offer
+        let running = ServiceModel.make(state: .enabled, running: true, problem: nil, report: true)
+        #expect(running.title == "Running" && running.note == "Starts with the Mac. Remove gives the fans back to macOS." && !running.report)
     }
 
     @Test func `each state offers its own buttons`() {

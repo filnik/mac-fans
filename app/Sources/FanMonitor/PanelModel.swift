@@ -1,7 +1,7 @@
 import Foundation
 
 /// The menu bar item: plain while Apple is in control, orange while fancurve holds the fans, blue with a hand in
-/// manual mode, red at the safety maximum.
+/// manual mode, red at the safety maximum, with the fans held at their maximum and when nobody drives one (`fans_by`).
 struct MenuBarState: Sendable, Equatable {
     enum Tone: Sendable { case plain, orange, red, blue }
     var text: String
@@ -21,10 +21,15 @@ struct MenuBarState: Sendable, Equatable {
         if status.reason == .sensors { return MenuBarState(text: "—°", tone: .red, warning: false, accessibilityLabel: "") }
         let measured = status.warming ? nil : status.average
         let text = degrees(measured ?? hottest ?? status.reading)
-        if status.isSafetyMaximum { return MenuBarState(text: text, tone: .red, warning: false, accessibilityLabel: "") }
-        if status.manual != nil { return MenuBarState(text: text, tone: .blue, warning: false, accessibilityLabel: "", hand: true) }
+        if status.isSafetyMaximum || status.fansBy == .maxHeld || status.fansBy == .nobody {
+            return MenuBarState(text: text, tone: .red, warning: false, accessibilityLabel: "")
+        }
+        // While fancurve says Apple has the fans (`fans_by`), whatever the profile or manual mode asks: plain, as the
+        // panel's card. Without the field (an older fancurve) as before.
+        let withApple = status.fansWithApple
+        if status.manual != nil, !withApple { return MenuBarState(text: text, tone: .blue, warning: false, accessibilityLabel: "", hand: true) }
         let holds = status.state == .running && !status.warming && status.level >= 1 && !status.appleIsHigher
-            && status.profileRunsFans
+            && status.profileRunsFans && !withApple
         return MenuBarState(text: text, tone: holds ? .orange : .plain, warning: false, accessibilityLabel: "")
     }
 }
@@ -351,11 +356,13 @@ struct PanelModel: Sendable, Equatable {
 
     static let empty = make(status: nil, smc: SMCSample(), fallbackCurve: .standard, now: .now)
 
-    /// `manualEnded`: when max cooling last turned manual mode off, as the app saw it in the events.
+    /// `manualEnded`: when max cooling last turned manual mode off, as the app saw it in the events. `handback`: who has
+    /// the fans as the SMC reads them, for when no fancurve runs (`FanHandback.owner`).
     static func make(
         status: FancurveStatus?, smc: SMCSample, fallbackCurve: Curve, now: Date, manualEnded: Date? = nil,
         lastDuration: ManualDuration = .untilSwitchBack, calendar: Calendar = .current, call: CallCard? = nil,
-        calls: CallSetting = .ask, quiet phase: CallQuiet.Phase = .idle, app: AppVersion? = .bundle
+        calls: CallSetting = .ask, quiet phase: CallQuiet.Phase = .idle, app: AppVersion? = .bundle,
+        handback: FanHandback.Reading? = nil
     ) -> PanelModel {
         let v2 = status?.v2
         let active = v2?.profile ?? .moderate
@@ -384,10 +391,21 @@ struct PanelModel: Sendable, Equatable {
             profile.other = v2.powerSource == .battery
                 ? String(localized: "On power adapter: \(v2.profileAc.name)") : String(localized: "On battery: \(v2.profileBattery.name)")
             // In manual mode only who drives the fans changes: the energy mode stays.
+            // The fans manual mode would drive: not one whose limits look wrong. `no_limits` alone says so, as it comes
+            // with `error` false where fancurve isn't asked to drive them (the Apple profile, level 0, quiet). "both" only
+            // for the two fans of a Mac that has two, as the manual card's title.
+            let fans = status?.fans ?? []
+            let count = fans.isEmpty ? smc.fans.count : fans.filter { !$0.noLimits }.count
+            let both = count == 2 && (fans.isEmpty || fans.count == 2)
             let paused = runsFans
-                ? String(localized: "Drag to set both fans yourself. \(active.name) pauses until you switch back.")
-                : String(localized: "Drag to set both fans yourself. Apple's fan control pauses until you switch back.")
-            hand.caption = paused
+                ? both ? String(localized: "Drag to set both fans yourself. \(active.name) pauses until you switch back.")
+                    : count == 1 ? String(localized: "Drag to set the fan yourself. \(active.name) pauses until you switch back.", comment: "A Mac with one fan")
+                    : String(localized: "Drag to set the fans yourself. \(active.name) pauses until you switch back.", comment: "A Mac with three fans or more")
+                : both ? String(localized: "Drag to set both fans yourself. Apple's fan control pauses until you switch back.")
+                    : count == 1 ? String(localized: "Drag to set the fan yourself. Apple's fan control pauses until you switch back.", comment: "A Mac with one fan")
+                    : String(localized: "Drag to set the fans yourself. Apple's fan control pauses until you switch back.", comment: "A Mac with three fans or more")
+            // Manual mode would drive none: every fan left to Apple for their limits (`fans_by` limits), or none has any
+            hand.caption = status.flatMap { $0.whoHasFans == .limits || count == 0 && !fans.isEmpty ? limitsWhy($0) : nil } ?? paused
             if !runsFans { profile.text = active.body }
         }
         let hottest = smc.hottest
@@ -420,33 +438,45 @@ struct PanelModel: Sendable, Equatable {
                 }
             }
 
-            // The safety cards say the fans are at maximum only if fancurve could set them.
-            let failed = status.fans.contains(where: \.error)
+            // The cards go by what fancurve says it decided (`fans_by`), never by the errors and the SMC's modes: it leaves
+            // every fan to Apple (`withApple`: a fan's limits with Ftst, or macOS), holds them at maximum, or nobody drives
+            // one, a cooling failure. Without the field (an older fancurve) as before. A write failed only for a fan
+            // fancurve drives: one without plausible limits is not driven, and its row and `limitsLeft` say so.
+            let withApple = status.fansWithApple, nobody = status.fansBy == .nobody, atMaximum = status.fansBy == .maxHeld
+            let failed = status.fansBy == nil && status.fans.contains { $0.error && !$0.noLimits }
             if status.reason == .sensors {
                 let silent = Format.seconds(status.failedReadings * 5)
                 hero = ReadingLabel(value: "—", label: String(localized: "No reading for \(silent)"), key: nil)
                 side = nil
                 ladder.needle = nil
                 ladder.level = curve.topLevel
-                ladder.style = .red
-                level = curve.topLevel
+                ladder.style = withApple || nobody ? .would : .red
+                level = withApple || nobody ? nil : curve.topLevel
                 footer = String(localized: "fancurve running, last good reading \(silent) ago")
                 caption = String(localized: "Not answering for \(silent)")
                 hand.enabled = false
                 hand.tone = .red
                 if link.takesCommands { hand.caption = String(localized: "Not available while the sensors don’t answer.") }
+                let readings = String(localized: "\(status.failedReadings) readings in a row failed.")
                 card = StatusCard(
                     tone: .red, icon: .alert,
-                    title: failed ? String(localized: "Sensors not answering: fan write failed")
+                    title: nobody ? noOneTitle
+                        : withApple ? String(localized: "Sensors not answering: the fans stay with Apple")
+                        : failed ? String(localized: "Sensors not answering: fan write failed")
                         : String(localized: "Sensors not answering: fans at maximum"),
-                    detail: String(localized: "\(status.failedReadings) readings in a row failed. Maximum until the sensors answer again."))
+                    // nobody: the hero and By hand already say the sensors are silent; the card has room for the alarm only
+                    detail: nobody ? noOneDriving(status)
+                        : withApple ? readings + " " + whyWithApple(status, now: now, calendar: calendar)
+                        // Held at their maximum the fans stay there once the sensors answer, until macOS can take them back
+                        : atMaximum ? readings + " " + heldAtMaximum
+                        : String(localized: "\(status.failedReadings) readings in a row failed. Maximum until the sensors answer again."))
             } else if status.isSafetyMaximum {
                 let on = Format.degrees(curve.emergencyOn), off = Format.degrees(curve.emergencyOff)
                 let ended = v2?.event.flatMap { $0.type == StatusV2.Event.manualOffMaxCooling ? Date(timeIntervalSince1970: $0.time) : nil }
                     ?? manualEnded
-                ladder.style = .red
+                ladder.style = withApple || nobody ? .would : .red
                 ladder.level = curve.topLevel
-                level = curve.topLevel
+                level = withApple || nobody ? nil : curve.topLevel
                 hand.enabled = false
                 hand.tone = .red
                 if link.takesCommands {
@@ -454,12 +484,22 @@ struct PanelModel: Sendable, Equatable {
                         String(localized: "Turned off at \(Format.time($0, calendar)) by max cooling. You can take over again once the chip reads below \(off) °C.")
                     } ?? String(localized: "Not available while the chip is at \(on) °C or more. Back once it reads below \(off) °C.")
                 }
+                let chip = ended == nil ? String(localized: "The chip read \(on) °C or more twice in a row.")
+                    : String(localized: "The chip read \(on) °C or more twice in a row, so manual mode is off.")
                 card = StatusCard(
                     tone: .red, icon: .alert,
-                    title: failed ? String(localized: "Max cooling: fan write failed") : String(localized: "Max cooling: fans at full speed"),
-                    detail: ended == nil
-                        ? String(localized: "The chip read \(on) °C or more twice in a row. Full speed until it reads below \(off) °C.")
-                        : String(localized: "The chip read \(on) °C or more twice in a row, so manual mode is off. Full speed until it reads below \(off) °C, then \(active.name)."))
+                    title: nobody ? noOneTitle
+                        : withApple ? String(localized: "Max cooling: the fans stay with Apple")
+                        : failed ? String(localized: "Max cooling: fan write failed") : String(localized: "Max cooling: fans at full speed"),
+                    // nobody: By hand already says the chip is at max cooling; the card has room for the alarm only
+                    // Held at their maximum the fans stay there once it cools, until macOS can take them back: never
+                    // "until it reads below", nor "then <profile>"
+                    detail: nobody ? noOneDriving(status)
+                        : withApple ? chip + " " + whyWithApple(status, now: now, calendar: calendar)
+                        : atMaximum ? chip + " " + heldAtMaximum
+                        : ended == nil
+                            ? String(localized: "The chip read \(on) °C or more twice in a row. Full speed until it reads below \(off) °C.")
+                            : String(localized: "The chip read \(on) °C or more twice in a row, so manual mode is off. Full speed until it reads below \(off) °C, then \(active.name)."))
             } else if status.warming {
                 hero = hottestNow
                 side = nil
@@ -515,12 +555,28 @@ struct PanelModel: Sendable, Equatable {
                 hand.until = manual.until.map { String(localized: "Back at \(Format.time(Date(timeIntervalSince1970: $0), calendar))") } ?? ""
                 hand.ends = manual.until.map { Date(timeIntervalSince1970: $0) }
                 let maximum = Format.degrees(curve.emergencyOn)
-                card = StatusCard(
-                    tone: .blue, icon: .hand, title: String(localized: "Manual: both fans at \(manual.percent)%"),
-                    detail: left.map {
-                        String(localized: "\(active.name) comes back in \(Format.countdown($0)). Max cooling at \(maximum) °C turns manual mode off.")
-                    } ?? String(localized: "\(active.name) is paused until you switch back. Max cooling at \(maximum) °C turns manual mode off."),
-                    button: String(localized: "Back to \(active.name)"))
+                // A fan whose limits look wrong is not driven (without Ftst it stays with Apple alone): not "both fans".
+                let driven = status.fans.indices.filter { !(status.fans[$0].error && status.fans[$0].noLimits) }
+                // No fan driven at all (every fan's limits look wrong): the fans stay with Apple, never "Manual: fans at".
+                // `withApple` says it already (`noFanDriven`); this keeps the blue card from ever naming no fan.
+                let noneDriven = !status.fans.isEmpty && driven.isEmpty
+                // "both" only for the two fans of a Mac that has two: one fan is named, three or more (or none) are "fans".
+                let manualTitle = driven.count == 2 && status.fans.count == 2 ? String(localized: "Manual: both fans at \(manual.percent)%")
+                    : driven.count == 1 ? String(localized: "Manual: fan \(driven[0] + 1) at \(manual.percent)%", comment: "The one fan manual mode drives")
+                    : String(localized: "Manual: fans at \(manual.percent)%", comment: "Some fans: the others' limits look wrong")
+                card = withApple || noneDriven
+                    // Manual mode is on, but fancurve leaves every fan to Apple: the card says why, and that manual mode
+                    // still holds.
+                    ? StatusCard(
+                        tone: .amber, icon: .alert, title: String(localized: "The fans stay with Apple", comment: "fancurve drives none of the fans"),
+                        detail: whyWithApple(status, now: now, calendar: calendar) + " " + String(localized: "Manual resumes when fancurve can."),
+                        button: String(localized: "Back to \(active.name)"))
+                    : StatusCard(
+                        tone: .blue, icon: .hand, title: manualTitle,
+                        detail: left.map {
+                            String(localized: "\(active.name) comes back in \(Format.countdown($0)). Max cooling at \(maximum) °C turns manual mode off.")
+                        } ?? String(localized: "\(active.name) is paused until you switch back. Max cooling at \(maximum) °C turns manual mode off."),
+                        button: String(localized: "Back to \(active.name)"))
             } else if status.fans.isEmpty, smc.fans.isEmpty {
                 // A Mac without fans (MacBook Air): fancurve stays up for the sensors, the history and the processes.
                 level = nil
@@ -564,6 +620,15 @@ struct PanelModel: Sendable, Equatable {
                     tone: .neutral, icon: .fan,
                     title: stopped ? String(localized: "Apple controls the fans. They are stopped.") : String(localized: "Apple controls the fans."),
                     detail: String(localized: "The curve takes over once the average stays at \(Format.degrees(curve.thresholds[0])) °C or more for two readings in a row."))
+            } else if withApple {
+                // fancurve says it leaves every fan to Apple (`fans_by`): macOS does not give them up, or with Ftst a fan
+                // whose limits never read right keeps them all there. The status still says what the profile asks for:
+                // the bar shows that level dashed, as one the profile would use, never as one held.
+                ladder.style = .would
+                level = nil
+                card = StatusCard(
+                    tone: .amber, icon: .alert, title: String(localized: "The fans stay with Apple", comment: "fancurve drives none of the fans"),
+                    detail: whyWithApple(status, now: now, calendar: calendar))
             } else if status.appleIsHigher {
                 card = StatusCard(
                     tone: .neutral, icon: .fan, title: String(localized: "Apple is spinning the fans faster"),
@@ -635,16 +700,46 @@ struct PanelModel: Sendable, Equatable {
                     detail: detail)
             }
         } else {
-            let would = hottest.map { curve.level(for: $0.value) }
-            let owner = smc.fans.contains(where: \.isManual) ? String(localized: "The fans are set manually.") : String(localized: "Apple controls the fans.")
+            // Who has the fans, as the SMC reads them now; nothing before the first read. Settings says the same after
+            // Remove, Update or Repair, except every fan on automatic with an Ftst that can't be read, which gives "Can't
+            // tell who has the fans." there (`FanHandback.proven`)
+            let who = handback.map { FanHandback.owner($0, fans: smc.fans.count) }
+            let would = who == .noFans ? nil : hottest.map { curve.level(for: $0.value) }
             ladder.level = would
             ladder.style = .would
             ladder.needle = hottest.map { Ladder.position(of: $0.value, on: curve) }
+            let run = would.flatMap { $0 > 0 ? String(localized: "fancurve would run them at \(speeds(curve.speeds($0))).") : nil }
             card = StatusCard(
                 tone: .amber, icon: .alert, title: String(localized: "fancurve isn’t running"),
-                detail: would.map { $0 > 0 ? owner + " " + String(localized: "fancurve would run them at \(speeds(curve.speeds($0))).") : owner } ?? owner)
+                detail: [who?.sentence(), run].compactMap { $0 }.joined(separator: " "))
         }
 
+        // Ftst that cannot be cleared outweighs what the profile, manual mode or a call ask (`fans_by`): every fan is held at
+        // its maximum, or nobody drives one. The safety cards say it in their own titles.
+        if let status, status.fansBy == .maxHeld || status.fansBy == .nobody, status.reason != .sensors, !status.isSafetyMaximum {
+            let resumes = manual != nil ? " " + String(localized: "Manual resumes when fancurve can.") : ""
+            // A quiet's End Now would read as ending the hold, which it can't: Quiet Fans, under the card, ends the quiet.
+            // Back to the profile stays, as the card says manual mode waits.
+            if card.action == .endQuiet {
+                card.button = nil
+                card.action = .backToProfile
+            }
+            ladder.path = nil
+            if status.fansBy == .nobody {
+                // Not every fan is held: the level the profile asks for, dashed, and none in History
+                ladder.style = .would
+                level = nil
+                card = StatusCard(tone: .red, icon: .alert, title: noOneTitle, detail: noOneDriving(status) + resumes,
+                                  button: card.button, action: card.action)
+            } else {
+                ladder.style = .red
+                ladder.level = curve.topLevel
+                level = curve.topLevel
+                card = StatusCard(
+                    tone: .red, icon: .alert, title: String(localized: "Fans held at maximum", comment: "macOS can't take the fans back"),
+                    detail: heldAtMaximum + " " + restartIfItLasts + resumes, button: card.button, action: card.action)
+            }
+        }
         // The fans are quiet whatever the card says: a manual set now would start when the quiet ends. Quiet Fans, on
         // right under the slider, says why; the caption's line goes to it, at the panel's fixed height.
         if v2?.isQuiet == true, hand.enabled {
@@ -653,8 +748,16 @@ struct PanelModel: Sendable, Equatable {
         }
         // An older fancurve runs the fans as before; what it lacks (quiet during calls) waits for the update.
         if link == .needsUpdate { footer = String(localized: "fancurve update pending") }
+        // A fan whose limits never read right is left to Apple while fancurve drives the others (without Ftst): the card
+        // adds which, in manual mode too.
+        if let status, status.fansBy == nil, !status.fansWithApple, [.red, .orange, .blue].contains(card.tone),
+           let left = limitsLeft(status) {
+            card.detail += " " + left
+        }
         if status?.manualSuspended == true {
-            card.detail += " " + (v2?.isDark == true ? String(localized: "Manual resumes when the Mac wakes up fully.")
+            // Held with Ftst stuck the fans stay so after the call or the wake: manual mode waits for fancurve
+            card.detail += " " + (status?.fansBy == .maxHeld || status?.fansBy == .nobody ? String(localized: "Manual resumes when fancurve can.")
+                : v2?.isDark == true ? String(localized: "Manual resumes when the Mac wakes up fully.")
                 : held ? String(localized: "Manual resumes afterwards.", comment: "After Quiet Fans is turned off") : String(localized: "Manual resumes after the call."))
         }
         card.report = status.map { $0.fans.contains(where: \.error) } ?? true
@@ -679,6 +782,68 @@ struct PanelModel: Sendable, Equatable {
             link: link, keepingAwake: v2?.keepAwake.active == true,
             awakeBlocked: v2?.keepAwakeBatteryLow == true && (status?.average ?? 0) >= StatusV2.KeepAwake.hotAt,
             notTurning: status == nil ? nil : notTurning(fans, smc.fans), source: v2?.powerSource, call: call)
+    }
+
+    /// Why fancurve leaves every fan to Apple (`fans_by` `limits` or `macos`), in one sentence that says only what the
+    /// status shows: which fans' limits look wrong (`no_limits`, PROTOCOL.md: Each fan's levels), or that macOS has them
+    /// and, when the status says, until when (When macOS does not yield).
+    static func whyWithApple(_ status: FancurveStatus, now: Date, calendar: Calendar) -> String {
+        if status.fansBy == .macos {
+            guard let until = status.fansByUntil, until > now.timeIntervalSince1970 else {
+                return String(localized: "macOS is driving the fans: fancurve can’t take them right now.")
+            }
+            let time = Format.time(Date(timeIntervalSince1970: until), calendar)
+            return String(localized: "macOS is driving the fans: fancurve tries again at \(time).", comment: "A time of day")
+        }
+        return limitsWhy(status)
+    }
+
+    /// Which fans' limits look wrong (`no_limits`), so that fancurve leaves every fan to Apple.
+    static func limitsWhy(_ status: FancurveStatus) -> String {
+        let wrong = status.fans.indices.filter { status.fans[$0].noLimits }
+        if wrong.count == 1 {
+            return wrong.count == status.fans.count
+                ? String(localized: "Fan \(wrong[0] + 1)’s limits look wrong, so fancurve leaves it to Apple.", comment: "Its minimum or maximum speed reads wrong")
+                : String(localized: "Fan \(wrong[0] + 1)’s limits look wrong, so fancurve leaves the fans to Apple.", comment: "Its minimum or maximum speed reads wrong")
+        }
+        return wrong.count == status.fans.count
+            ? String(localized: "The fans’ limits look wrong, so fancurve leaves them to Apple.", comment: "Their minimum or maximum speed reads wrong")
+            : String(localized: "Some fans’ limits look wrong, so fancurve leaves the fans to Apple.", comment: "Their minimum or maximum speed reads wrong")
+    }
+
+    /// `fans_by` `nobody`: never softened, at max cooling and with failed sensors too.
+    static var noOneTitle: String { String(localized: "No one is driving the fans", comment: "A cooling failure: no one controls a fan") }
+
+    /// Which fans nobody drives (`by_nobody`), and why.
+    static func noOneDriving(_ status: FancurveStatus) -> String {
+        noOneWhy(status.fans.indices.filter { status.fans[$0].byNobody }, of: status.fans.count) + " " + restartIfItLasts
+    }
+
+    /// `alone`: the fans nobody drives, of `count`.
+    static func noOneWhy(_ alone: [Int], of count: Int) -> String {
+        alone.count == 1
+            ? String(localized: "Fan \(alone[0] + 1) isn’t held at its maximum, and macOS can’t take it back.")
+            : alone.count == count
+            ? String(localized: "The fans aren’t held at their maximum, and macOS can’t take them back.")
+            : String(localized: "Some fans aren’t held at their maximum, and macOS can’t take them back.")
+    }
+
+    /// `fans_by` `max_held`.
+    static var heldAtMaximum: String {
+        String(localized: "macOS can’t take the fans back, so fancurve keeps them at full speed until it can.")
+    }
+
+    static var restartIfItLasts: String { String(localized: "Restart the Mac if this lasts.") }
+
+    /// The fans fancurve leaves to Apple while it drives the others, as their limits never read right; nil if none.
+    static func limitsLeft(_ status: FancurveStatus) -> String? {
+        let wrong = status.fans.indices.filter { status.fans[$0].noLimits && status.fans[$0].error }
+        guard let first = wrong.first else { return nil }
+        // Every fan (with `fans_by` this is `limits`, and the amber card says it): as that card does
+        guard wrong.count < status.fans.count else { return limitsWhy(status) }
+        return wrong.count == 1
+            ? String(localized: "Fan \(first + 1)’s limits look wrong, so it stays with Apple.", comment: "Its minimum or maximum speed reads wrong")
+            : String(localized: "Some fans’ limits look wrong, so they stay with Apple.", comment: "Their minimum or maximum speed reads wrong")
     }
 
     /// "4,000 rpm", or "maximum" for the top of the curve.
@@ -737,7 +902,17 @@ struct PanelModel: Sendable, Equatable {
         // fancurve's own word, after 10 s under about 100 rpm: "spinning up…" would otherwise last for as long as the fan stands still.
         let still = String(localized: "not turning", comment: "A fan fancurve drives that stands still")
         row.notTurning = fan.isManual && file?.error != true && file?.notTurning == true
-        if manual, fan.isManual {
+        if file?.byNobody == true {
+            // fancurve says nobody drives it (`fans_by` `nobody`): never Apple's "automatic", whatever its mode reads.
+            row.control = String(localized: "No one", comment: "Who controls a fan: nobody, a cooling failure")
+            row.detail = String(localized: "not at maximum", comment: "A fan fancurve can't hold at its maximum while macOS can't take it back")
+            row.dot = .red
+        } else if status?.fansBy == .maxHeld || status?.fansBy == .nobody, fan.isManual {
+            // Held in manual at its maximum, whatever the profile or manual mode ask: not a failed write.
+            row.control = "fancurve"
+            row.detail = String(localized: "maximum", comment: "Fan speed: each fan's maximum")
+            row.dot = .red
+        } else if manual, fan.isManual {
             row.control = String(localized: "Manual", comment: "Who controls a fan")
             row.detail = file?.error == true ? failed : row.notTurning ? still
                 : spinningUp(fan) ? spinning : String(localized: "target \(Format.rpm(fan.target))")
@@ -755,8 +930,10 @@ struct PanelModel: Sendable, Equatable {
             row.control = String(localized: "Manual", comment: "Who controls a fan")
             row.detail = String(localized: "target \(Format.rpm(fan.target))")
         } else if file?.error == true {
-            // After a write that failed fancurve gives the fan back to Apple: the failure must still show.
-            row.detail = failed
+            // After a write that failed fancurve gives the fan back to Apple: the failure must still show. When fancurve
+            // says who has the fans (`fans_by`) the error is that, not a write: a fan on automatic is Apple's (with Ftst
+            // stuck, one macOS still holds), and only a fan whose limits look wrong says so.
+            if status?.fansBy == nil || file?.noLimits == true { row.detail = failed }
         } else if file?.byApple == true, status?.profileRunsFans == true {
             row.detail = String(localized: "higher than curve")
         }

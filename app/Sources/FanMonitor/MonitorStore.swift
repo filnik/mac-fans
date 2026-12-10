@@ -18,6 +18,9 @@ final class MonitorStore {
     @ObservationIgnored private let client: DaemonClient
     /// The status file at `now`; the second date is the last wake, while a file from before it may still count.
     @ObservationIgnored private let loadStatus: (Date, Date?) -> FancurveStatus?
+    /// Who holds the fans as the SMC reads them, read only while no fancurve is running: the card says who has them.
+    @ObservationIgnored private let handback: @Sendable () async -> FanHandback.Reading
+    @ObservationIgnored private var handbackNow: FanHandback.Reading?
     @ObservationIgnored private let rings: any MonitorRings
     @ObservationIgnored private let detector: any CallDetecting
     @ObservationIgnored private var loop: Task<Void, Never>?
@@ -74,14 +77,20 @@ final class MonitorStore {
         await SMCReader.shared.sample(sensors: sensors)
     }
 
+    private nonisolated static func readHandback() async -> FanHandback.Reading {
+        await SMCReader.shared.handback()
+    }
+
     init(sample: @escaping @Sendable (Bool) async -> SMCSample = MonitorStore.readSMC,
          detector: any CallDetecting = MicrophoneWatcher(), rings: any MonitorRings = RingReader(),
          client: DaemonClient = DaemonClient(), defaults: UserDefaults = .standard,
-         loadStatus: @escaping (Date, Date?) -> FancurveStatus? = { FancurveStatus.load(now: $0, wokeAt: $1) }) {
+         loadStatus: @escaping (Date, Date?) -> FancurveStatus? = { FancurveStatus.load(now: $0, wokeAt: $1) },
+         handback: @escaping @Sendable () async -> FanHandback.Reading = MonitorStore.readHandback) {
         self.defaults = defaults
         notifier = EventNotifier(notified: defaults.object(forKey: EventNotifier.defaultsKey) as? Int)
         self.client = client
         self.loadStatus = loadStatus
+        self.handback = handback
         self.sample = sample
         self.detector = detector
         self.rings = rings
@@ -218,7 +227,11 @@ final class MonitorStore {
 
     func tick(now: Date = .now) async {
         let status = loadStatus(now, wokeAt)
+        // Read before the status is taken: no publish meanwhile shows fancurve gone without who has the fans
+        let reading = status == nil ? await handback() : nil
+        guard !Task.isCancelled else { return }
         take(status, now: now)
+        handbackNow = reading
         if let curve = status?.curve { self.curve = curve }
         notify(status)
         calls.tick(available: status?.v2?.quiet != nil, reported: status?.v2?.isQuiet == true)
@@ -250,7 +263,7 @@ final class MonitorStore {
         if status?.isSafetyMaximum != true { manualEnded = nil }
         model = PanelModel.make(
             status: status, smc: smc, fallbackCurve: curve, now: now, manualEnded: manualEnded, lastDuration: lastDuration,
-            call: calls.card, calls: calls.setting, quiet: calls.machine.phase)
+            call: calls.card, calls: calls.setting, quiet: calls.machine.phase, handback: handbackNow)
         onChange?()
     }
 
@@ -264,7 +277,7 @@ final class MonitorStore {
         }
         if maxCooling.reading(event: event, maximum: status?.isSafetyMaximum == true, updated: status?.updated),
            let profile = status?.v2?.profile {
-            MaxCoolingNotice.post(profile: profile)
+            MaxCoolingNotice.post(profile: profile, fansBy: status?.whoHasFans)
         }
     }
 

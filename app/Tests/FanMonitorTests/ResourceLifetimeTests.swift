@@ -145,7 +145,7 @@ struct ResourceLifetimeTests {
         let samples = WaitingRings()
         let store = MonitorStore(sample: { _ in _ = await samples.short(in: URL(fileURLWithPath: "/")); return SMCSample() },
                                  detector: SilentDetector(), client: DaemonClient(path: "/dev/null"),
-                                 loadStatus: { _, _ in nil })
+                                 loadStatus: { _, _ in nil }, handback: { .init(modes: [0, 0], ftst: 0) })
         store.start()
         try await waitUntil { await samples.shortReads > 0 }
         for i in 0..<40 {
@@ -180,7 +180,7 @@ struct ResourceLifetimeTests {
 
     @Test func sleepingMonitorReleasesStore() async throws {
         var store: MonitorStore? = MonitorStore(sample: { _ in SMCSample() }, detector: SilentDetector(),
-                                                loadStatus: { _, _ in nil })
+                                                loadStatus: { _, _ in nil }, handback: { .init(modes: [0, 0], ftst: 0) })
         let observed = WeakReference(store)
         store?.start()
         try await waitUntil { store?.history.samples.isEmpty == false }
@@ -191,7 +191,7 @@ struct ResourceLifetimeTests {
     @Test func slowRingReadsCoalesce() async throws {
         let rings = WaitingRings()
         let store = MonitorStore(sample: { _ in SMCSample() }, detector: SilentDetector(), rings: rings,
-                                 client: DaemonClient(path: "/dev/null"), loadStatus: { _, _ in nil })
+                                 client: DaemonClient(path: "/dev/null"), loadStatus: { _, _ in nil }, handback: { .init(modes: [0, 0], ftst: 0) })
         store.setPanelOpen(true)
         for i in 1...40 {
             await store.tick(now: Date.now.addingTimeInterval(Double(i * 61)))

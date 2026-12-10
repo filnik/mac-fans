@@ -153,6 +153,9 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
         /// (10 Dec 2026) The fan never had plausible limits (smc.h), so fancurve does not drive it; with `Ftst` it drives
         /// none of the fans. false when absent (older daemons) or not a boolean.
         var noLimits = false
+        /// (10 Dec 2026) With `fans_by` `nobody`: this fan is not held at its maximum, and nobody drives it. false when
+        /// absent or not a boolean.
+        var byNobody = false
     }
 
     var updated: Double
@@ -177,6 +180,32 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
     var fans: [Fan]
     /// What version 2 adds; nil with the daemon installed before profiles existed.
     var v2: StatusV2?
+    /// `fans_by` and `fans_by_until` (10 Dec 2026), read apart from the rest, as `v2` is.
+    private var who: Who?
+
+    /// Who has the fans while fancurve does not drive the ones its profile, manual mode or max cooling hand it.
+    enum FansBy: String, Sendable {
+        /// With `Ftst` a fan never had plausible limits, so every fan stays with Apple.
+        case limits
+        /// macOS does not give the fans up: they stay with it for 10 minutes, or until a command.
+        case macos
+        /// `Ftst` cannot be cleared: fancurve holds every fan in manual at its maximum.
+        case maxHeld = "max_held"
+        /// The same, and a fan cannot be held there (`Fan.byNobody`): nobody drives it. A cooling failure.
+        case nobody
+    }
+
+    /// A word this app does not know, or a value of another kind, reads as absent: never the whole status.
+    private struct Who: Decodable, Sendable, Equatable {
+        var fansBy: FansBy?
+        var until: Double?
+        private enum CodingKeys: String, CodingKey { case fansBy, fansByUntil }
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            fansBy = ((try? container.decodeIfPresent(String.self, forKey: .fansBy)) ?? nil).flatMap(FansBy.init(rawValue:))
+            until = fansBy == .macos ? (try? container.decodeIfPresent(Double.self, forKey: .fansByUntil)) ?? nil : nil
+        }
+    }
 
     static let staleAfter: TimeInterval = 15
     static let warmTarget = 5
@@ -200,6 +229,7 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
               abs(now.timeIntervalSince1970 - status.updated) <= staleAfter || waking(status.updated, now: now, wokeAt: wokeAt)
         else { return nil }
         status.v2 = (try? decoder.decode(StatusV2.self, from: data)).flatMap { $0.version >= 2 ? $0 : nil }
+        status.who = try? decoder.decode(Who.self, from: data)
         return status
     }
 
@@ -216,6 +246,22 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
 
     /// Every fan stays with Apple because Apple already spins it at least as fast as the curve.
     var appleIsHigher: Bool { !fans.isEmpty && fans.allSatisfy(\.byApple) }
+    /// Who has the fans while fancurve does not drive the ones it would (`fans_by`, PROTOCOL.md: Status file). nil while
+    /// it drives them or is not asked to, from older daemons, which do not say, and for a word this app does not know:
+    /// then the app goes by `fans` and `reason`, as before. Never worked out here from the errors and the SMC's modes.
+    var fansBy: FansBy? { who?.fansBy }
+    /// With `.macos`: when fancurve tries again, as Unix time; nil when the status does not say.
+    var fansByUntil: Double? { who?.until }
+    /// fancurve leaves every fan to macOS: a fan's limits look wrong (with `Ftst`, or no fan has any), or macOS does not
+    /// give them up. Without `fans_by` also when every fan says it is not driven (`noFanDriven`).
+    var fansWithApple: Bool { whoHasFans == .limits || whoHasFans == .macos }
+    /// `fansBy`, or `limits` for a status without the word whose every fan says it is not driven (`noFanDriven`): what
+    /// the panel's card and the notification say.
+    var whoHasFans: FansBy? { fansBy ?? (noFanDriven ? .limits : nil) }
+    /// Every fan says fancurve does not drive it, its limits never read right (`no_limits`, in error): fancurve's own
+    /// word for each fan, not worked out from the SMC. A fancurve that says `fans_by` says `limits` then; this covers
+    /// a status written between its cycles without the word.
+    var noFanDriven: Bool { !fans.isEmpty && fans.allSatisfy { $0.noLimits && $0.error } }
     var isSafetyMaximum: Bool {
         reason == .emergency || reason == .sensors || curve.map { level > $0.topLevel } ?? false
     }
@@ -240,7 +286,7 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
 }
 
 extension FancurveStatus.Fan {
-    private enum CodingKeys: String, CodingKey { case byApple, error, notTurning, noLimits }
+    private enum CodingKeys: String, CodingKey { case byApple, error, notTurning, noLimits, byNobody }
 
     /// In an extension, so the memberwise initializer stays.
     init(from decoder: Decoder) throws {
@@ -249,6 +295,7 @@ extension FancurveStatus.Fan {
         error = try container.decode(Bool.self, forKey: .error)
         notTurning = (try? container.decodeIfPresent(Bool.self, forKey: .notTurning)) == true
         noLimits = (try? container.decodeIfPresent(Bool.self, forKey: .noLimits)) == true
+        byNobody = (try? container.decodeIfPresent(Bool.self, forKey: .byNobody)) == true
     }
 }
 

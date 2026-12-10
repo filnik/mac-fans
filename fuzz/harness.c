@@ -716,10 +716,18 @@ static void t_procs(const uint8_t *d, size_t n) {
       for (size_t b = 0; b < 4 && n; b++) u |= (uint32_t)d[((size_t)(f * 2 + k) * 4 + b) % n] << (8 * b);
       memcpy(&lim[f][k], &u, sizeof u);
     }
+  // (10 Dec 2026) who has the fans: bits 0 to 2 of the last byte, out of range too (NBY and above write nothing); the
+  // fans nobody drives from the second and third bytes, every bit; the pause's end as a double from the input, NaN,
+  // infinities and negatives too
+  uint64_t ub = 0;
+  for (size_t b = 0; b < 8 && n; b++) ub |= (uint64_t)d[(b * 7 + 3) % n] << (8 * b);
+  double until; memcpy(&until, &ub, sizeof until);
+  int by = n ? d[n - 1] & 7 : 0;
+  unsigned nobody = n > 2 ? (unsigned)d[1] | (unsigned)d[2] << 8 | (unsigned)d[1] << 24 : 0;
   Status st = {.s = &ctl, .state = "running", .act = ACT_CURVE, .t = 70, .sensor = "Tp01", .now = fz_now, .wall = 1.8e9, .pid = 1,
                .nfans = nf, .by_apple = fan_apple, .error = last_err, .set = &settings, .energy = {0, 0}, .energy_error = "",
                .man = &manual, .quiet = &quiet, .resp = &r, .profile = P_MODERATE, .not_turning = n && (d[0] & 0x10) ? NULL : still,
-               .limits = n && (d[0] & 0x20) ? lim : NULL};
+               .limits = n && (d[0] & 0x20) ? lim : NULL, .fans_by = by, .fans_by_until = until, .nobody = nobody};
   r.state = n && (d[0] & 1) ? RESP_BUSY : r.state;
   int len = status_json(js, sizeof js, &st);
   if (len <= 0) fz_fail("the status file does not fit in %zu bytes", sizeof js);
@@ -765,6 +773,53 @@ static void t_procs(const uint8_t *d, size_t n) {
     flagged++;
   }
   if (len > 0 && flagged != bad) fz_fail("no_limits on %d fans, %d without plausible limits", flagged, bad);
+  // (10 Dec 2026) fans_by once, right after "fans", one of the four words, absent out of range; its time only with
+  // macos, a number the app reads as Unix time; by_nobody only with nobody, as true, before no_limits and
+  // not_turning, on the fans with their bit and no others
+  const char *fb = strstr(js, "\"fans_by\":");
+  int valid = by > BY_NONE && by < NBY;
+  if (!fb != !valid) fz_fail("fans_by %d: %s", by, fb ? "written" : "missing");
+  if (fb) {
+    char want[48];
+    snprintf(want, sizeof want, "],\"fans_by\":\"%s\",", FANS_BY[by]);
+    if (strncmp(fb - 2, want, strlen(want))) fz_fail("fans_by %d written as %.40s", by, fb - 2);
+    if (strstr(fb + 1, "\"fans_by\":")) fz_fail("fans_by twice");
+  }
+  const char *fu = strstr(js, "\"fans_by_until\":");
+  if (fu) {
+    char *end;
+    double v = strtod(fu + strlen("\"fans_by_until\":"), &end);
+    const char *macos = "\"fans_by\":\"macos\",";
+    if (by != BY_MACOS || !(v >= 1 && v < 1e11) || *end != ',' || fu - js < (long)strlen(macos) ||
+        strncmp(fu - strlen(macos), macos, strlen(macos)))
+      fz_fail("fans_by_until with fans_by %d: %.60s", by, fu);
+  } else if (by == BY_MACOS && until >= 1 && until < 1e11) fz_fail("no fans_by_until for %g", until);
+  int unheld_said = 0, named = 0;
+  for (int f = 0; by == BY_NOBODY && f < nf; f++) unheld_said += nobody >> f & 1;
+  for (const char *q = js; (q = strstr(q, "\"by_nobody\":")); q++) {
+    static const char *const after[] = {"\"by_nobody\":true}", "\"by_nobody\":true,\"no_limits\"", "\"by_nobody\":true,\"not_turning\""};
+    int ok = 0;
+    for (int i = 0; i < 3; i++) ok |= !strncmp(q, after[i], strlen(after[i]));
+    if (!ok)
+      fz_fail("by_nobody written other than as true in a fan: %.40s", q);
+    named++;
+  }
+  if (named != unheld_said) fz_fail("by_nobody on %d fans, %d said", named, unheld_said);
+  // (10 Dec 2026, review) and per fan, not only the count: by_nobody in fan f's object exactly when bit f is set, so a
+  // shift from one fan to the next is caught. A fan's object has no braces inside.
+  const char *fo = strstr(js, "\"fans\":[");
+  if (!fo) fz_fail("no fans in the status");
+  fo += strlen("\"fans\":[");
+  for (int f = 0; f < nf; f++) {
+    if (f && *fo++ != ',') fz_fail("fans without fan %d", f);
+    const char *close = *fo == '{' ? strchr(fo, '}') : NULL;
+    if (!close) fz_fail("fan %d written as %.20s", f, fo);
+    const char *bn = strstr(fo, "\"by_nobody\":");
+    int written = bn && bn < close, want = by == BY_NOBODY && (nobody >> f & 1);
+    if (written != want) fz_fail("fan %d: by_nobody %s with bit %d", f, written ? "written" : "missing", want);
+    fo = close + 1;
+  }
+  if (*fo != ']') fz_fail("fans: more than %d fans", nf);
 }
 
 // --- text -------------------------------------------------------------------------------------------------------

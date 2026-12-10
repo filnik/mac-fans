@@ -54,7 +54,10 @@ speed, so that macOS doesn't have them during a build or a render, for 15 minute
 Meanwhile the section says **Update pending**.
 
 Right after the old service goes, macOS may refuse the new one for a few seconds: the app tries again for about
-10 seconds. If the update still fails, the section says why and offers **Repair**, which does the same step again.
+10 seconds. If the update still fails, the section says why, in the words listed under [Remove](#remove), and offers
+**Repair**, which does the same step again, while the old service is still registered, or **Install…** when none is.
+If the new service waits for approval in Login Items instead, the section says **Waiting for approval** with **Login
+Items…** and **Remove**, without **Report…**: approving it gives the fans to the new `fancurve`.
 
 A service installed from source is updated from the source tree: the app shows the command, `sudo ./install.sh`.
 
@@ -68,12 +71,23 @@ which can take up to 95 seconds.
 
 **Remove** stops `fancurve`. It hands the fans back to macOS first, then puts back the energy mode if a call had
 changed it. The section says **Waiting for macOS to take the fans back from fancurve. This can take up to 95
-seconds.** The app then checks both results and tells you when something is off:
+seconds.** When `fancurve`'s status isn't fresh (not running, or just woken) it waits up to about 10 seconds. The
+fans count as back with macOS only on proof, after Update and Repair too: every fan on automatic with `Ftst` reading 0
+or missing on that Mac, or no fans at all. An `Ftst` that can't be read proves nothing (**Can't tell who has the
+fans.**). The app then checks both results and tells you when something is off:
 
-- **Removed, but the fans are still held at a fixed speed: …** The service was stopped before it could hand the fans
-  back. Restart the Mac now.
-- **Removed, but Fan Monitor couldn't read the fans to check they are back with macOS.** If they stay at a fixed
-  speed, restart the Mac.
+- **Removed.** and, when the fans aren't back with macOS, who has them, as the panel's **fancurve isn't running** card
+  says (except every fan on automatic with an `Ftst` that can't be read, which after Remove, Update or Repair gives
+  **Can't tell who has the fans.**), and when to restart the Mac: **The fans are set manually: by another app, or
+  left by fancurve.** (or **A fan is set manually: …**) and **macOS can't take the fans back right now: something
+  holds them.** are followed by **If no app of yours is running the fans, restart the Mac: macOS takes the fans back
+  when it starts.**, as on the panel; **macOS drives the fans for now.** and **Can't tell who has the fans.** by
+  **Restart the Mac: macOS takes the fans back when it starts.** An **Update** or **Repair** that fails with the fans
+  not back doesn't start with **Removed.**: it says who has them and that advice, then macOS's answer, such as
+  **macOS did not register the fan service.** While the new service waits for approval it says **The fan service
+  waits for approval in Login Items: approving it gives the fans to the new fancurve.** and who has the fans, without a
+  restart and without **Report…**. That note goes once the service no longer waits for approval (approved, or gone
+  from Login Items), when you press **Login Items…** or **Remove**, or when you close the panel.
 - **Removed. Check the energy mode in System Settings › Battery.** `fancurve` could not confirm the final mode.
 
 Remove also turns off **Open at login** in **Settings › General**. It leaves the settings, the history and the logs

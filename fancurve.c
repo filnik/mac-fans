@@ -1264,6 +1264,16 @@ int procs_json(char *buf, size_t n, double updated, double interval, double tota
 // "sensors" (maximum because of silent sensors), "emergency" (maximum because of temperature: the name stays the one from
 // version 1), "quiet" (quiet for a call: fans to Apple instead of the curve or manual); energy: powermode read
 // for charger and battery (-1 not read), energy_error: "" if all is well; ev_seq = 0: no event yet.
+// Who has the fans while fancurve does not drive the ones its profile, manual mode or max cooling hand it ("fans_by",
+// 10 Dec 2026), from what the daemon decided, never guessed: BY_LIMITS, with Ftst a fan never had plausible limits and
+// every fan stays with Apple (unfit), or (with or without Ftst) no fan ever had any, so none is driven; BY_MACOS, macOS does not give them up and they stay with it until take.until
+// (yielded); BY_MAX_HELD, Ftst cannot be cleared and the fans are held in manual at their maximum (ftst_stuck);
+// BY_NOBODY, the same with a fan that cannot be held there, which nobody drives (unheld). BY_NONE: fancurve drives
+// them, or is not asked to (the Apple profile, level 0, quiet): the key is absent, as in the daemons before it. On a
+// Mac without Ftst a fan without plausible limits stays with Apple alone while others are driven: its own no_limits
+// says so, not this.
+enum { BY_NONE, BY_LIMITS, BY_MACOS, BY_MAX_HELD, BY_NOBODY, NBY };
+static const char *const FANS_BY[NBY] = {"", "limits", "macos", "max_held", "nobody"};
 typedef struct {
   const State *s; const char *state; int act; float t; const char *sensor; double now, wall; int pid;
   int nfans; const int *by_apple, *error;
@@ -1281,6 +1291,9 @@ typedef struct {
   int energy_top[2];     // what the last read found: 2 High Power, 1 none (lowpowermode only), anything else not known
   const int *not_turning;  // per fan, held by us and not turning (stall_step); NULL: none
   const float (*limits)[2];  // per fan, minimum and maximum; NULL: none known
+  int fans_by;           // BY_*: who has the fans while fancurve does not drive the ones it would
+  double fans_by_until;  // BY_MACOS: Unix time the pause ends (take.until); 0: not known
+  unsigned nobody;       // BY_NOBODY: the fans nobody drives, one bit each (unheld)
 } Status;
 
 // What level asks of fan f in the state: the curve's rpm on that fan's limits (level_rpm), as apply writes it. NAN for
@@ -1297,8 +1310,8 @@ static float status_fan0(const Status *st, const Curve *c, int level) {
   return isnan(v) ? c->rpm[level] : v;
 }
 
-// Returns the length, -1 if buf is too small. write_status gives it 4 KB: the longest status, ten fans not turning and
-// in error with five-digit levels (rpm_fans) and a responsible process whose name is all escapes, is 2234 bytes
+// Returns the length, -1 if buf is too small. write_status gives it 4 KB: the longest status, ten fans not turning, in
+// error and driven by nobody, with five-digit levels (rpm_fans) and a responsible process whose name is all escapes, is 2423 bytes
 // (test: "the longest status", which allows 2600). A fan with no_limits is shorter: null levels. On a Mac without fans (nfans = 0) no curve is in charge: "curve"
 // null, "reason" "apple", "fans" empty.
 int status_json(char *buf, size_t n, const Status *st) {
@@ -1348,14 +1361,20 @@ int status_json(char *buf, size_t n, const Status *st) {
         "\"step\":%d,\"step_slow\":%d,\"hold_last\":%d,\"busy_cpu\":%d},", HYST, HOLD, HOLD_FAR, EMERG_ON, EMERG_OFF, STEP, STEP_SLOW,
         HOLD_LAST, BUSY_CPU);
   } else ADD("\"curve\":null,");
-  // not_turning and no_limits only when true: absent is false, as in the daemons before them. no_limits (10 Dec 2026): the
-  // fan never had plausible limits (fan_limits_plausible), so fancurve does not drive it; with Ftst, no fan at all
+  // by_nobody, not_turning and no_limits only when true: absent is false, as in the daemons before them. no_limits (10 Dec
+  // 2026): the fan never had plausible limits (fan_limits_plausible), so fancurve does not drive it; with Ftst, no fan at
+  // all. by_nobody (10 Dec 2026): with "fans_by" "nobody", a fan that is not held at its maximum (unheld)
+  int by = st->nfans && st->fans_by > BY_NONE && st->fans_by < NBY ? st->fans_by : BY_NONE;
   ADD("\"fans\":[");
   for (int f = 0; f < st->nfans; f++)
-    ADD("%s{\"by_apple\":%s,\"error\":%s%s%s}", f ? "," : "", st->by_apple[f] ? "true" : "false", st->error[f] ? "true" : "false",
+    ADD("%s{\"by_apple\":%s,\"error\":%s%s%s%s}", f ? "," : "", st->by_apple[f] ? "true" : "false", st->error[f] ? "true" : "false",
+        by == BY_NOBODY && f < 32 && (st->nobody >> f & 1) ? ",\"by_nobody\":true" : "",
         st->limits && f < FAN_MAX_COUNT && !fan_limits_plausible(st->limits[f][0], st->limits[f][1]) ? ",\"no_limits\":true" : "",
         st->not_turning && st->not_turning[f] ? ",\"not_turning\":true" : "");
-  ADD("],\"power_source\":\"%s\",\"profile\":\"%s\",\"profile_ac\":\"%s\",\"profile_battery\":\"%s\",",
+  ADD("],");
+  if (by) ADD("\"fans_by\":\"%s\",", FANS_BY[by]);
+  if (by == BY_MACOS && st->fans_by_until >= 1 && st->fans_by_until < 1e11) ADD("\"fans_by_until\":%.1f,", st->fans_by_until);
+  ADD("\"power_source\":\"%s\",\"profile\":\"%s\",\"profile_ac\":\"%s\",\"profile_battery\":\"%s\",",
       st->on_battery ? "battery" : "ac", PROFILE_ID[st->profile], PROFILE_ID[st->set->profile[0]],
       PROFILE_ID[st->set->profile[1]]);
   ADD("\"energy_mode\":{\"ac\":%d,\"battery\":%d,\"error\":", st->energy[0], st->energy[1]);
@@ -2548,6 +2567,30 @@ static void test_levels(void) {
   assert(strstr(js, "\"fans\":[{\"by_apple\":false,\"error\":false},{\"by_apple\":false,\"error\":false,\"no_limits\":true}],"));
   m1pro[1][1] = 65535;
   assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"rpm_fans\":[[0,2800,3500,3765,4031,-1],null],"));
+  // (10 Dec 2026) who has the fans while fancurve does not drive the ones it would: absent while it drives them, as in
+  // the daemons before it; the value the daemon decided, right after "fans"; the pause's end only with macos
+  assert(!strstr(js, "fans_by") && !strstr(js, "by_nobody"));
+  st.fans_by = BY_LIMITS; st.fans_by_until = 1.5e9 + 600; st.nobody = 3;
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, ",\"no_limits\":true}],\"fans_by\":\"limits\",\"power_source\":"));
+  assert(!strstr(js, "fans_by_until") && !strstr(js, "by_nobody"));
+  st.fans_by = BY_MACOS;
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "}],\"fans_by\":\"macos\",\"fans_by_until\":1500000600.0,\"power_source\":"));
+  st.fans_by_until = 0;  // a command ended the pause before the next cycle: no time
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"fans_by\":\"macos\",\"power_source\":"));
+  st.fans_by_until = NAN;
+  assert(status_json(js, sizeof js, &st) > 0 && !strstr(js, "fans_by_until"));
+  st.fans_by = BY_MAX_HELD;
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "}],\"fans_by\":\"max_held\",\"power_source\":") && !strstr(js, "by_nobody"));
+  // nobody: the fans nobody drives say so, the one held at maximum does not
+  st.fans_by = BY_NOBODY; st.nobody = 2; m1pro[1][1] = 4744;
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"fans\":[{\"by_apple\":false,\"error\":false},"
+                                                       "{\"by_apple\":false,\"error\":false,\"by_nobody\":true}],\"fans_by\":\"nobody\","));
+  // a value out of range, or no fans, writes nothing
+  st.fans_by = NBY;
+  assert(status_json(js, sizeof js, &st) > 0 && !strstr(js, "fans_by") && !strstr(js, "by_nobody"));
+  st.fans_by = BY_NOBODY; st.nfans = 0;
+  assert(status_json(js, sizeof js, &st) > 0 && !strstr(js, "fans_by") && strstr(js, "\"fans\":[],"));
+  st.nfans = 2; st.fans_by = BY_NONE; st.nobody = 0; m1pro[1][1] = 65535;
   // fan 0 not driven: rpm, target_rpm and down_to_rpm are the curve's, as before rpm_fans; the app reads rpm_fans
   m1pro[1][1] = 4744; m1pro[0][1] = NAN;
   assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"target_rpm\":5000,") && strstr(js, "\"down_to_rpm\":4300,"));
@@ -2800,8 +2843,13 @@ int main(void) {
     w.nfans = FAN_MAX_COUNT; w.by_apple = ten; w.error = ten; w.not_turning = ten; w.limits = wide; w.resp = &wr;
     w.energy_error = "powermode 2 not in effect on battery"; w.pending = pend; w.battery_low = 1;
     w.ev_seq = 4294967295u; w.ev_type = EV_MANUAL_OFF_MAX; w.ev_time = 1.5e9;
+    w.fans_by = BY_NOBODY; w.nobody = (1u << FAN_MAX_COUNT) - 1;  // (10 Dec) and nobody drives any of them
     int len = status_json(big, sizeof big, &w);
     assert(len > 0 && len < 2600 && strstr(big, "\"rpm_fans\":[[0,8655,11078,13848,16618,-1],"));
+    assert(strstr(big, "{\"by_apple\":true,\"error\":true,\"by_nobody\":true,\"not_turning\":true}],\"fans_by\":\"nobody\","));
+    // the pause's end is shorter than ten by_nobody: macos never comes with them
+    w.fans_by = BY_MACOS; w.fans_by_until = 99999999999.9;
+    assert(status_json(big, sizeof big, &w) < len);
     assert(strstr(big, ",[0,8655,11078,13848,16618,-1]],") && strstr(big, "\"name\":\"\\u0001\\u0001")); }
   fr.state = RESP_ENDED; s.mode = DOWN_FAST;
   assert(status_json(fjs, sizeof fjs, &far) > 0 && strstr(fjs, "\"descent\":{\"reason\":\"process_done\",\"process\":{\"pid\":812,"));
@@ -3823,20 +3871,31 @@ static int asleep, dark_wake;  // see "Mac sleep"
 // State for the Fan Monitor app: a single file of ~1 KB, replaced whole on every cycle. It does not grow: the history is
 // in the ring files and the log.
 static int status_failed;
+// What the last cycle decided for "fans_by": BY_LIMITS, BY_MACOS or BY_NONE (cycle). Ftst that cannot be
+// cleared is read from ftst_stuck and unheld whenever the status is written, asleep and stopped too: the fans stay
+// held at maximum then, and a fan nobody drives stays so (last_tries, on_power). The cycle's word holds only until the
+// next cycle: sleep, wake and stop set it back to BY_NONE, so a status written between cycles (energy_publish, the
+// power command) never carries one from before them.
+static int cur_by;
 static void write_status(const char *state) {
   char js[4096];
+  double now = mono(), wall_now = wall();
+  int by = ftst_stuck ? (unheld ? BY_NOBODY : BY_MAX_HELD) : strcmp(state, "running") ? BY_NONE : cur_by;
   // Only a fan the daemon holds (or cannot tell, its mode unreadable), and only while running: asleep or stopped it
   // holds none. Whatever writes the state between cycles, a run that ended with a hand-back never shows.
   int not_turning[FAN_MAX_COUNT];
   for (int f = 0; f < FAN_MAX_COUNT; f++) not_turning[f] = fst[f].run.on && (held[f] || fst[f].ours < 0);
-  Status st = {.s = &ctl, .state = state, .act = cur_act, .t = cur_t, .sensor = which, .now = mono(), .wall = wall(),
+  Status st = {.s = &ctl, .state = state, .act = cur_act, .t = cur_t, .sensor = which, .now = now, .wall = wall_now,
                .pid = (int)getpid(), .nfans = nfans, .by_apple = fan_apple, .error = last_err, .manual_rpm = cur_target,
                .on_battery = cur_battery, .profile = cur_profile < 0 ? settings.profile[cur_battery] : cur_profile,
                .set = &settings, .energy = {energy_cur[0], energy_cur[1]}, .energy_error = energy_error,
                .man = &manual, .quiet = &quiet, .awake = awake_held, .dark = dark_wake, .ev_seq = ev_seq, .ev_type = ev_type, .ev_time = ev_time,
                .pending = energy_pending, .resp = &resp, .battery_low = battery_low, .energy_yield = {energy_yield[0], energy_yield[1]},
                .energy_top = {energy_top[0], energy_top[1]}, .not_turning = strcmp(state, "running") ? NULL : not_turning,
-               .limits = fan_limits};
+               .limits = fan_limits, .fans_by = by, .nobody = (unsigned)unheld,
+               // the pause is on the monotonic clock, which counts sleep: as Unix time for the app. A command ends it
+               // (take.until 0) before the next cycle: then no time
+               .fans_by_until = by == BY_MACOS && take.until > now ? wall_now + (take.until - now) : 0};
   int n = status_json(js, sizeof js, &st);
   static double failed_at;
   if (n <= 0) errno = EOVERFLOW;
@@ -4281,6 +4340,7 @@ static double asleep_mono, asleep_up;
 // With smc_lock. The history restarts here: sleep shows as a gap, not as a record hours long. no_sleep: the sleep
 // that was announced never came, and the event says so.
 static void resumed(int no_sleep) {
+  cur_by = BY_NONE;  // the next cycle decides again
   event(EV_WAKE, no_sleep ? WAKE_NO_SLEEP : 0);
   temp_acc_reset(&acc_5s, mono()); temp_acc_reset(&acc_1m, mono());
 }
@@ -4348,7 +4408,7 @@ static void on_power(void *ref, io_service_t svc, uint32_t msg, void *arg) {
     else IOAllowPowerChange(pm_root, (intptr_t)arg);
   } else if (msg == kIOMessageSystemWillSleep) {
     pthread_mutex_lock(&smc_lock);
-    asleep = 1; asleep_mono = mono(); asleep_up = uptime();
+    asleep = 1; asleep_mono = mono(); asleep_up = uptime(); cur_by = BY_NONE;
     caps_watch_from = NULL;  // a wake that ends in sleep has no graphics to wait for
     // A forced sleep (lid, menu) cannot be refused, only delayed, 30 s at most: a fan nobody drives is retried for 10.
     int ok = last_tries(!release_all());
@@ -4546,8 +4606,10 @@ static int cycle(void) {
   // or with failed sensors: no unlock, no write, macOS keeps them all and handles a hot Mac itself; the fans show as
   // errors, that one with no_limits. Before, every cycle that took the fans unlocked, found that fan driven by nobody
   // and gave everything back, and at maximum did it again in the next cycle ("m4-limits"). Without Ftst only that fan
-  // stays with Apple (apply), and the others are driven.
-  int unfit = nfans && ftst != FTST_ABSENT ? limits_missing() : 0;
+  // stays with Apple (apply), and the others are driven; with no fan that ever had plausible limits none is driven,
+  // Ftst or not (none_fit, for "fans_by").
+  int missing = nfans ? limits_missing() : 0, unfit = ftst != FTST_ABSENT ? missing : 0;
+  int none_fit = nfans > 0 && nfans <= FAN_MAX_COUNT && missing == (1 << nfans) - 1;
   holdback_said(unfit);
   // macOS does not give up the fans (take_step): until take.until they stay its own and show as errors. At maximum not: the
   // pause does not apply, not even one already taken.
@@ -4600,6 +4662,11 @@ static int cycle(void) {
   }
   if (low) give_back();
   if (nfans && !yielded) take_after(act, refused, ftst, now);
+  // After take_after, which may have just given the fans back for the 10 minutes: from this status on they are macOS's.
+  // Never at maximum (take.until 0 there), never with the Apple profile, level 0 or quiet (ACT_APPLE: not asked).
+  // limits: with Ftst a fan without plausible limits keeps every fan with Apple; without Ftst only when no fan has
+  // any (none_fit): otherwise fancurve drives the others, and that fan's own no_limits says it stays with Apple.
+  cur_by = !nfans || act == ACT_APPLE ? BY_NONE : unfit || none_fit ? BY_LIMITS : now < take.until ? BY_MACOS : BY_NONE;
   if (!all_bad) dead = 0;
   else if (++dead >= 12 && fan_count() >= 0) dead = 0;  // the SMC answers: it is not the connection
   else if (dead >= 12) {
@@ -5263,7 +5330,7 @@ int main(int argc, char **argv) {
     if (unheld >> f & 1) logf_("Ftst stayed at 1 and fan %d is NOT at maximum: NOBODY drives it. Reboot the Mac", f);
   logf_(ok ? "stopped: fans on automatic" : "stopped with errors: check with 'fans'");
   awake_release(0);
-  manual_off(&manual); cur_act = ACT_APPLE;
+  manual_off(&manual); cur_act = ACT_APPLE; cur_by = BY_NONE;  // max_held and nobody still come from ftst_stuck, unheld
   // Fan handback is complete. Spend at most five more seconds on the active child and any call restore.
   int hushed = quiet_off(&quiet);
   int kept = settings.saved_powermode[0] >= 0 || settings.saved_powermode[1] >= 0;

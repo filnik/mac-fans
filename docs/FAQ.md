@@ -7,11 +7,15 @@ Each entry is titled by what you see. Back to the [documentation](README.md).
 - [Settings are grey: "Needs fancurve running" or "not authorized"](#settings-are-grey-needs-fancurve-running-or-not-authorized)
 - [The panel says "Waiting for approval"](#the-panel-says-waiting-for-approval)
 - [The fans stay at a fixed speed after Remove or a crash](#the-fans-stay-at-a-fixed-speed-after-remove-or-a-crash)
+- [The panel says "Fans held at maximum"](#the-panel-says-fans-held-at-maximum)
+- [The panel says "No one is driving the fans"](#the-panel-says-no-one-is-driving-the-fans)
 - [The fans are louder than I expected](#the-fans-are-louder-than-i-expected)
 - [The fans stay fast after the chip cooled down](#the-fans-stay-fast-after-the-chip-cooled-down)
 - [The fans don't spin, or spin slowly](#the-fans-dont-spin-or-spin-slowly)
+- [The panel says "The fans stay with Apple"](#the-panel-says-the-fans-stay-with-apple)
 - [The levels show different rpm than on another Mac](#the-levels-show-different-rpm-than-on-another-mac)
 - [A fan row says "not turning"](#a-fan-row-says-not-turning)
+- [A fan row says "limits look wrong"](#a-fan-row-says-limits-look-wrong)
 - [The chip is hot but the fans are slow](#the-chip-is-hot-but-the-fans-are-slow)
 - [The Mac is slower and the screen dimmer during a call](#the-mac-is-slower-and-the-screen-dimmer-during-a-call)
 - [The energy mode in Settings shows "—", or has no High Power](#the-energy-mode-in-settings-shows--or-has-no-high-power)
@@ -32,7 +36,11 @@ Each entry is titled by what you see. Back to the [documentation](README.md).
 
 ## The menu bar shows a triangle and the panel says "fancurve isn't running"
 
-The service that runs the fans is not running, so macOS has the fans. **Settings › About › Fan service** says why.
+The service that runs the fans is not running, so it doesn't drive them: the card says who has them, as the Mac
+reads them, such as **Apple controls the fans.**, **The fans are set manually: by another app, or left by fancurve.**,
+**macOS can't take the fans back right now: something holds them.** or **Can't tell who has the fans.** Without the
+service Fan Monitor can't tell whether a fan is driven, so this card is never red. **Settings › About › Fan
+service** says why the service isn't running.
 
 **Solution:** open **Settings › About** and press the button it offers: **Install…** when it says **Not
 installed**, **Login Items…** when it says **Waiting for approval**, **Repair** when it says
@@ -73,12 +81,37 @@ Extensions** (on macOS 14, **Login Items**), and turn Fan Monitor on. It takes a
 
 When `fancurve` stops by any means it hands the fans back to Apple first, and if the SMC refuses it leaves them at
 maximum rather than low. If the app crashes, the service goes on running the fans; if the service crashes, macOS
-starts it again. A fixed speed after **Remove** comes with a message:
-**Removed, but the fans are still held at a fixed speed: …**
+starts it again. A fixed speed after **Remove** comes with a message that says who has them and when to restart the
+Mac, such as **Removed. The fans are set manually: by another app, or left by fancurve. If no app of yours is running
+the fans, restart the Mac: …**
 
 **Solution:** restart the Mac: macOS takes the fans back at boot. With a [source checkout](BUILDING.md),
 `sudo ./fans auto` does the same without a restart. On M3 and M4 laptops a stuck `Ftst` can keep them at full speed
 until a restart ([compatibility](guide/compatibility.md#what-is-known-not-to-be-perfect)).
+
+## The panel says "Fans held at maximum"
+
+On M3 and M4 laptops `fancurve` unlocks the fans with the SMC key `Ftst` and gives them back by clearing it. When `Ftst`
+doesn't clear, macOS can't take the fans back, so `fancurve` holds every fan at its maximum rather than leave it to
+nobody, whatever the profile, **By hand** or a call ask. The card is red, the menu bar number too, and the row of
+each fan it holds says **maximum**; a fan macOS still drives itself says **Apple**, **automatic**. `fancurve` keeps
+trying to clear `Ftst`. If it stops meanwhile, its **fancurve isn't running** card says who has the fans, as the Mac
+reads them, such as **The fans are set manually: by another app, or left by fancurve. …**
+
+**Solution:** wait: once `Ftst` clears the fans go back to Apple and the profile goes on. If the card stays, restart
+the Mac: macOS takes the fans back at boot.
+
+## The panel says "No one is driving the fans"
+
+The same as [Fans held at maximum](#the-panel-says-fans-held-at-maximum), but a fan doesn't stay at its maximum either:
+nobody drives it, and the card names it: **Fan 2 isn't held at its maximum, and macOS can't take it back.** Its row says
+**No one**, **not at maximum**. It is a cooling failure, and the card says it at **Max cooling** and with the sensors
+silent too. `fancurve` keeps trying while it runs, and keeps the Mac from idle sleep meanwhile. Only it can tell that
+nobody drives a fan: if it stops, the card becomes **fancurve isn't running**, amber, with who has the fans as the
+Mac reads them, such as **The fans are set manually: by another app, or left by fancurve. …**
+
+**Solution:** save your work and restart the Mac: macOS takes the fans back at boot. If it happens again,
+**Settings › About › Help › Report a Problem…**.
 
 ## The fans are louder than I expected
 
@@ -118,8 +151,26 @@ them. Other reasons: the profile is **Apple**; a call is quiet (**Quiet for your
 (a triangle in the menu bar); on M3 and M4 laptops macOS refused to give up the fans, and `fancurve` waits 10
 minutes before trying again. A MacBook Air has no fans: the panel says **This Mac has no fans**.
 
-**Solution:** read the card on **Overview**. To end a quiet call press **End Now** or turn **Quiet Fans** off; to start the curve earlier,
+**Solution:** read the card on **Overview**; for **The fans stay with Apple**, see the
+[next answer](#the-panel-says-the-fans-stay-with-apple). To end a quiet call press **End Now** or turn **Quiet Fans** off; to start the curve earlier,
 **Settings › Energy › Profile by power source › Aggressive**.
+
+## The panel says "The fans stay with Apple"
+
+`fancurve` would drive the fans, but it leaves every fan to macOS, and the amber card says why:
+
+- **macOS is driving the fans: fancurve tries again at 14:28.** Under heavy load macOS can refuse to give the fans up.
+  `fancurve` doesn't fight it: it leaves them to macOS for 10 minutes, then tries again.
+- **Fan 2's limits look wrong, so fancurve leaves the fans to Apple.** The Mac reported a speed range no fan has for
+  that fan, such as a maximum of 65,535 rpm. On M3 and M4 laptops `fancurve` drives every fan or none, so all of them
+  stay with macOS until the limits read right.
+
+The profile's level is dashed on the **Profile** bar, and the fan rows say **Apple**. At **Max cooling** and with the
+sensors silent the red card says it in its title, **Max cooling: the fans stay with Apple**, and in manual mode the card
+adds **Manual resumes when fancurve can.** macOS protects the chip meanwhile.
+
+**Solution:** for macOS, wait for the time on the card, or choose a profile or press **Back to …**: any change from the
+app makes `fancurve` try again at once. For limits, see [A fan row says "limits look wrong"](#a-fan-row-says-limits-look-wrong).
 
 ## The levels show different rpm than on another Mac
 
@@ -151,6 +202,17 @@ once it turns. A fan that is still climbing to a new speed says **spinning up…
 hold the power button until the startup options appear, then press ⌘D. If Apple Diagnostics finds nothing,
 **Settings › About › Help › Report a Problem…**. macOS keeps protecting the chip meanwhile, and **Max cooling** still
 applies.
+
+## A fan row says "limits look wrong"
+
+The Mac reported a minimum or maximum speed for that fan that no fan has (its **Max** column shows it, such as
+65,535), so `fancurve` doesn't drive that fan: it has no speed it can trust. The fan stays with Apple. On Macs without
+`Ftst`, all but the M3 and M4 laptops, `fancurve` drives the other fans as usual, and the card names the one left to Apple: **Fan 2's
+limits look wrong, so it stays with Apple.**; **By hand** says **Manual: fan 1 at 60%**. On M3 and M4 laptops it leaves
+every fan to Apple: [The panel says "The fans stay with Apple"](#the-panel-says-the-fans-stay-with-apple).
+
+**Solution:** `fancurve` takes the fan as soon as its limits read right. If the row stays, restart the Mac; if it is
+still there after the restart, **Settings › About › Help › Report a Problem…**.
 
 ## The chip is hot but the fans are slow
 
@@ -237,7 +299,10 @@ says **Fan Monitor couldn't restart itself.**, quit it with ⌘Q and open it aga
 
 **Solution:**
 
-1. **Settings › About › Remove**, and wait until it says the fans are back with macOS.
+1. **Settings › About › Remove**, and wait until the section says **Not installed**. With no note that starts
+   **Removed.**, the fans and the energy mode are back with macOS. A **Removed.** note says what isn't confirmed and
+   what to do: who has the fans and when to restart the Mac, or to check the energy mode
+   ([Remove](guide/service.md#remove)).
 2. Quit Fan Monitor and move it from Applications to the Trash.
 3. To delete what stays on disk too (the service's settings, the history, the logs, the app's preferences and its own
    files):
@@ -302,7 +367,8 @@ temperatures, the sensors and the fans, and macOS runs the fans.
 ## Does it work on an Intel Mac?
 
 No. Intel Macs use other SMC formats, fan keys and sensors, and the code does not compile for them. It needs Apple
-Silicon and macOS 14 or later. Only one Mac has been tested so far: see [compatibility](guide/compatibility.md).
+Silicon and macOS 14 or later. Two Macs have been tested so far, 16-inch MacBook Pros with M5 Pro and M1 Pro: see
+[compatibility](guide/compatibility.md).
 
 **Solution:** none for Intel. On an Apple Silicon Mac that isn't listed as tested, a report from **Settings › About ›
 Report a Problem…** helps.

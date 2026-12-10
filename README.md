@@ -10,7 +10,8 @@ A menu bar fan control for Apple Silicon Macs: the fans start earlier than macOS
 </picture>
 
 > [!NOTE]
-> Early days: tested on one Mac, a 16-inch MacBook Pro with M5 Pro. [Reports](#support) from other Macs are welcome.
+> Early days: tested on two Macs, 16-inch MacBook Pros with M5 Pro and M1 Pro. [Reports](#support) from other Macs
+> are welcome.
 
 ## Installation
 
@@ -56,7 +57,11 @@ Every tab and setting, with screenshots, is in the [user guide](docs/README.md#u
 
 ### The menu bar shows a triangle and the panel says "fancurve isn't running"
 
-The service that runs the fans is not running, so macOS has the fans. **Settings › About › Fan service** says why.
+The service that runs the fans is not running, so it doesn't drive them: the card says who has them, as the Mac
+reads them, such as **Apple controls the fans.**, **The fans are set manually: by another app, or left by fancurve.**,
+**macOS can't take the fans back right now: something holds them.** or **Can't tell who has the fans.** Without the
+service Fan Monitor can't tell whether a fan is driven, so this card is never red. **Settings › About › Fan
+service** says why the service isn't running.
 
 **Solution:** open **Settings › About** and press the button it offers: **Install…** when it says **Not
 installed**, **Login Items…** when it says **Waiting for approval**, **Repair** when it says
@@ -67,8 +72,9 @@ move it there and open it again: macOS starts the service only from there.
 
 When `fancurve` stops by any means it hands the fans back to Apple first, and if the SMC refuses it leaves them at
 maximum rather than low. If the app crashes, the service goes on running the fans; if the service crashes, macOS
-starts it again. A fixed speed after **Remove** comes with a message:
-**Removed, but the fans are still held at a fixed speed: …**
+starts it again. A fixed speed after **Remove** comes with a message that says who has them and when to restart the
+Mac, such as **Removed. The fans are set manually: by another app, or left by fancurve. If no app of yours is running
+the fans, restart the Mac: …**
 
 **Solution:** restart the Mac: macOS takes the fans back at boot. With a [source checkout](docs/BUILDING.md),
 `sudo ./fans auto` does the same without a restart. On M3 and M4 laptops a stuck `Ftst` can keep them at full speed
@@ -82,7 +88,7 @@ menu bar number stays plain, not orange.
 **Solution:** **Settings › Energy › Profile by power source**: choose **Moderate** (from 68 °C) or **Aggressive**
 (from 62 °C) for the power source you use. There is one setting for the power adapter and one for the battery.
 
-Twenty-four more answers, by symptom, are in the [FAQ](docs/FAQ.md).
+Twenty-eight more answers, by symptom, are in the [FAQ](docs/FAQ.md).
 
 ## Privacy
 

@@ -94,6 +94,7 @@ private actor FakeSystem {
     var refusal: String?
 
     func hold() { reading = FanHandback.Reading(modes: [1, 0], ftst: 0) }
+    func set(_ reading: FanHandback.Reading) { self.reading = reading }
     func refuse(_ answer: String) { refusal = answer }
     func state() -> ServiceState {
         calls.append("state")
@@ -143,7 +144,43 @@ struct ServiceUpdateTests {
         let fake = FakeSystem(states: [.enabled, .needsApproval])
         await fake.hold()
         let reading = await fake.reading
-        #expect(await ServiceReinstall.run(fake.system, running: true) == .failed(nil, held: reading))
+        #expect(await ServiceReinstall.run(fake.system, running: true) == .failed(nil, held: reading, state: .needsApproval))
+    }
+
+    // (review 10) Update and Repair judge the reading as Remove does, (review 13) only on proof (`FanHandback.provenBack`):
+    // a Mac without fans is back with macOS, Ftst read or not; every fan on automatic with an Ftst that fails to read
+    // (-2) is not, since that is never proof of 0
+    @Test func `a reinstall judges the fans back as remove does`() async {
+        let fanless = FanHandback.Reading(modes: [], ftst: -2)
+        let approval = FakeSystem(states: [.enabled, .needsApproval])
+        await approval.set(fanless)
+        #expect(await ServiceReinstall.run(approval.system, running: true) == .registered)
+        let refused = FakeSystem(states: [.enabled, .notInstalled], registers: ["refused"])
+        await refused.set(fanless)
+        #expect(await ServiceReinstall.run(refused.system, running: true) == .failed("refused", held: nil, state: .notInstalled))
+        let unread = FanHandback.Reading(modes: [0, 3], ftst: -2)
+        let waiting = FakeSystem(states: [.enabled, .needsApproval])
+        await waiting.set(unread)
+        #expect(await ServiceReinstall.run(waiting.system, running: true) == .failed(nil, held: unread, state: .needsApproval))
+        let notRegistered = FakeSystem(states: [.enabled, .notInstalled], registers: ["refused"])
+        await notRegistered.set(unread)
+        #expect(await ServiceReinstall.run(notRegistered.system, running: true) == .failed("refused", held: unread, state: .notInstalled))
+        // every fan macOS's for now with Ftst stuck at 1 is not: nobody will clear it
+        let stuck = FakeSystem(states: [.enabled, .needsApproval])
+        await stuck.set(FanHandback.Reading(modes: [3, 3], ftst: 1))
+        #expect(await ServiceReinstall.run(stuck.system, running: true) == .failed(nil, held: FanHandback.Reading(modes: [3, 3], ftst: 1), state: .needsApproval))
+    }
+
+    // (review 8) Waiting for the approval is not macOS refusing to register: approving gives the fans to the new fancurve,
+    // (review 9) so no restart is asked for, and no report offered
+    @MainActor @Test func `a replacement awaiting approval with the fans not back says so and who has them`() {
+        let held = FanHandback.Reading(modes: [0, 3], ftst: 1)
+        let text = ServiceController.reinstallFailed(nil, held: held, notRemoved: false, state: .needsApproval)
+        #expect(text == "The fan service waits for approval in Login Items: approving it gives the fans to the new fancurve. "
+            + "macOS can’t take the fans back right now: something holds them.")
+        #expect(!text.contains("did not register") && !text.contains("Restart"))
+        #expect(!ServiceModel.make(state: .needsApproval, running: false, problem: text, report: false).report)
+        #expect(ServiceModel.make(state: .notInstalled, running: false, problem: "macOS did not register the fan service.").report)
     }
 
     @Test func `an update whose unregister fails while fancurve still has the fans is a failure and never registered`() async {
@@ -153,7 +190,7 @@ struct ServiceUpdateTests {
         await fake.refuse("not permitted")
         let outcome = await ServiceReinstall.run(fake.system, running: true)
         #expect(outcome != .registered)
-        #expect(outcome == .failed("not permitted", held: nil, notRemoved: true))
+        #expect(outcome == .failed("not permitted", held: nil, notRemoved: true, state: .enabled))
         // Register is still tried: had the old fancurve gone after all, the fans would need the new one.
         #expect(await fake.calls == ["state", "unregister", "handback", "register", "state", "state"])
         // The same refusal with the fans back with macOS, or with no fancurve running, is a service launchd had lost.
@@ -161,6 +198,29 @@ struct ServiceUpdateTests {
         await lost.refuse("not found")
         #expect(await ServiceReinstall.run(lost.system, running: true) == .registered)
         #expect(await ServiceReinstall.run(lost.system, running: false) == .registered)
+    }
+
+    // (review 14) A refused unregister with the fans only unproven (every fan on automatic, Ftst unread) is never said to
+    // still have them: Settings says who has the fans, and the log that they were not confirmed back
+    @MainActor @Test func `a refused update with the fans only unproven says who has them, not that the old service has them`() async {
+        let unread = FanHandback.Reading(modes: [0, 0], ftst: -2)
+        let fake = FakeSystem(states: [.enabled], registers: ["already registered"])
+        await fake.set(unread)
+        await fake.refuse("not permitted")
+        let outcome = await ServiceReinstall.run(fake.system, running: true)
+        #expect(outcome == .failed("not permitted", held: unread, notRemoved: true, state: .enabled))
+        #expect(ServiceLog.name(outcome) == "failed, the old service refused to go, the fans were not confirmed back with macOS")
+        #expect(ServiceController.reinstallFailed("not permitted", held: unread, notRemoved: true, state: .enabled)
+            == "Can’t tell who has the fans. Restart the Mac: macOS takes the fans back when it starts. macOS did not remove the fan service: not permitted")
+        // A fan in manual, or Ftst set: the old service still has them
+        for held in [FanHandback.Reading(modes: [1, 0], ftst: 0), .init(modes: [0, 0], ftst: 1), .init(modes: [3, 3], ftst: 1)] {
+            let refused = FakeSystem(states: [.enabled], registers: ["already registered"])
+            await refused.set(held)
+            await refused.refuse("not permitted")
+            let still = await ServiceReinstall.run(refused.system, running: true)
+            #expect(still == .failed("not permitted", held: nil, notRemoved: true, state: .enabled))
+            #expect(ServiceLog.name(still) == "failed, the old service refused to go and still has the fans")
+        }
     }
 
     @Test func `a service the app did not register or macOS has not allowed is left alone`() async {
@@ -184,13 +244,13 @@ struct ServiceUpdateTests {
         #expect(await ServiceReinstall.run(approval.system, running: false) == .registered)
         #expect(await approval.calls == ["state", "unregister", "register", "state", "state"])
         let never = FakeSystem(states: [.enabled, .notInstalled], registers: ["refused"])
-        #expect(await ServiceReinstall.run(never.system, running: true) == .failed("refused", held: nil))
+        #expect(await ServiceReinstall.run(never.system, running: true) == .failed("refused", held: nil, state: .notInstalled))
         #expect(await never.calls.filter { $0 == "register" }.count == 1 + ServiceReinstall.retryPauses.count)
         #expect(await never.calls.filter { $0 == "unregister" }.count == 2)
         // Not registered and the fans not seen back with macOS: that is what gets said.
         let held = FakeSystem(states: [.enabled, .notInstalled], registers: ["refused"])
         await held.hold()
-        #expect(await ServiceReinstall.run(held.system, running: true) == .failed("refused", held: FanHandback.Reading(modes: [1, 0], ftst: 0)))
+        #expect(await ServiceReinstall.run(held.system, running: true) == .failed("refused", held: FanHandback.Reading(modes: [1, 0], ftst: 0), state: .notInstalled))
     }
 
     @Test func `an older service the app installed updates by itself, with Repair only after a failure, and one from install sh shows the command`() {

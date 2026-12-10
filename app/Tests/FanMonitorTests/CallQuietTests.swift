@@ -293,7 +293,7 @@ struct CallControllerTests {
     @Test func `a microphone that cannot be read holds the automatic service update back`() throws {
         let detector = FakeDetector()
         let store = MonitorStore(sample: { _ in SMCSample() }, detector: detector, client: DaemonClient(path: "/dev/null"),
-                                 loadStatus: { _, _ in nil })
+                                 loadStatus: { _, _ in nil }, handback: { .init(modes: [0, 0], ftst: 0) })
         var service = try #require(Samples.status(Samples.v2())?.v2)
         service.service = .init(version: "1.0", build: 9)
         func updates() -> Bool {

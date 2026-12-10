@@ -17,13 +17,13 @@ hottest sensor's reading. Its colour says who runs the fans.
 
 | The menu bar shows | Meaning |
 |---|---|
-| a plain number | Apple runs the fans: the Apple profile, a chip below the curve, or macOS already spinning them faster than the curve would |
+| a plain number | Apple runs the fans: the Apple profile, a chip below the curve, macOS already spinning them faster than the curve would, or **The fans stay with Apple** |
 | an orange number | `fancurve` runs the fans above Apple's speed |
-| a red number, or a red **—°** | full speed: **Max cooling**, or the sensors don't answer (**—°**) |
+| a red number, or a red **—°** | full speed: **Max cooling**, or the sensors don't answer (**—°**); also **Fans held at maximum** and **No one is driving the fans** |
 | a blue number and a hand | **By hand**: you set the fans |
 | a small tortoise | the fans are quiet, for a call, **Stay Quiet** or **Quiet Fans**, and the energy mode is no higher than Automatic. It takes the hand's place: manual mode waits during quiet |
 | a red **1** | a browser or a call app uses the microphone, and **During calls** is **Ask**: the panel asks **Quiet the fans until the call ends?**; or a quiet call seems over: **The call seems over** |
-| a triangle | `fancurve` isn't running: macOS has the fans |
+| a triangle | `fancurve` isn't running: the card says who has the fans |
 
 The item is redrawn only when what it shows changes. VoiceOver and the tooltip read the same state in words.
 
@@ -52,8 +52,31 @@ From the top:
   the band it is in and how the fans will come down; **Down to 3,500 rpm in 0:14**, with where the way down stops at
   the average of now (**One level every 20 s down to 3,500 rpm, then 2,800 rpm once the average is below 64 °C.**,
   see [coming down](fans.md#going-up-and-coming-down)); **Apple runs the fans**; **Max cooling**; **Measuring after
-  wake**; **Quiet for your call** or **Fans kept quiet**, which also says the energy mode (**Low Power since 10:01** when the chip got hot); **Manual: both fans at 60%**; **fancurve isn't running**. A card that needs a
-  decision carries its button, such as **Back to Moderate** while you set the fans by hand.
+  wake**; **Quiet for your call** or **Fans kept quiet**, which also says the energy mode (**Low Power since 10:01** when the chip got hot); **Manual: both fans at 60%** (**Manual: fan 1 at 60%** when a fan's limits look wrong and it stays with Apple); **fancurve isn't running**. When `fancurve`
+  says it doesn't drive the fans it would, the card says what it decided:
+  - **The fans stay with Apple** (amber), with why: **macOS is driving the fans: fancurve tries again at 14:28.**, or
+    a fan's limits look wrong on a Mac where `fancurve` drives every fan or none (M3 and M4 laptops), or on any Mac
+    when no fan's limits read right. The curve's level
+    is dashed, as one it would use. At max cooling and with the sensors silent the red card says so in its title:
+    **Max cooling: the fans stay with Apple** ([what to do](../FAQ.md#the-panel-says-the-fans-stay-with-apple)).
+  - **Fans held at maximum** (red): macOS can't take the fans back, so `fancurve` keeps them at full speed, whatever
+    the profile or **By hand** ask ([what to do](../FAQ.md#the-panel-says-fans-held-at-maximum)).
+  - **No one is driving the fans** (red), the same with a fan that isn't held at its maximum either: a cooling failure,
+    also at max cooling and with the sensors silent ([what to do](../FAQ.md#the-panel-says-no-one-is-driving-the-fans)).
+  - **fancurve isn't running** (amber) says who has the fans, as the Mac reads them (each fan's mode and `Ftst`):
+    **Apple controls the fans.**, **This Mac has no fans.**, **macOS drives the fans for now.** (every fan held by
+    macOS, `Ftst` still set) or **Can't tell who has the fans. If they stay at a fixed speed, restart the Mac.** (also
+    when `Ftst` reads a value it never has). With **The fans are set manually: by another app, or left by fancurve.**
+    (**A fan is set manually: …** when not all of them are) or **macOS can't take the fans back right now: something
+    holds them.** (a fan macOS has let go while `Ftst` is still set) it adds **If no app of yours is running the fans,
+    restart the Mac: …**. When the fans aren't back with macOS after **Remove**, Settings says who has them the same
+    way, with the same advice, except that every fan on automatic with an `Ftst` that can't be read gives **Can't tell
+    who has the fans.** there (after **Update** or **Repair** too), and that **macOS drives the fans for now.** and
+    **Can't tell who has the fans.** are followed there by **Restart the Mac: …**. Only a running `fancurve` knows
+    whether a fan is driven (another app holds the fans as it does), so this card and the menu bar are never red, and
+    the fan rows say what the Mac reads.
+
+  A card that needs a decision carries its button, such as **Back to Moderate** while you set the fans by hand.
 - **Keeping the Mac awake while it's hot**, when [that setting](behaviours.md#keep-the-mac-awake-while-its-hot) is
   holding off sleep. In its place, with a triangle, a fan `fancurve` drives that stands still: **Fan 2 isn't turning:
   fancurve asks for 5,777 rpm** ([what to do](../FAQ.md#a-fan-row-says-not-turning)).
@@ -63,13 +86,16 @@ From the top:
 - **The curve**: the profile's six levels, from **Apple** to **Max**, with the temperature where each starts and
   Fan 1's speed on this Mac; where the fans differ, the pointer on a level shows each fan's
   ([each fan's speeds](fans.md#each-fans-speeds)). The filled segment is the level in use and the marker is where the average is. A dashed segment is the level the
-  profile would use while something else has the fans: **By hand**, a quiet call, or a service that isn't running.
+  profile would use while something else has the fans: **By hand**, a quiet call, macOS (**The fans stay with Apple**),
+  nobody (**No one is driving the fans**), or a service that isn't running.
   While the fans come down, the next level is tinted orange, the levels after it paler, and the one where they stop
   at the average of now has an orange dashed border. The bands are where each level starts on the way up: coming
   down, a level is given up only once the average is 4 °C under its start, so the marker can sit in a lower band than
   the level where the fans stop.
 - **The fans**: for each fan its minimum, current and maximum speed (**Min — Current — Max rpm**) and who has it
-  under **Control**: `fancurve` with the curve's speed for that fan, **Apple** (automatic), or **Manual** with its target. A fan
+  under **Control**: `fancurve` with the curve's speed for that fan, **Apple** (automatic, or **limits look wrong** for a
+  fan `fancurve` can't drive, [what to do](../FAQ.md#a-fan-row-says-limits-look-wrong)), **Manual** with its target, or
+  **No one** (**not at maximum**) with **No one is driving the fans**. A fan
   still climbing to a new speed says **spinning up…**; one that `fancurve` drives and that has stood still for 10
   seconds says **not turning**, in amber. One whose minimum or maximum reads wrong from the start says **limits look
   wrong**: `fancurve` leaves it to Apple ([when in doubt](fans.md#when-in-doubt-louder)).
