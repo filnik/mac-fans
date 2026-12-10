@@ -10,6 +10,7 @@ Each entry is titled by what you see. Back to the [documentation](README.md).
 - [The fans are louder than I expected](#the-fans-are-louder-than-i-expected)
 - [The fans stay fast after the chip cooled down](#the-fans-stay-fast-after-the-chip-cooled-down)
 - [The fans don't spin, or spin slowly](#the-fans-dont-spin-or-spin-slowly)
+- [The levels show different rpm than on another Mac](#the-levels-show-different-rpm-than-on-another-mac)
 - [A fan row says "not turning"](#a-fan-row-says-not-turning)
 - [The chip is hot but the fans are slow](#the-chip-is-hot-but-the-fans-are-slow)
 - [The Mac is slower and the screen dimmer during a call](#the-mac-is-slower-and-the-screen-dimmer-during-a-call)
@@ -119,6 +120,22 @@ minutes before trying again. A MacBook Air has no fans: the panel says **This Ma
 
 **Solution:** read the card on **Overview**. To end a quiet call press **End Now** or turn **Quiet Fans** off; to start the curve earlier,
 **Settings › Energy › Profile by power source › Aggressive**.
+
+## The levels show different rpm than on another Mac
+
+Each level's speed depends on the fans, whose limits `fancurve` reads from the Mac. A fan runs every level below its
+maximum at the same speed on every Mac, the levels above spread evenly below its maximum, and on fans faster than the
+16-inch's every level is faster in proportion. Moderate runs 2,500, 3,200, 4,000 and 4,800 rpm on fans that
+reach 5,777 rpm (16-inch MacBook Pro with M2 to M5 Pro or Max); on a 16-inch with M1 Pro (4,296 and 4,744 rpm) the
+same up to 4,000, then 4,148 rpm on Fan 1 and 4,372 rpm on Fan 2; and 3,387 to 6,502 rpm on fans that reach
+7,826 rpm ([every level](guide/fans.md#each-fans-speeds)). The two fans of one Mac can differ too: the **Profile** bar
+shows Fan 1's speeds, the pointer on a level shows each fan's, and the card gives the slowest and the fastest:
+**fancurve holds the fans at 3,765–4,300 rpm**. Until 9 Dec 2026 every Mac ran the same rpm, cut at its fans'
+maximum, so on a Mac with smaller fans the upper levels were all full speed.
+
+**Solution:** nothing is wrong: on every Mac the levels start at the same temperatures and come down after the same
+waits. For fans that start sooner, **Settings › Energy › Profile by power source › Aggressive**; for a speed of your
+own, the **By hand** slider on **Overview**.
 
 ## A fan row says "not turning"
 

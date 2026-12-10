@@ -31,7 +31,8 @@ the Trash (with Homebrew, `brew uninstall --cask fan-monitor`); [to remove every
 ## Features
 
 - **Fans earlier, in small steps.** **Moderate** starts them at 68 °C and raises them a level at a time,
-  **Aggressive** at 62 °C; **Apple** leaves them to macOS.
+  **Aggressive** at 62 °C; **Apple** leaves them to macOS. Each fan gets its own speeds: the levels below its maximum
+  as on every Mac, the others spread below it, and every level faster on a faster fan.
 - **Power Nap covered.** macOS keeps the fans quiet when the Mac wakes for Power Nap, even under load. Fan Monitor
   runs them there too.
 - **When in doubt, louder.** **Max cooling** at 105 °C, full speed when the sensors stop answering, and the fans back
@@ -81,7 +82,7 @@ menu bar number stays plain, not orange.
 **Solution:** **Settings › Energy › Profile by power source**: choose **Moderate** (from 68 °C) or **Aggressive**
 (from 62 °C) for the power source you use. There is one setting for the power adapter and one for the battery.
 
-Twenty-three more answers, by symptom, are in the [FAQ](docs/FAQ.md).
+Twenty-four more answers, by symptom, are in the [FAQ](docs/FAQ.md).
 
 ## Privacy
 

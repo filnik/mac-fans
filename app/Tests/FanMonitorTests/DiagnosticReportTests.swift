@@ -329,6 +329,29 @@ struct DiagnosticReportTests {
         #expect(full.contains("\n```\n(1 field omitted)\n"))
     }
 
+    // (9 Dec 2026) each fan's curve levels reach the report, numbers only
+    @Test func `each fan's levels reach the report as numbers only`() async throws {
+        var object = try #require(try JSONSerialization.jsonObject(with: Data(statusJSON.utf8)) as? [String: Any])
+        var curve = try #require(object["curve"] as? [String: Any])
+        curve["rpm"] = [0, 2800, 3500, 3765, 4031, -1]
+        curve["rpm_fans"] = [[0, 2800, 3500, 3765, 4031, -1], [0, 2800, 3500, 4300, 4522, -1]]
+        object["curve"] = curve
+        var status = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        var full = DiagnosticReport.text(await DiagnosticReport.gather(sources(status: status), selectedCrash: nil), description: "")
+        #expect(full.contains(#""rpm_fans":[[0,2800,3500,3765,4031,-1],[0,2800,3500,4300,4522,-1]]"#) && !full.contains("fields omitted)\n```"))
+        // null: a fan fancurve does not drive, kept as it is
+        curve["rpm_fans"] = [[0, 2800, 3500, 3765, 4031, -1], NSNull()] as [Any]
+        object["curve"] = curve
+        status = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        full = DiagnosticReport.text(await DiagnosticReport.gather(sources(status: status), selectedCrash: nil), description: "")
+        #expect(full.contains(#""rpm_fans":[[0,2800,3500,3765,4031,-1],null]"#) && !full.contains("fields omitted)\n```"))
+        curve["rpm_fans"] = [[0, "alice", 3500], "bob"]  // not numbers: left out, and counted
+        object["curve"] = curve
+        status = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        full = DiagnosticReport.text(await DiagnosticReport.gather(sources(status: status), selectedCrash: nil), description: "")
+        #expect(full.contains(#""rpm_fans":[[0,3500]]"#) && !full.contains("alice") && !full.contains("bob") && full.contains("(2 fields omitted)"))
+    }
+
     @Test func `quiet low power since and the mode a call holds reach the report as numbers only`() async throws {
         var object = try #require(try JSONSerialization.jsonObject(with: Data(statusJSON.utf8)) as? [String: Any])
         object["quiet"] = ["active": true, "until": 1_796_467_200.0, "low_power_since": 1_796_467_100.0]

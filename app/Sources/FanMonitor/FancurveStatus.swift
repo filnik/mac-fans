@@ -3,8 +3,13 @@ import Foundation
 /// The curve fancurve follows: `rpm[level]` applies while the average is below `thresholds[level]`.
 struct Curve: Decodable, Sendable, Equatable {
     var thresholds: [Double]
-    /// 0 = Apple's automatic, -1 = each fan's maximum.
+    /// 0 = Apple's automatic, -1 = each fan's maximum. From fancurve: fan 0's levels (PROTOCOL.md, Status). In the app's
+    /// own curves (`Profile.curve`): the reference fan's, a maximum of `referenceMaximum`.
     var rpm: [Double]
+    /// Every fan's levels, as fancurve runs them on each fan's limits (since 9 Dec 2026), in the order of `fans`: nil
+    /// for a fan fancurve does not drive (no plausible limits). nil as a whole from an older fancurve, which ran `rpm` on
+    /// every fan, and in the app's own reference curves until `scaled(to:)`.
+    var rpmFans: [[Double]?]? = nil
     var hysteresis: Double
     var hold: Double
     var emergencyOn: Double
@@ -31,10 +36,101 @@ struct Curve: Decodable, Sendable, Equatable {
 
     func clamped(_ level: Int) -> Int { min(max(level, 0), topLevel) }
 
-    /// "Apple", "2,500", "Max".
+    /// "Apple", "2,500", "Max": fan 0's, or the first fan's that fancurve drives.
     func label(_ level: Int) -> String {
-        let value = rpm[clamped(level)]
+        let value = speeds(level)[0]
         return value == 0 ? "Apple" : value < 0 ? String(localized: "Max", comment: "The top of the curve: each fan's maximum") : Format.rpm(value)
+    }
+
+    /// The rpm at `level` of each fan fancurve drives, fan 0 first: one value when the curve does not say each fan's.
+    func speeds(_ level: Int) -> [Double] {
+        let level = clamped(level)
+        let driven = rpmFans?.compactMap { $0?[level] } ?? []
+        return driven.isEmpty ? [rpm[level]] : driven
+    }
+
+    /// Fan `fan`'s rpm at `level`: nil for a fan fancurve does not drive; fan 0's when the curve does not say each fan's.
+    func speed(fan: Int, level: Int) -> Double? {
+        let level = clamped(level)
+        guard let fans = rpmFans, fans.indices.contains(fan) else { return rpm[level] }
+        return fans[fan]?[level]
+    }
+
+    // MARK: The levels on each fan's limits (fancurve.c, level_rpm)
+
+    /// The maximum of the fan the curves' rpm are written for: the 16" MacBook Pro M2 to M5 Pro/Max.
+    static let referenceMaximum = 5777.0
+    /// The maximums a fan can have (smc.h, FAN_MAX_LOW and FAN_MAX_HIGH); others are a broken reading.
+    static let plausibleMaximum = 1000.0...20_000.0
+
+    /// smc.h's fan_limits_plausible: fancurve keeps no other limits, and does not drive a fan that never had any.
+    static func limitsPlausible(minimum: Double, maximum: Double) -> Bool {
+        minimum > 0 && maximum > minimum && plausibleMaximum.contains(maximum)
+    }
+
+    /// fancurve.c's level_rpm, its twin: the one place the rule lives in the app. `level` of this curve, written for the
+    /// reference fan, on a fan with these limits (chosen on 9 Dec 2026, "never slower than before"):
+    /// - with the reference maximum or a higher one, the same share of its own maximum: louder on a faster fan;
+    /// - on a slower fan the curve's rpm for every level under its maximum; the levels at or above it and the maximum
+    ///   share what is left up to the maximum in equal steps, from the last level kept, or its minimum;
+    /// - to the nearest rpm, never below the minimum or above the maximum.
+    /// 0 (Apple) and -1 (the maximum) stay, and so does the curve's rpm on limits that are not plausible.
+    func levelRpm(_ level: Int, minimum: Double, maximum: Double) -> Double {
+        let level = clamped(level), reference = rpm[level]
+        guard reference > 0, Curve.limitsPlausible(minimum: minimum, maximum: maximum) else { return reference }
+        var value = reference
+        if maximum >= Curve.referenceMaximum {
+            value = (reference * maximum / Curve.referenceMaximum).rounded(.toNearestOrAwayFromZero)
+        } else {
+            // fit: the first level not under the maximum; it, those above and the maximum (top) share the rest
+            let top = topLevel
+            var fit = 1
+            while fit < top, rpm[fit] > 0, rpm[fit] < maximum { fit += 1 }
+            if level >= fit {
+                let base = fit > 1 && rpm[fit - 1] > minimum ? rpm[fit - 1] : minimum
+                value = (base + (maximum - base) * Double(level - fit + 1) / Double(top - fit + 1)).rounded(.toNearestOrAwayFromZero)
+            }
+        }
+        return min(max(value, minimum), maximum)
+    }
+
+    /// The app's own reference curve as fancurve runs it on these fans, for where the status has no curve (the Apple
+    /// profile, fancurve not running): each fan's levels, `rpm` fan 0's; nil for a fan without plausible limits, which
+    /// fancurve would not drive. A curve that already says each fan's, or no fans, stays as it is.
+    func scaled(to fans: [FanLimits]) -> Curve {
+        guard rpmFans == nil, !fans.isEmpty else { return self }
+        var curve = self
+        curve.rpmFans = fans.map { fan in
+            Curve.limitsPlausible(minimum: fan.minimum, maximum: fan.maximum)
+                ? rpm.indices.map { levelRpm($0, minimum: fan.minimum, maximum: fan.maximum) } : nil
+        }
+        curve.rpm = curve.rpmFans?.first.flatMap { $0 } ?? rpm
+        return curve
+    }
+}
+
+extension Curve {
+    private enum CodingKeys: String, CodingKey {
+        case thresholds, rpm, rpmFans, hysteresis, hold, emergencyOn, emergencyOff, holdFar, step, stepSlow, holdLast
+    }
+
+    /// In an extension, so the memberwise initializer stays. `rpm_fans` that is not a list of lists of numbers or nulls
+    /// (a fan fancurve does not drive), or whose lists do not have a value for every level, reads as absent: a bad value
+    /// never costs the whole status.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        thresholds = try container.decode([Double].self, forKey: .thresholds)
+        rpm = try container.decode([Double].self, forKey: .rpm)
+        hysteresis = try container.decode(Double.self, forKey: .hysteresis)
+        hold = try container.decode(Double.self, forKey: .hold)
+        emergencyOn = try container.decode(Double.self, forKey: .emergencyOn)
+        emergencyOff = try container.decode(Double.self, forKey: .emergencyOff)
+        holdFar = try container.decodeIfPresent(Double.self, forKey: .holdFar)
+        step = try container.decodeIfPresent(Double.self, forKey: .step)
+        stepSlow = try container.decodeIfPresent(Double.self, forKey: .stepSlow)
+        holdLast = try container.decodeIfPresent(Double.self, forKey: .holdLast)
+        let fans = (try? container.decodeIfPresent([[Double]?].self, forKey: .rpmFans)) ?? nil
+        rpmFans = fans.flatMap { [count = rpm.count] in !$0.isEmpty && $0.allSatisfy { $0 == nil || $0?.count == count } ? $0 : nil }
     }
 }
 
@@ -54,6 +150,9 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
         /// fancurve holds the fan in manual at a target at or above its minimum, and it has read under about 100 rpm for
         /// 10 s or more. false when absent (older daemons) or not a boolean: a bad value never costs the whole status.
         var notTurning = false
+        /// (10 Dec 2026) The fan never had plausible limits (smc.h), so fancurve does not drive it; with `Ftst` it drives
+        /// none of the fans. false when absent (older daemons) or not a boolean.
+        var noLimits = false
     }
 
     var updated: Double
@@ -141,7 +240,7 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
 }
 
 extension FancurveStatus.Fan {
-    private enum CodingKeys: String, CodingKey { case byApple, error, notTurning }
+    private enum CodingKeys: String, CodingKey { case byApple, error, notTurning, noLimits }
 
     /// In an extension, so the memberwise initializer stays.
     init(from decoder: Decoder) throws {
@@ -149,6 +248,7 @@ extension FancurveStatus.Fan {
         byApple = try container.decode(Bool.self, forKey: .byApple)
         error = try container.decode(Bool.self, forKey: .error)
         notTurning = (try? container.decodeIfPresent(Bool.self, forKey: .notTurning)) == true
+        noLimits = (try? container.decodeIfPresent(Bool.self, forKey: .noLimits)) == true
     }
 }
 
@@ -354,6 +454,11 @@ enum Format {
 
     /// "4,000 rpm"
     static func speed(_ value: Double) -> String { String(localized: "\(rpm(value)) rpm") }
+
+    /// "3,765–4,300 rpm": the fans at different speeds, the slowest and the fastest.
+    static func speedRange(_ low: Double, _ high: Double) -> String {
+        String(localized: "\(rpm(low))–\(rpm(high)) rpm", comment: "The speeds of the fans: the slowest and the fastest")
+    }
 
     static func temperature(_ value: Double, _ locale: Locale = locale) -> String {
         value.formatted(.number.precision(.fractionLength(1)).locale(locale))

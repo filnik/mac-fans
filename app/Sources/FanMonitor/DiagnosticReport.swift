@@ -339,7 +339,7 @@ enum DiagnosticReport {
             "curve_level": .number, "target_rpm": .number, "reason": .code, "down_in": .number, "down_to_rpm": .number,
             "down_hold": .number,
             "curve": .object([
-                "thresholds": .list(.number), "rpm": .list(.number), "hysteresis": .number, "hold": .number, "hold_far": .number,
+                "thresholds": .list(.number), "rpm": .list(.number), "rpm_fans": .list(.list(.number)), "hysteresis": .number, "hold": .number, "hold_far": .number,
                 "emergency_on": .number, "emergency_off": .number, "step": .number, "step_slow": .number, "hold_last": .number,
                 "busy_cpu": .number,
             ]),

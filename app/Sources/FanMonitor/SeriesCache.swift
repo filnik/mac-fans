@@ -24,9 +24,11 @@ struct HistoryKey: Equatable {
     var memory: Date?
     var curve: Curve
     var fans: Int
+    var limits: [FanLimits]
 
-    init(range: HistoryRange, rings: RingData, memory: History, curve: Curve, fans: Int = 2) {
+    init(range: HistoryRange, rings: RingData, memory: History, curve: Curve, fans: Int = 2, limits: [FanLimits] = []) {
         self.fans = fans
+        self.limits = limits
         self.range = range
         self.rings = rings.revision
         self.memory = range == .tenMinutes && rings.temps5s.isEmpty ? memory.samples.last?.time : nil

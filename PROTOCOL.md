@@ -13,12 +13,61 @@ and never runs as root: it reads the files below and sends commands over the soc
 
 Profiles affect fan control only. Historical IDs 0 and 2 also used Apple's fan control.
 
-Curves (average temperature → rpm; `-1` = each fan's maximum):
+Curves (average temperature → rpm of a fan whose maximum is 5777 rpm, see Each fan's levels; `-1` = each fan's maximum):
 
-| id | average over | thresholds °C | rpm per band | down |
+| id | average over | thresholds °C | reference rpm per band | down |
 |----|--------------|---------------|--------------|------|
 | `moderate` | ~30 s (sample weight 1/6 every 5 s) | 68 75 82 88 94 | Apple 2500 3200 4000 4800 max | one level at a time, see below |
 | `aggressive` | ~15 s (sample weight 1/3 every 5 s) | 62 68 74 80 86 | Apple 2800 3500 4300 5000 max | one level at a time, see below |
+
+- **Each fan's levels** (since 9 Dec 2026; the levels used to be the same rpm on every fan, those of the 16" MacBook
+  Pro M2 to M5 Pro/Max). The rpm in the table are a fan's whose maximum is 5777 rpm (`REF_MAX`). On each fan, with
+  its limits `F<n>Mn`..`F<n>Mx` (`level_rpm` in fancurve.c, its twin `Curve.levelRpm` in the app):
+  - **Mx of 5777 or more:** every level the same share of the fan's maximum, `round(rpm × Mx / 5777)`: louder on a
+    faster fan, as the 16" is at the same share.
+  - **Mx under 5777:** every level under the fan's maximum (rpm < Mx) keeps the table's rpm, as before 9 Dec: never
+    slower than before. The table rises, so from the first level that is not under Mx, those levels and max are
+    spread evenly over what is left above the last level kept, up to Mx, to the nearest rpm; max is Mx. If no level
+    is under Mx, they are spread from `Mn`. On the 16" M1 Pro `aggressive`'s 4300 and 5000 were both fan 0's
+    maximum: now it has five speeds there.
+  - Never under `Mn`, never over `Mx`. Apple (0) and max (-1) keep their meaning. Two fans of the same Mac can get
+    different rpm for the same level:
+
+  | fan maximum | `moderate` levels 1 to 4 | `aggressive` levels 1 to 4 |
+  |-------------|--------------------------|----------------------------|
+  | 5777 (16" M2 to M5 Pro/Max) | 2500 3200 4000 4800 | 2800 3500 4300 5000 |
+  | 5349 | 2500 3200 4000 4800 | 2800 3500 4300 5000 |
+  | 4900 (Mac mini) | 2500 3200 4000 4800 | 2800 3500 4300 4600 |
+  | 4744 (16" M1 Pro, fan 1) | 2500 3200 4000 4372 | 2800 3500 4300 4522 |
+  | 4296 (16" M1 Pro, fan 0) | 2500 3200 4000 4148 | 2800 3500 3765 4031 |
+  | 2500, minimum 1499 | 1699 1899 2100 2300 | 1699 1899 2100 2300 |
+  | 7826 | 3387 4335 5419 6502 | 3793 4741 5825 6773 |
+
+  (The rule of the morning of 9 Dec 2026, the same share on every fan, made the M1 Pro slower at every level:
+  `aggressive`'s 2800 was 2082 there.)
+  - **Only plausible limits are kept** (`fan_limits_plausible` in smc.h): a minimum above 0 and a maximum above it,
+    from 1000 to 20000 rpm. The daemon reads them in every cycle, as it always did for its targets. With limits that
+    are not plausible (a maximum of 65535, 900, not a number) or a read that fails, the fan keeps the last good ones,
+    for its levels, max cooling and manual alike; until 9 Dec any maximum above the minimum was taken, and a fan whose
+    `F1Mx` read 65535 got 65535 at max cooling. A fan that never had plausible limits is not driven: it stays with
+    Apple and shows `"error": true`, `null` in `rpm_fans` (as a fan whose limits cannot be read always was) and, since
+    10 Dec 2026, `"no_limits": true`. Not even max cooling or failed readings take it, as there is no maximum to write
+    (the one exception to them, see Profiles); on a Mac with `Ftst` no fan is taken while one has none (see Fans on
+    other Macs). So every fan the daemon drives has limits for its levels; `level_rpm` keeps the table's rpm only for
+    limits no driven fan has.
+  - The log says each fan's limits and the range of its levels (the lowest and highest of both curves) at start and,
+    checked every minute, whenever good limits change. Wrong or unreadable ones, also from one wrong value to another,
+    are said the first time and then at most once an hour, with ` (N more times in the last M min)` for the changes
+    not said; the good ones after them are said once (since 10 Dec 2026: a reading that changed every minute logged a
+    line a minute):
+    `fan 0: 1499 to 4296 rpm: its curve levels run from 2500 to 4148 rpm`,
+    `fan 1: limits 1499 to 65535 rpm look wrong: it keeps 1499 to 4744 rpm, the last good ones`,
+    `fan 1: limits 1499 to nan rpm look wrong: fancurve does not drive it until they are right` (never any good ones),
+    `fan 1: limits not readable: it keeps 1499 to 4744 rpm, the last good ones`, and
+    `fan 1: limits not readable: fancurve does not drive it until they are`.
+  - The thresholds, averages, waits, hysteresis, max cooling and failed sensors do not change, and neither does
+    manual mode (a percentage of each fan's range). The daemon picks levels by temperature, the same on every Mac;
+    only the rpm it writes to each fan change.
 
 - Going up is immediate, to the level the average calls for, except for the first step.
 - **The first step needs two readings** (since 7 Dec). Leaving Apple's control, from level 0 to any level, needs
@@ -82,6 +131,10 @@ Curves (average temperature → rpm; `-1` = each fan's maximum):
 
 - `moderate` and `aggressive` keep every safety rule: never below Apple, max cooling (internally "emergency": ≥105 °C
   twice in a row, max until < 100 °C), max after 3 failed readings, fans back to Apple before sleep.
+  - The one exception to max cooling and failed readings, with every profile: a fan whose limits never read plausible
+    (see Each fan's levels) stays with Apple, as there is no maximum to write for it, and on a Mac with `Ftst` so do
+    all its fans (see Fans on other Macs). macOS's own thermal control still runs them; the status shows them in error,
+    that fan with `"no_limits": true`.
   - A reading fails when more than a quarter of the chip sensors do not answer or give 130 °C or more or a
     non-number, when fewer than a third give a value above 10 °C, or when the sensors that do are fewer than half of
     those of the first good reading after the daemon started (the sensors a Mac keeps switched off are always the
@@ -103,9 +156,14 @@ Curves (average temperature → rpm; `-1` = each fan's maximum):
   from its level at or just below the speed they are commanded at (the maximum stays the maximum, a speed under
   its lowest level starts there), or from the level the average calls for when that is higher: going up stays
   immediate. From there the fans come down by the rules above, as a new request. Levels do not match across
-  curves, so the fans lose a little speed at once, less than a level, and never gain any (whoever picks a quieter
-  profile must not hear them get louder): from `aggressive` to `moderate` 5000 → 4800, 4300 → 4000, 3500 → 3200,
-  2800 → 2500. When the curve is not driving the fans (manual, quiet, max cooling, failed sensors, fans macOS
+  curves, so the fans lose some speed at once and never gain any on any fan (whoever picks a quieter profile must
+  not hear them get louder): on the table's rpm less than a level, from `aggressive` to `moderate` 5000 → 4800,
+  4300 → 4000, 3500 → 3200, 2800 → 2500. Since 9 Dec 2026 the comparison is on each fan's own levels (see Each
+  fan's levels), whose order can differ from the table's: the new level is the highest that is at or below the old
+  speed on every fan the daemon drives (with no limits read yet, on the table's rpm), so where the fans' levels
+  differ one fan can lose more than a level at once. On a 16" M1 Pro (fan 0, fan 1) `aggressive`'s 4031/4522 →
+  4000/4000, 3765/4300 → 3200/3200 (`moderate`'s 4000 would be louder on fan 0, so fan 1 drops 1100 rpm),
+  3500 → 3200, 2800 → 2500. When the curve is not driving the fans (manual, quiet, max cooling, failed sensors, fans macOS
   keeps or spins faster) the new curve starts from the level the average calls for, as it always did.
   - **To the Apple profile** the user chose macOS, so the way down only avoids the drop: from `moderate`'s level
     at or just below the speed, one level every 20 s (`step`) down to Apple's level, the lowest speed too (no 90 s
@@ -331,7 +389,7 @@ The daemon finds out what the SMC of this Mac offers; it never writes a key it h
   1 manual, 3 automatic held by macOS (`thermalmonitord`, M3 and M4 laptops). 0 and 3 both mean "with Apple".
   With neither key the daemon writes nothing: the fans stay with Apple and show `"error": true`.
 - **Targets.** `F<n>Tg`, `F<n>Mn`, `F<n>Mx`, `F<n>Ac` are `flt` on every Apple Silicon Mac. The SMC does not enforce
-  the limits, the daemon does. On `F<n>Md` Macs it writes the target only after the fan is in manual, and writes 0
+  the limits, the daemon does, and runs each fan's curve levels on them (see Each fan's levels). On `F<n>Md` Macs it writes the target only after the fan is in manual, and writes 0
   when it gives the fan back, so a target of ours is never taken for Apple's. Where the target is written first
   (`F<n>md`) a take that fails can leave our number on a fan still in automatic: the daemon remembers it, and does
   not take it for Apple spinning the fan that fast (the fan stays in error, `by_apple` false).
@@ -345,6 +403,16 @@ The daemon finds out what the SMC of this Mac offers; it never writes a key it h
     macOS has let go of it (raw mode 0), or its target cannot be read, then in that same cycle all the fans go back
     to Apple with `Ftst = 0`, in error, and the unlock is tried again. (A fan macOS still holds, raw mode 3, is
     macOS's: it is waited for.)
+  - **All the fans or none** (since 10 Dec 2026). While a fan has never had plausible limits (see Each fan's levels)
+    `Ftst` is not touched and no fan is taken, at max cooling and with failed readings too: that fan cannot be put in
+    manual, as there is no target to write, and with `Ftst` at 1 nobody would drive it. Every fan stays with macOS and
+    shows `"error": true`, that one also `"no_limits": true`; each cycle line ends `(a fan has no plausible limits:
+    with Ftst they all stay with Apple)`. The log says `fans stay with Apple: fan 1 has no plausible limits, and with
+    Ftst fancurve drives all of them or none` once, and `every fan has plausible limits now: fancurve drives the
+    fans` when they read right; the fans are taken from that cycle, as usual. (Until then every cycle that took the
+    fans unlocked, found that fan driven by nobody and gave them all back: they went back and forth between macOS and
+    the daemon, and max cooling never held.) A fan that once had plausible limits keeps them, so this only happens
+    from start until the first good reading.
   - **Giving back is every fan to automatic, then `Ftst = 0`.** When the fans go back to Apple (Apple profile, level
     0, sleep, stop, macOS not yielding) each fan gets one write to automatic and `Ftst = 0` follows at once; the
     fans that did not confirm are tried again after it, so one slow fan does not keep the others waiting with
@@ -532,6 +600,15 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
   after a profile change, see Profiles) and on a Mac without fans. Its object
   gains `"hold_far": 60` next to `"hold": 180`, and (new) `"step": 20`, `"step_slow": 30`, `"hold_last": 90`,
   `"busy_cpu": 150`: the numbers of the way down, see Profiles.
+- `curve.rpm` and `curve.rpm_fans` (9 Dec 2026): the rpm the daemon writes for each level, on this Mac's fans (see
+  Each fan's levels). `rpm` stays one list, fan 0's, as before, so an older app keeps reading it; `rpm_fans` (new,
+  optional) has one list per fan, in the order of `fans`, and `null` for a fan the daemon does not drive because it
+  never had plausible limits. On a 16" M1 Pro with
+  `aggressive`: `"rpm":[0,2800,3500,3765,4031,-1],"rpm_fans":[[0,2800,3500,3765,4031,-1],[0,2800,3500,4300,4522,-1]]`;
+  with fan 1's maximum reading 65535 since the start, `"rpm_fans":[[0,2800,3500,3765,4031,-1],null]`.
+  Older daemons send no `rpm_fans` and the table's rpm in `rpm`, the same for every fan: an app that finds no
+  `rpm_fans` uses `rpm` for every fan. `target_rpm` and `down_to_rpm` are fan 0's too; when fan 0 is not driven,
+  `rpm`, `target_rpm` and `down_to_rpm` are the table's.
 - `descent` (new; absent in daemons that come down in one jump): `null` unless the curve is driving the fans above
   Apple's level (not while warming up, in manual, quiet, max cooling or with failed sensors). Otherwise `reason`
   (`process_busy`, `process_done`, `no_process`, and since 7 Dec `chip_cool`, which carries the process as
@@ -570,19 +647,22 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
   does not turn (see A fan that does not turn); otherwise the key is absent, never `false`. Older daemons never write
   it, and neither does the status of a daemon `asleep` or `stopped`, which holds no fan. It does not change `error`,
   `reason`, `level` or `target_rpm`, which keep saying what the profile or manual mode asks for. For example
-  `{"by_apple":false,"error":false,"not_turning":true}`.
+  `{"by_apple":false,"error":false,"not_turning":true}`. `no_limits` (new, 10 Dec 2026; optional): `true` when the
+  fan never had plausible limits, so the daemon does not drive it, and on a Mac with `Ftst` no fan (see Each fan's
+  levels); otherwise absent. It comes with `"error": true` whenever the profile would drive the fans, and with `null`
+  for that fan in `rpm_fans`. For example `{"by_apple":false,"error":true,"no_limits":true}`.
 - `down_hold` (next to `down_in` and `down_to_rpm`): the wait in seconds that applies now to the pending step
   down (180, 90, 60, 30, 20 or 0, see Profiles); `null` when nothing is pending. `down_in` counts from the request
   or from the previous step, whichever is later, and stays at 0 while only the current reading holds the level.
-  `down_to_rpm` is the rpm of the next level down, one level, not of the level the average calls for.
+  `down_to_rpm` is the rpm of the next level down on fan 0, one level, not of the level the average calls for.
 - `reason`, `level`, `curve_level`, `target_rpm` by state:
 
 | state | `reason` | `level` | `curve_level` | `target_rpm` |
 |-------|----------|---------|---------------|--------------|
-| curve profile | `curve` | the curve's level | the same | the level's rpm (0 Apple, -1 max) |
+| curve profile | `curve` | the curve's level | the same | the level's rpm on fan 0 (0 Apple, -1 max) |
 | manual | `manual` | the curve's level as computed, for information (0 with an Apple profile) | the same | fan 0's manual rpm |
 | Apple profile | `apple` | 0 | 0 | 0; `curve`, `down_in`, `down_to_rpm`, `down_hold` are `null` |
-| Apple profile, on the way down after a profile change or in Power Nap | `curve` | the moderate curve's level | the same | the level's rpm |
+| Apple profile, on the way down after a profile change or in Power Nap | `curve` | the moderate curve's level | the same | the level's rpm on fan 0 |
 | quiet, with a curve profile or over manual | `quiet` | 0 | the curve's level as computed (0 with an Apple profile) | 0; `down_in`, `down_to_rpm`, `down_hold` are `null` |
 | failed sensors (any profile, manual, quiet) | `sensors` | one past the top (6) | as computed (0 with an Apple profile) | -1 |
 | max cooling (any profile, manual, quiet) | `emergency` (the v1 name; only the UI says "Max cooling") | one past the top (6) | as computed (0 with an Apple profile) | -1 |
@@ -650,7 +730,9 @@ records with `time == 0` or times out of order (a record caught mid-write).
   - `level_max` (new): the highest `level` of the interval, for a minute that touched the maximum and ended lower.
     Records written by older daemons have 0 there, and bit 4 clear: a reader uses the larger of `level` and
     `level_max`.
-  - `level` is the status `level` (6 = max for safety); `target_rpm` in manual is fan 0's manual rpm. During quiet
+  - `level` is the status `level` (6 = max for safety); `target_rpm` is fan 0's: in manual its manual rpm, on the
+    curve its level's rpm (since 9 Dec 2026 on its own maximum, see Each fan's levels; older records have the
+    table's rpm). During quiet
     `level` and `target_rpm` are 0 and bit 0 is clear, also over a suspended manual.
   - A 5 s record covers the cycles of that interval (one, or five while warming up); a 1 min record covers the
     minute: `avg` and `rpm` are means, `reading_min`/`reading_max` the extremes, `target_rpm`, `level` and `profile`

@@ -287,15 +287,18 @@ struct OverviewView: View {
                 HStack(spacing: 2) {
                     ForEach(ladder.labels.indices, id: \.self) { index in
                         // The level in use, and where the way down stops, read first.
+                        // Fan 0's speed; under the pointer every fan's, when they differ (each has its own levels).
                         Text(ladder.labels[index])
                             .font(.ui(11, index == ladder.level ? .semibold : .regular)).monospacedDigit()
                             .foregroundStyle(index == ladder.level || index == ladder.path?.stop ? t.fg : t.fg2)
                             .frame(maxWidth: .infinity)
+                            .help(ladder.help.indices.contains(index) ? ladder.help[index] : "")
                     }
                 }
                 HStack(spacing: 2) {
                     ForEach(ladder.labels.indices, id: \.self) { index in
                         Capsule().fill(index == ladder.level ? fill : path(index, ladder).map { t.orange.opacity($0) } ?? t.track)
+                            .help(ladder.help.indices.contains(index) ? ladder.help[index] : "")
                             .overlay {
                                 if index == ladder.level, ladder.style == .would {
                                     Capsule().strokeBorder(t.fg3, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))

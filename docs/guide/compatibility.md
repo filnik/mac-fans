@@ -34,9 +34,13 @@ assuming it, and when the SMC refuses it leaves the fans to Apple and says so.
   manual setting and no restart of `fancurve` lowers them meanwhile. A fan that cannot be held at full speed in
   that state is named in the log every minute (`is NOT held at maximum`), and the Mac is kept from idle sleep
   while it lasts; closing the lid still sleeps it, after 10 s of retries.
-- The curves are in rpm of the 16" MacBook Pro. Each speed is kept within the fan's own range, so on a Mac mini
-  (maximum 4,900 rpm) the upper levels are simply the maximum, and on a 14" (minimum 2,317) the first level is
-  close to the minimum.
+- The curves are in rpm of a fan that reaches 5,777 rpm, as on the 16" MacBook Pro with M2 to M5 Pro or Max. Since
+  9 Dec 2026 each fan runs them on its own limits, read from the SMC ([each fan's speeds](fans.md#each-fans-speeds)):
+  a slower fan keeps every level below its maximum and spreads the others below it, so on a Mac mini (maximum
+  4,900 rpm) Moderate is unchanged and Aggressive's top level, which was the maximum, is 4,600 rpm, and on a 14"
+  whose fans reach 7,826 rpm every level is faster. Limits that look wrong are not taken: the fan keeps the last good
+  ones, and one that never had any stays with Apple; on a Mac with `Ftst` (M3 and M4 laptops) all its fans do, since
+  there `fancurve` drives all of them or none.
 - History shows each recorded fan, up to ten. Older history contains speeds for the first two.
 - `Tm0P`, which Stats calls "Mainboard", counts as a chip sensor where it exists (it does not on the M5 Pro): the
   temperature used is the highest sensor, so it can only make the fans louder, and a board is cooler than the cores.

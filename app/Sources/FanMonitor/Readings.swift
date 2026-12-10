@@ -9,6 +9,14 @@ struct FanReading: Sendable, Equatable {
 
     /// An SMC value outside it (NaN included) reads as 0, like a failed read: the rows turn rpm into integers.
     static let realRange = 0.0...100_000
+
+    var limits: FanLimits { FanLimits(minimum: minimum, maximum: maximum) }
+}
+
+/// A fan's range, which fancurve's curve levels follow (`Curve.levelRpm`, `Curve.scaled(to:)`).
+struct FanLimits: Sendable, Equatable {
+    var minimum: Double
+    var maximum: Double
 }
 
 struct SensorReading: Sendable, Equatable {

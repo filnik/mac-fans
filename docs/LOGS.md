@@ -27,6 +27,39 @@ A start and the first minutes of work look like this:
 actual fan speeds at that moment: `(written)` marks a cycle that changed the fans, which need a few seconds to get
 there. The `SMC: …` line says what `fancurve` found in this Mac's SMC.
 
+Right after it, one line per fan gives its limits as the SMC reports them and the speeds its curve levels run at on
+them, the lowest and the highest of both profiles (9 Dec; see [each fan's speeds](guide/fans.md#each-fans-speeds)).
+On a 16-inch MacBook Pro with M1 Pro, whose fans differ, the cycle lines then give one target per fan, fan 0's
+first, where the fans' speeds for that level differ:
+
+```
+09/12 16:20:03 fan 0: 1499 to 4296 rpm: its curve levels run from 2500 to 4148 rpm
+09/12 16:20:03 fan 1: 1499 to 4744 rpm: its curve levels run from 2500 to 4522 rpm
+09/12 16:31:40 average 71.3 °C, reading 74.0 °C (TCMb) -> 3500 rpm, rpm 2800/2800 (written)
+09/12 16:33:15 average 80.4 °C, reading 83.0 °C (TCMb) -> 4031/4522 rpm, rpm 3765/4300 (written)
+```
+
+- Where the fans run a level at the same speed, the target stays one number (`-> 3500 rpm` above; every level on
+  fans that reach 5,777 rpm).
+- A fan whose good limits change, or can be read only later, gets a new line within a minute. `fancurve` keeps only
+  plausible limits (a maximum from 1,000 to 20,000 rpm, above a minimum above 0): `limits 1499 to 65535 rpm look
+  wrong: it keeps 1499 to 4744 rpm, the last good ones`, or `limits not readable: it keeps …, the last good ones` when
+  the read fails. These are said the first time, then at most once an hour, also when one wrong value follows
+  another, with the changes in between counted, `(4 more times in the last 60 min)`; the good limits after them get
+  one line (10 Dec; it used to be a line at every change). A fan that never had good ones is not driven, not even at
+  **Max cooling**: it stays with Apple, its row says **limits look wrong**. `limits 1499 to nan rpm look wrong:
+  fancurve does not drive it until they are right`, `limits not readable: fancurve does not drive it until they
+  are`. Its target in the cycle line is `-`: `-> 3765/- rpm`.
+- On a MacBook Pro with M3 or M4 (`Ftst`) such a fan keeps all the fans with Apple, Max cooling included, since
+  `fancurve` drives all of them there or none (10 Dec; before, the fans went back and forth between macOS and
+  `fancurve` every few seconds). They are taken as usual once the limits read right:
+
+  ```
+  10/12 09:20:28 fans stay with Apple: fan 1 has no plausible limits, and with Ftst fancurve drives all of them or none
+  10/12 09:21:40 average 82.1 °C, reading 83.0 °C (Te05) -> 4000/- rpm, rpm 0/0 (a fan has no plausible limits: with Ftst they all stay with Apple)
+  10/12 09:35:02 every fan has plausible limits now: fancurve drives the fans
+  ```
+
 The other lines say what happened and why:
 
 ```
@@ -139,6 +172,7 @@ The runaway-process guard keeps its own file, `~/Library/Logs/FanMonitor/guard.l
 | A pmset write that timed out (E01) | `fancurve.log` | `power mode (ac): pmset timed out writing powermode N (attempt 1)…`, then `…in effect after N attempts (M timed out)…` or `…stopped writing powermode N…: <why>` |
 | The first read after a restart (E02) | `fancurve.log` | `power mode (ac) at start: macOS has powermode N: <what and why>`; during a call `…: a call is on: Automatic until it ends` or `…: Low Power until it ends` (`…: a call is on: Low Power, the choice made in the app, until it ends` when that Low Power was the user's choice, not yet confirmed at the stop); after a crash in quiet's Low Power, `…: macOS has powermode 1: putting back powermode 2, saved before a call`, never `adopted as the choice` |
 | Energy mode in quiet (8 Dec) | `fancurve.log` | `quiet: power mode (ac) from High Power to Automatic until quiet ends`; `quiet: average N °C (90 °C or more): Low Power until quiet ends` or `quiet: reading N °C (<sensor>, 100 °C or more): …`, then `quiet: power mode (ac) from Automatic to Low Power until quiet ends` (`quiet: power mode (ac) from Automatic to Low Power, the choice made in the app` when the Low Power is the user's own choice made in the app); at the end `quiet: power mode (ac) back to High Power, the mode before quiet` or `…, the choice made meanwhile` |
+| Each fan's speeds (9 Dec) | `fancurve.log` | `fan N: Mn to Mx rpm: its curve levels run from A to B rpm`, once per fan at start and when its limits change, then cycle targets `-> A/B rpm` (one number where the fans' speeds are the same) that match [the table](guide/fans.md#each-fans-speeds) for the fans' maximum; never `look wrong` or `not readable` on a Mac whose SMC answers, never a `-` target |
 | A fan that does not turn (9 Dec) | `fancurve.log` | `fan N is not turning: R rpm for N s in manual at N rpm: its target goes to its maximum, N rpm, until it turns`, then `fan N turns again: N rpm after N s`, `fan N was not turning for N s when fancurve let go of it: now …` (before `the Mac is going to sleep` at a sleep) or `fan N was not turning for N s, then N s went by without a reading: counted again from now`; never with a fan that turns, and not for a start from a long stop |
 | The first step and keep-awake waits (7 Dec) | `fancurve.log` | `a reading of N °C (<sensor>) took the average to N °C, the next one back to N °C (first threshold N °C): fans not started`; `chip hot: keeping the Mac awake (average N °C, 68 °C or more for 30 s)`, never within 30 s of the average reaching 68 °C |
 | Microphone and Core Audio (S02) | `audio` | `Core Audio read failed: <what>, OSStatus N`, `microphone reading unknown (was …)`, `microphone reading known again: … after N s unknown` |

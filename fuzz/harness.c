@@ -707,12 +707,48 @@ static void t_procs(const uint8_t *d, size_t n) {
   // (9 Dec 2026) the fans that do not turn: bits 1 to 3 of the first byte, on up to ten fans (bits 4 to 7 of the last)
   int still[FAN_MAX_COUNT] = {0}, nf = n && (d[n - 1] & 0xf0) ? FAN_MAX_COUNT : 2, said = 0;
   for (int f = 0; f < nf; f++) said += still[f] = n && (d[0] >> (1 + f % 3) & 1);
+  // (9 Dec 2026) each fan's limits, for its levels in rpm_fans: floats from the input's bytes, NaN and infinities too;
+  // without bit 5 of the first byte none are known (the curve's rpm)
+  float lim[FAN_MAX_COUNT][2];
+  for (int f = 0; f < FAN_MAX_COUNT; f++)
+    for (int k = 0; k < 2; k++) {
+      uint32_t u = 0;
+      for (size_t b = 0; b < 4 && n; b++) u |= (uint32_t)d[((size_t)(f * 2 + k) * 4 + b) % n] << (8 * b);
+      memcpy(&lim[f][k], &u, sizeof u);
+    }
   Status st = {.s = &ctl, .state = "running", .act = ACT_CURVE, .t = 70, .sensor = "Tp01", .now = fz_now, .wall = 1.8e9, .pid = 1,
                .nfans = nf, .by_apple = fan_apple, .error = last_err, .set = &settings, .energy = {0, 0}, .energy_error = "",
-               .man = &manual, .quiet = &quiet, .resp = &r, .profile = P_MODERATE, .not_turning = n && (d[0] & 0x10) ? NULL : still};
+               .man = &manual, .quiet = &quiet, .resp = &r, .profile = P_MODERATE, .not_turning = n && (d[0] & 0x10) ? NULL : still,
+               .limits = n && (d[0] & 0x20) ? lim : NULL};
   r.state = n && (d[0] & 1) ? RESP_BUSY : r.state;
   int len = status_json(js, sizeof js, &st);
-  if (len > 0) check_json(js, "the status file");
+  if (len <= 0) fz_fail("the status file does not fit in %zu bytes", sizeof js);
+  check_json(js, "the status file");
+  // every fan in rpm_fans: null when its limits are not plausible (fancurve does not drive it), else every level a whole
+  // rpm the app can read, -1 or 0 to 20000 and inside the fan's limits: never nan, inf or a sign elsewhere
+  const char *lv = strstr(js, "\"rpm_fans\":[");
+  if (!lv) fz_fail("no rpm_fans with a curve in charge");
+  lv += 12;
+  for (int f = 0; f < nf; f++) {
+    const float *fl = st.limits ? st.limits[f] : NULL;
+    int good = !fl || fan_limits_plausible(fl[0], fl[1]);
+    if (f && *lv++ != ',') fz_fail("rpm_fans without fan %d", f);
+    if (!strncmp(lv, "null", 4)) {
+      if (good) fz_fail("rpm_fans: null for fan %d, whose limits are plausible", f);
+      lv += 4; continue;
+    }
+    if (!good) fz_fail("rpm_fans: levels for fan %d, whose limits are not plausible", f);
+    if (*lv++ != '[') fz_fail("rpm_fans with %.20s", lv - 1);
+    for (int l = 0; l < NLEVELS; l++) {
+      char *end;
+      long v = strtol(lv, &end, 10);
+      if (end == lv || (*end != ',' && *end != ']') || v < -1 || v > 20000) fz_fail("rpm_fans with %.20s", lv);
+      if (fl && v > 0 && (v < fl[0] - 0.5f || v > fl[1] + 0.5f)) fz_fail("fan %d: a level of %ld rpm outside %.0f to %.0f", f, v, fl[0], fl[1]);
+      lv = end + 1;
+    }
+    if (lv[-1] != ']') fz_fail("rpm_fans: fan %d with more than %d levels", f, NLEVELS);
+  }
+  if (*lv != ']') fz_fail("rpm_fans with more than %d fans", nf);
   // every fan that does not turn says so once, the others not at all; absent with no list
   int seen = 0;
   for (const char *p = js; len > 0 && (p = strstr(p, "\"not_turning\":")); p++) {
@@ -720,6 +756,15 @@ static void t_procs(const uint8_t *d, size_t n) {
     seen++;
   }
   if (len > 0 && seen != (st.not_turning ? said : 0)) fz_fail("not_turning on %d fans, %d said", seen, st.not_turning ? said : 0);
+  // (10 Dec 2026) no_limits on every fan whose limits are not plausible, the ones with null in rpm_fans, and only there
+  int bad = 0, flagged = 0;
+  for (int f = 0; st.limits && f < nf; f++) bad += !fan_limits_plausible(st.limits[f][0], st.limits[f][1]);
+  for (const char *p = js; len > 0 && (p = strstr(p, "\"no_limits\":")); p++) {
+    if (strncmp(p, "\"no_limits\":true}", 17) && strncmp(p, "\"no_limits\":true,\"not_turning\"", 30))
+      fz_fail("no_limits written other than as true in a fan: %.40s", p);
+    flagged++;
+  }
+  if (len > 0 && flagged != bad) fz_fail("no_limits on %d fans, %d without plausible limits", flagged, bad);
 }
 
 // --- text -------------------------------------------------------------------------------------------------------

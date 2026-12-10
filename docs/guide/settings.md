@@ -51,7 +51,8 @@ Where each choice is kept matters when you update or remove the app: the service
 | **Energy mode** | **Power adapter**, **Battery** | **Automatic**, **Low Power**, and **High Power** on a Mac that has it | what macOS has: nothing changes until you pick | the service |
 
 - `fancurve` switches profile when you plug in or unplug. The screenshot shows Apple chosen for the battery.
-  [Profiles and the curve](fans.md) explains each profile.
+  [Profiles and the curve](fans.md) explains each profile. A profile sets the temperatures, the same on every Mac;
+  its speeds follow each fan's limits ([each fan's speeds](fans.md#each-fans-speeds)).
 - **Energy mode** is the same setting as in System Settings › Battery: see [energy mode](behaviours.md#energy-mode).
   On a Mac without High Power, such as a 16-inch MacBook Pro with M1 Pro, each menu has **Automatic** and **Low Power**
   only.

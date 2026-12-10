@@ -40,7 +40,7 @@ enum DaemonLog {
         + #"|putting back powermode [0-2], saved before a call|writing powermode [0-2]"#
         + #"|powermode 2 \(High Power\) is not on this Mac: (?:Automatic in its place, in effect|writing Automatic in its place)"#
     private static let action = #"maximum \((?:sensors unreadable|emergency|heavy load)\)|manual at \d{1,3} %"#
-        + #"|automatic(?: \(profile (?:"# + profile + #")\))?|\d{1,6} rpm"#
+        + #"|automatic(?: \(profile (?:"# + profile + #")\))?|(?:\d{1,6}|-)(?:/(?:\d{1,6}|-)){0,9} rpm"#
 
     /// A field the report never carries: the name of the process behind the heat stays on the Mac (PROTOCOL.md, "The
     /// log"), so its lines are always counted among the others.
@@ -116,6 +116,16 @@ enum DaemonLog {
         ("stopping: signal %d", []),
         ("chip sensors: %d%s", [maybe(" (scan still incomplete)")]),
         ("fans found: %d", []),
+        // (9 Dec 2026) each fan's limits, which its curve levels follow (PROTOCOL.md, Profiles)
+        ("fan %d: %.0f to %.0f rpm: its curve levels run from %.0f to %.0f rpm", []),
+        // (10 Dec 2026) the wrong ones at most once an hour, with the count of those not said
+        ("fan %d: limits %.0f to %.0f rpm look wrong: it keeps %.0f to %.0f rpm, the last good ones%s", [more]),
+        ("fan %d: limits %.0f to %.0f rpm look wrong: fancurve does not drive it until they are right%s", [more]),
+        ("fan %d: limits not readable: it keeps %.0f to %.0f rpm, the last good ones%s", [more]),
+        ("fan %d: limits not readable: fancurve does not drive it until they are%s", [more]),
+        // (10 Dec 2026) with Ftst a fan without plausible limits keeps them all with Apple (PROTOCOL.md, Ftst)
+        ("fans stay with Apple: fan %d has no plausible limits, and with Ftst fancurve drives all of them or none", []),
+        ("every fan has plausible limits now: fancurve drives the fans", []),
         ("quiet ended: nobody renewed it, everything goes back as it was", []),
         ("manual ended: time ran out", []),
         ("manual off: chip at %.0f °C, fans at maximum", []),
@@ -135,7 +145,9 @@ enum DaemonLog {
         ("%s, %s -> %s, rpm %s%s%s%s%s%s%s%s", [
             "average pending|average " + temperature, "sensors unreadable|reading " + temperature + #" \([A-Za-z0-9-]{4}\)"#, action,
             #"-?\d{1,6}(?:/-?\d{1,6}){1,9}"#, maybe(" (Apple keeps them higher: they stay with Apple)"), maybe(" (written)"),
-            maybe(" (macOS does not give them up: they stay with Apple)", " (waiting for macOS to give them up)"),
+            maybe(
+                " (a fan has no plausible limits: with Ftst they all stay with Apple)",
+                " (macOS does not give them up: they stay with Apple)", " (waiting for macOS to give them up)"),
             maybe(" (Power Nap: manual suspended)", " (Power Nap: moderate curve)"),
             maybe(" (quiet: manual suspended)", " (quiet: curve suspended)"),
             maybe(" (profile apple: coming down one level at a time before the fans go back to Apple)"),
@@ -200,7 +212,9 @@ enum DaemonLog {
             rest = rest[rest.index(after: percent)...]
             let conversions: [(String, String?)] = [
                 ("%", "%"), ("s", fields.first.map { "(?:\($0))" }), ("d", #"-?\d{1,7}"#), ("u", #"\d{1,7}"#), ("lld", #"-?\d{1,19}"#),
-                (".0f", #"-?\d{1,7}"#),
+                // nan and inf: a fan's limits as the SMC gives them, when they are not numbers (fancurve.c, limits_check);
+                // up to 39 digits, the largest float (3.4e38), which a wrong limit can be (10 Dec 2026)
+                (".0f", #"(?:-?\d{1,39}|-?nan|-?inf)"#),
                 (".1f", #"-?\d{1,5}\.\d"#),
             ]
             guard let (conversion, pattern) = conversions.first(where: { rest.hasPrefix($0.0) }), let pattern else { return "(?!)" }

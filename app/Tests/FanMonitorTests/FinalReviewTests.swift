@@ -75,6 +75,7 @@ struct FinalReviewTests {
     @Test func `the card says an energy mode is on only when macOS applied it`() {
         #expect(appleProfile(.apple, energy: ["ac": 2, "battery": 0, "error": NSNull()]).card.detail.hasPrefix("High Power Mode is on."))
         let refused = appleProfile(.apple, energy: ["ac": 0, "battery": 0, "error": "powermode 2 not in effect on ac"])
+        // (9 Dec 2026) Moderate on each fan's limits (the sample's 5,349 and 5,777): both reach 4,000 rpm, so one speed
         #expect(refused.card.detail == "This profile leaves them to macOS. Moderate would run them at 4,000 rpm.")
         #expect(refused.profile.text == "macOS did not apply the energy mode.")
         let lowRefused = appleProfile(.apple, energy: ["ac": 0, "battery": 0, "error": "pmset timed out"])

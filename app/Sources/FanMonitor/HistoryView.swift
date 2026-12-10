@@ -57,9 +57,10 @@ struct HistoryView: View {
     }
 
     var body: some View {
-        let built = cache.value(for: HistoryKey(range: range, rings: rings, memory: history, curve: model.curve, fans: model.fans.count)) {
+        let built = cache.value(for: HistoryKey(range: range, rings: rings, memory: history, curve: model.curve, fans: model.fans.count, limits: model.limits)) {
             let series = HistorySeries.make(
-                range: range, now: model.now, rings: rings, memory: history, fallbackCurve: model.curve, fans: model.fans.count)
+                range: range, now: model.now, rings: rings, memory: history, fallbackCurve: model.curve, fans: model.fans.count,
+                limits: model.limits)
             return Built(series: series, scale: scale(series))
         }
         let (series, s) = (built.series, built.scale)

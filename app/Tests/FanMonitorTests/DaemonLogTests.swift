@@ -36,6 +36,24 @@ private let daemonLines = [
     "06/12 09:05:30 average 71.5 °C, sensors unreadable -> maximum (sensors unreadable), rpm -1/-1/2500",
     "06/12 09:05:35 average 106.0 °C, reading 107.2 °C (Tp0D) -> maximum (emergency), rpm 5336/5782 (written)",
     "06/12 09:06:00 average 55.0 °C, reading 56.0 °C (TVD0) -> automatic (profile apple), rpm 1350/1352 (Apple keeps them higher: they stay with Apple)",
+    // (9 Dec 2026) each fan's level on its own limits, "-" for a fan fancurve does not drive; the limits as read
+    "06/12 09:06:05 average 77.4 °C, reading 78.1 °C (TCMb) -> 3765/4300 rpm, rpm 3771/4296 (written)",
+    "06/12 09:06:10 average 77.4 °C, reading 78.1 °C (TCMb) -> 3765/- rpm, rpm 3771/0 (written)",
+    "06/12 09:00:01 fan 0: 1499 to 4296 rpm: its curve levels run from 2500 to 4148 rpm",
+    "06/12 09:00:01 fan 1: limits 1499 to nan rpm look wrong: fancurve does not drive it until they are right",
+    "06/12 09:01:01 fan 1: limits 1499 to 65535 rpm look wrong: it keeps 1499 to 4744 rpm, the last good ones",
+    "06/12 09:02:01 fan 1: limits not readable: it keeps 1499 to 4744 rpm, the last good ones",
+    "06/12 09:03:01 fan 1: limits not readable: fancurve does not drive it until they are",
+    // (10 Dec 2026) the wrong ones at most once an hour, with the count; a limit as large as a float gets (1e30, 3.4e38)
+    "06/12 10:03:01 fan 1: limits 1499 to 1000000015047466219876688855040 rpm look wrong: it keeps 1499 to 4744 rpm, the last good ones (4 more times in the last 60 min)",
+    "06/12 10:04:01 fan 1: limits 1499 to 340282346638528859811704183484516925440 rpm look wrong: fancurve does not drive it until they are right",
+    "06/12 10:05:01 fan 1: limits not readable: it keeps 1499 to 4744 rpm, the last good ones (2 more times in the last 61 min)",
+    "06/12 10:06:01 fan 1: limits not readable: fancurve does not drive it until they are (1 more times in the last 60 min)",
+    // (10 Dec 2026) with Ftst, a fan without plausible limits keeps them all with Apple
+    "06/12 10:07:01 fans stay with Apple: fan 1 has no plausible limits, and with Ftst fancurve drives all of them or none",
+    "06/12 10:07:01 average 83.0 °C, reading 83.0 °C (Te05) -> 4000/- rpm, rpm 0/0 (a fan has no plausible limits: with Ftst they all stay with Apple)",
+    "06/12 10:07:01 average 90.7 °C, reading 109.0 °C (Te05) -> maximum (emergency), rpm 0/0 (a fan has no plausible limits: with Ftst they all stay with Apple)",
+    "06/12 10:08:01 every fan has plausible limits now: fancurve drives the fans",
     "06/12 09:06:05 average 75.0 °C, reading 76.0 °C (TVD0) -> manual at 60 %, rpm 3700/3900 (written) (waiting for macOS to give them up)",
     "06/12 09:06:10 average 80.0 °C, reading 81.0 °C (TVD0) -> 3200 rpm, rpm 3201/3190 (macOS does not give them up: they stay with Apple) (Power Nap: moderate curve)",
     "06/12 09:06:15 average 80.0 °C, reading 81.0 °C (TVD0) -> automatic, rpm 3201/3190 (Power Nap: manual suspended) (quiet: manual suspended)",
@@ -273,6 +291,17 @@ struct DaemonLogTests {
         let text = DiagnosticReport.text(inputs, description: "")
         #expect(text.contains("```text\n06/12 09:00:01 start: 2 fans, 138 chip sensors\n(2 other lines omitted)\n06/12 09:00:01 fancurve <ip> (build 1)\n```"))
         #expect(!text.contains("hunter2") && !text.localizedCaseInsensitiveContains("alice"))
+    }
+
+    @Test func `a limit as large as a float keeps its line in the report`() {
+        // (10 Dec 2026) %.0f took 7 digits at most, so 1e30 as a fan's maximum left the line out of Report a Problem
+        let line = "06/12 10:03:01 fan 1: limits 1499 to 1000000015047466219876688855040 rpm look wrong: fancurve does not drive it until they are right"
+        #expect(DaemonLog.isKnown(line) && DaemonLog.reportable([line]) == [line])
+        #expect(!DaemonLog.isKnown(line.replacingOccurrences(of: "1000000015047466219876688855040", with: String(repeating: "9", count: 40))))
+        var inputs = DiagnosticInputs()
+        inputs.log = [line]
+        // the scrubber takes any run of 16 hex digits or more, so the number goes, the line stays
+        #expect(DiagnosticReport.text(inputs, description: "").contains("fan 1: limits 1499 to <hex> rpm look wrong: fancurve does not drive it"))
     }
 
     @Test func `every format in fancurve's source has its place in the list`() throws {

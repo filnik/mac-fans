@@ -13,8 +13,11 @@
 //
 // Temperature used: the highest of the chip sensors (CPU cores, GPU, SoC hot spots), as a moving average
 // over ~30 s. "moderate" profile curve: <68 °C Apple automatic · 68-75 2500 · 75-82 3200 · 82-88 4000 ·
-// 88-94 4800 · from 94 maximum. The "aggressive" profile starts earlier and runs harder (average over ~15 s); the
-// Apple profile leaves the fans to macOS. One profile for the charger, one for the battery.
+// 88-94 4800 · from 94 maximum. Those rpm are for a fan whose maximum is 5777 (the 16" MacBook Pro M2 to M5): a faster
+// fan gets the same share of its own maximum, a slower one keeps the rpm under its maximum and spreads the others
+// below it (level_rpm). The "aggressive" profile starts
+// earlier and runs harder (average over ~15 s); the Apple profile leaves the fans to macOS. One profile for the
+// charger, one for the battery.
 // It steps up at once; only the first step out of Apple's control waits for a second reading in a row that asks for it
 // (FIRST_READS; not in DarkWake). It steps down one level at a time, when the average is at least 4 °C under the
 // threshold and the reading itself allows the lower level, and how fast depends on who made the heat (the process
@@ -80,12 +83,54 @@ enum { NLEVELS = 6, LEVEL_MAX = NLEVELS, HYST = 4, HOLD = 180, HOLD_FAR = 60, HO
 // that could not be told); DOWN_HOLD: the responsible process is still at work; DOWN_FAST: it is done. DOWN_COOL is
 // never the caller's: it is DOWN_HOLD once the chip has been cool for COOL seconds (down_mode).
 enum { DOWN_SLOW, DOWN_HOLD, DOWN_FAST, DOWN_COOL };
-// rpm: 0 = Apple automatic, -1 = the fan's maximum. keep: how much of the old average is left after a 5 s sample
-// (5/6 = average over ~30 s, 2/3 = over ~15 s).
+// rpm: 0 = Apple automatic, -1 = the fan's maximum; the others are a fan's with a maximum of REF_MAX, and on each fan
+// level_rpm makes them its own. keep: how much of the old average is left after a 5 s sample (5/6 = average
+// over ~30 s, 2/3 = over ~15 s).
 typedef struct { float thresh[NLEVELS - 1], rpm[NLEVELS], keep; } Curve;
 static const Curve MODERATE = {{68, 75, 82, 88, 94}, {0, 2500, 3200, 4000, 4800, -1}, 5.0f / 6.0f};
 static const Curve AGGRESSIVE = {{62, 68, 74, 80, 86}, {0, 2800, 3500, 4300, 5000, -1}, 2.0f / 3.0f};
 static const float EMERG_ON = 105, EMERG_OFF = 100;
+
+// --- Levels on each fan's limits --------------------------------------------------------------------------------
+// The curves' rpm are those of the reference fan: the 16" MacBook Pro M2 to M5 Pro/Max, both fans 5777 rpm at most.
+// With the same rpm on every fan a 16" M1 Pro (fans 1499 to 4296 and 4744 rpm) had only 3 real levels of Aggressive's
+// 5: 5000 was the maximum, and 4300 fan 0's maximum; a 14" M4 Pro (7826 rpm) ran every level quieter than the 16".
+// The rule, per fan (chosen by the maintainer on 9 Dec 2026, "never slower than before"):
+// - a fan with the reference maximum or a higher one gets every level as the same share of its own maximum: the 14"
+//   M4 Pro runs each level louder, as the 16" does at the same share;
+// - a slower fan keeps every level under its maximum at the curve's rpm, as it ran them before 9 Dec: never slower
+//   than before; the levels at or above its maximum, which all ran it at its maximum, and the maximum share what is
+//   left above the last level kept, up to the maximum, in equal steps: on the M1 Pro Aggressive is 2800, 3500, 3765,
+//   4031 and 4296 on fan 0, five speeds where there were three. A fan that keeps none spreads them all from its
+//   minimum;
+// - never below the fan's minimum, never above its maximum; the thresholds, the hysteresis, the waits, max cooling and
+//   the sensor rules do not change.
+// The rule of the morning of 9 Dec, the same share on every fan, made the M1 Pro slower than before at every level
+// (Aggressive's 2800 was 2082). Apple runs the two fans of a Mac at different speeds too: each fan has its own.
+// Only plausible limits are ever kept (smc.h, fan_limits_plausible: a maximum from 1000 to 20000 rpm above a minimum
+// above 0); with others the last good ones stay, and a fan that never had any is not driven, as one whose limits cannot
+// be read. So every fan fancurve drives has limits for its levels.
+enum { REF_MAX = 5777 };
+// The rpm level asks of a fan with limits mn..mx: the one place the rule lives (the app's twin is Curve.levelRpm). It
+// needs the whole curve: where a slower fan's levels stop being under its maximum. 0 (Apple) and -1 (the maximum) stay;
+// so does the curve's rpm on limits that are not plausible, which no fan that fancurve drives has.
+float level_rpm(const Curve *c, int level, float mn, float mx) {
+  float ref = c->rpm[level];
+  if (!(ref > 0) || !fan_limits_plausible(mn, mx)) return ref;
+  double r = ref;
+  if (mx >= REF_MAX) r = round((double)ref * mx / REF_MAX);
+  else {
+    // fit: the first level not under the maximum; it and those above, then the maximum (top), share what is left
+    // above the last level kept (or the minimum), in equal steps. The curve rises, so the ones before it are all under.
+    int top = NLEVELS - 1, fit = 1;
+    while (fit < top && c->rpm[fit] > 0 && c->rpm[fit] < mx) fit++;
+    if (level >= fit) {
+      double base = fit > 1 && c->rpm[fit - 1] > mn ? c->rpm[fit - 1] : mn;
+      r = round(base + (mx - base) * (level - fit + 1) / (top - fit + 1));
+    }
+  }
+  return r < mn ? mn : r > mx ? mx : (float)r;
+}
 
 // The profile's curve; NULL for the Apple profile.
 const Curve *profile_curve(int p) { return p == P_MODERATE ? &MODERATE : p == P_AGGRESSIVE ? &AGGRESSIVE : NULL; }
@@ -151,22 +196,39 @@ int warming(const State *s) { return s->warm < WARM; }
 // Nothing asks to step down any more: the wait and the count of the cool chip start over.
 static void settled(State *s) { s->low_since = 0; s->cool_since = 0; s->cool = 0; }
 
+// 1 if level l of c is no faster than level from of was on any fan with plausible limits in lim (each fan's levels:
+// level_rpm); with none (lim NULL, no limits read yet) on the reference fan, the curves' own rpm. Per fan: a slower fan
+// keeps the levels under its maximum and spreads the others (level_rpm), so the curves' rpm do not keep their order there
+// (Aggressive's 4300 is 3765 on a fan of 4296 rpm, Moderate's 4000 stays 4000).
+static int no_louder(const Curve *c, int l, const Curve *was, int from, const float (*lim)[2]) {
+  int fans = 0;
+  for (int f = 0; lim && f < FAN_MAX_COUNT; f++) {
+    if (!fan_limits_plausible(lim[f][0], lim[f][1])) continue;
+    fans++;
+    if (level_rpm(c, l, lim[f][0], lim[f][1]) > level_rpm(was, from, lim[f][0], lim[f][1])) return 0;
+  }
+  return fans || c->rpm[l] <= was->rpm[from];
+}
+
 // Profile change. The new curve's level comes from the current average, with no hysteresis or wait (the thresholds
-// are different: the previous level means nothing). But the fans never drop in one step: rpm is the speed the old
-// curve has them at (0 = it does not drive them, -1 = maximum), and when the new one asks for less they start from
-// its level at or just below that speed (the maximum stays the maximum, a speed under its lowest starts there) and
-// come down from there by the usual rules (come_down). Never above: whoever picks a quieter profile must not hear
-// the fans get louder, and what is lost at once is less than a level.
+// are different: the previous level means nothing). But the fans do not drop to it in one step: they are at level
+// from of curve was (0 = it does not drive them, NLEVELS - 1 = maximum), and when the new one asks for less they start
+// from its highest level that is at or below that speed on every fan (the maximum stays the maximum, a speed under its
+// lowest starts there) and come down from there by the usual rules (come_down). Never above on any fan: whoever picks
+// a quieter profile must not hear the fans get louder. On the table's rpm what is lost at once is less than a level;
+// where the fans' levels differ one fan can lose more, since the level must suit the other too: on the 16" M1 Pro,
+// Aggressive's level 3 (3765 and 4300) becomes Moderate's level 2 (3200 on both), as its 4000 is louder on fan 0.
+// lim: each fan's limits (fan_limits), for its speeds (no_louder); NULL: the curves' own rpm.
 // land: the new profile has no curve of its own (Apple). c then only brings the fans down from that level to
 // automatic, at any temperature; without a speed to come down from there is nothing to do, as before.
-void use_curve(State *s, const Curve *c, float rpm, int land) {
-  land = land && rpm != 0;
+void use_curve(State *s, const Curve *c, const Curve *was, int from, const float (*lim)[2], int land) {
+  land = land && from != 0;
   if (s->c == c && !land && !s->land) return;
   s->c = c; settled(s); s->last_down = 0; s->climbed = 1; s->land = 0;
   if (warming(s)) return;
-  int want = land ? 0 : level_for(c, s->avg), from = rpm < 0 ? NLEVELS - 1 : rpm > 0;
-  while (rpm > 0 && from < NLEVELS - 2 && c->rpm[from + 1] <= rpm) from++;
-  s->level = from > want ? from : want;
+  int want = land ? 0 : level_for(c, s->avg), at = from >= NLEVELS - 1 ? NLEVELS - 1 : from > 0;
+  while (from > 0 && from < NLEVELS - 1 && at < NLEVELS - 2 && no_louder(c, at + 1, was, from, lim)) at++;
+  s->level = at > want ? at : want;
   s->land = land;
 }
 
@@ -1196,7 +1258,9 @@ int procs_json(char *buf, size_t n, double updated, double interval, double tota
 
 // State for the Fan Monitor app, as JSON on one line, version 2 (reader: app/Sources/FanMonitor/FancurveStatus.swift).
 // state: "running", "asleep", "stopped"; act: what is applied (ACT_*); t < 0: failed reading; manual_rpm: rpm
-// requested in manual on fan 0. reason says who is in charge: "curve", "manual", "apple" (profile without a curve),
+// requested in manual on fan 0; limits: each fan's minimum and maximum (fan_limits), for the levels in rpm of each fan
+// (status_level; NULL: the curve's rpm as they are). reason says who is in charge: "curve", "manual", "apple" (profile
+// without a curve),
 // "sensors" (maximum because of silent sensors), "emergency" (maximum because of temperature: the name stays the one from
 // version 1), "quiet" (quiet for a call: fans to Apple instead of the curve or manual); energy: powermode read
 // for charger and battery (-1 not read), energy_error: "" if all is well; ev_seq = 0: no event yet.
@@ -1216,10 +1280,27 @@ typedef struct {
   const int *pending;    // latest target awaiting verification, -1 if none
   int energy_top[2];     // what the last read found: 2 High Power, 1 none (lowpowermode only), anything else not known
   const int *not_turning;  // per fan, held by us and not turning (stall_step); NULL: none
+  const float (*limits)[2];  // per fan, minimum and maximum; NULL: none known
 } Status;
 
-// Returns the length, -1 if buf is too small (2 KB is enough). On a Mac without fans (nfans = 0) no curve is in
-// charge: "curve" null, "reason" "apple", "fans" empty.
+// What level asks of fan f in the state: the curve's rpm on that fan's limits (level_rpm), as apply writes it. NAN for
+// a fan without plausible limits: fan_clamp never read any, so fancurve does not drive it (the status says null).
+// limits NULL: the curve's rpm as they are.
+static float status_level(const Status *st, const Curve *c, int f, int level) {
+  if (!st->limits) return c->rpm[level];
+  float mn = st->limits[f][0], mx = st->limits[f][1];
+  return fan_limits_plausible(mn, mx) ? level_rpm(c, level, mn, mx) : NAN;
+}
+// Fan 0's, for rpm, target_rpm and down_to_rpm: the curve's rpm when fancurve does not drive fan 0, as before rpm_fans.
+static float status_fan0(const Status *st, const Curve *c, int level) {
+  float v = status_level(st, c, 0, level);
+  return isnan(v) ? c->rpm[level] : v;
+}
+
+// Returns the length, -1 if buf is too small. write_status gives it 4 KB: the longest status, ten fans not turning and
+// in error with five-digit levels (rpm_fans) and a responsible process whose name is all escapes, is 2234 bytes
+// (test: "the longest status", which allows 2600). A fan with no_limits is shorter: null levels. On a Mac without fans (nfans = 0) no curve is in charge: "curve"
+// null, "reason" "apple", "fans" empty.
 int status_json(char *buf, size_t n, const Status *st) {
   const State *s = st->s;
   const Curve *c = st->nfans ? running_curve(st->profile, st->dark, s->land) : NULL;
@@ -1235,7 +1316,8 @@ int status_json(char *buf, size_t n, const Status *st) {
   int max = st->act == ACT_MAX, warm = warming(s), level = c ? s->level : 0;
   int hush = quiet_rules(st->quiet->active, st->dark, st->act, c != NULL, st->man->active);
   int waiting = c && !warm && !hush && s->low_since > 0 && (st->act == ACT_CURVE || st->act == ACT_APPLE);
-  float rpm = max ? -1 : st->act == ACT_MANUAL ? st->manual_rpm : st->act == ACT_CURVE && c ? c->rpm[level] : 0;
+  // the curve's rpm are fan 0's: what the daemon writes to it (rpm_fans has every fan's)
+  float rpm = max ? -1 : st->act == ACT_MANUAL ? st->manual_rpm : st->act == ACT_CURVE && c ? status_fan0(st, c, level) : 0;
   ADD("{\"version\":2,\"pid\":%d,\"updated\":%.1f,\"state\":\"%s\",\"warming\":%s,\"warm_readings\":%d,",
       st->pid, st->wall, st->state, warm ? "true" : "false", s->warm);
   if (warm) ADD("\"average\":null,"); else ADD("\"average\":%.1f,", s->avg);
@@ -1246,21 +1328,32 @@ int status_json(char *buf, size_t n, const Status *st) {
   if (waiting) {  // one level at a time: the next one down, and the wait that applies to it now
     int hold = down_wait(s);
     double left = hold - (st->now - down_since(s));
-    ADD("\"down_in\":%.0f,\"down_to_rpm\":%.0f,\"down_hold\":%d,", left > 0 ? left : 0, c->rpm[s->level - 1], hold);
+    ADD("\"down_in\":%.0f,\"down_to_rpm\":%.0f,\"down_hold\":%d,", left > 0 ? left : 0, status_fan0(st, c, s->level - 1), hold);
   } else ADD("\"down_in\":null,\"down_to_rpm\":null,\"down_hold\":null,");
   if (c) {
+    // rpm: fan 0's levels, as the apps before rpm_fans read them (down_to_rpm and target_rpm are fan 0's too);
+    // rpm_fans: every fan's, in the order of "fans", null for a fan fancurve does not drive
     ADD("\"curve\":{\"thresholds\":[");
     for (int i = 0; i < NLEVELS - 1; i++) ADD("%s%.0f", i ? "," : "", c->thresh[i]);
     ADD("],\"rpm\":[");
-    for (int i = 0; i < NLEVELS; i++) ADD("%s%.0f", i ? "," : "", c->rpm[i]);
+    for (int i = 0; i < NLEVELS; i++) ADD("%s%.0f", i ? "," : "", status_fan0(st, c, i));
+    ADD("],\"rpm_fans\":[");
+    for (int f = 0; f < st->nfans; f++) {
+      if (isnan(status_level(st, c, f, 1))) { ADD("%snull", f ? "," : ""); continue; }
+      ADD("%s[", f ? "," : "");
+      for (int i = 0; i < NLEVELS; i++) ADD("%s%.0f", i ? "," : "", status_level(st, c, f, i));
+      ADD("]");
+    }
     ADD("],\"hysteresis\":%d,\"hold\":%d,\"hold_far\":%d,\"emergency_on\":%.0f,\"emergency_off\":%.0f,"
         "\"step\":%d,\"step_slow\":%d,\"hold_last\":%d,\"busy_cpu\":%d},", HYST, HOLD, HOLD_FAR, EMERG_ON, EMERG_OFF, STEP, STEP_SLOW,
         HOLD_LAST, BUSY_CPU);
   } else ADD("\"curve\":null,");
-  // not_turning only when true: absent is false, as in the daemons before it
+  // not_turning and no_limits only when true: absent is false, as in the daemons before them. no_limits (10 Dec 2026): the
+  // fan never had plausible limits (fan_limits_plausible), so fancurve does not drive it; with Ftst, no fan at all
   ADD("\"fans\":[");
   for (int f = 0; f < st->nfans; f++)
-    ADD("%s{\"by_apple\":%s,\"error\":%s%s}", f ? "," : "", st->by_apple[f] ? "true" : "false", st->error[f] ? "true" : "false",
+    ADD("%s{\"by_apple\":%s,\"error\":%s%s%s}", f ? "," : "", st->by_apple[f] ? "true" : "false", st->error[f] ? "true" : "false",
+        st->limits && f < FAN_MAX_COUNT && !fan_limits_plausible(st->limits[f][0], st->limits[f][1]) ? ",\"no_limits\":true" : "",
         st->not_turning && st->not_turning[f] ? ",\"not_turning\":true" : "");
   ADD("],\"power_source\":\"%s\",\"profile\":\"%s\",\"profile_ac\":\"%s\",\"profile_battery\":\"%s\",",
       st->on_battery ? "battery" : "ac", PROFILE_ID[st->profile], PROFILE_ID[st->set->profile[0]],
@@ -1348,6 +1441,14 @@ static int warm_up(State *s, float t, double *now) {  // the WARM readings, 1 s 
   for (int i = 0; i < WARM; i++) { *now += 1; l = step(s, t, *now); }
   return l;
 }
+// A change of profile to curve to, with the fans at the level of the curve in use (s->c) that asks rpm of the reference
+// fan (0: the curve does not drive them, -1: maximum), on the curves' own rpm (use_curve with no limits).
+static void change(State *s, const Curve *to, float rpm, int land) {
+  int from = 0;
+  while (rpm != 0 && from < NLEVELS - 1 && s->c->rpm[from] != rpm) from++;
+  assert(s->c->rpm[from] == rpm);
+  use_curve(s, to, s->c, from, NULL, land);
+}
 
 // The first step out of Apple's control takes two readings in a row (FIRST_READS); everything else reacts as before.
 static void test_first_step(void) {
@@ -1383,7 +1484,7 @@ static void test_first_step(void) {
   assert(warm_up(&s, 85, &now) == 3);
   start(&s, m, now); warm_up(&s, 65, &now);
   assert(s.level == 0);
-  use_curve(&s, a, 0, 0);
+  change(&s, a, 0, 0);
   assert(s.level == 1);
   // Max cooling and silent sensors do not wait for the average at all
   start(&s, m, now); warm_up(&s, 50, &now);
@@ -1416,21 +1517,21 @@ static void test_profiles(void) {
   // profile change while hot, to a curve that asks for more: its level comes from the average at once
   start(&s, m, now); warm_up(&s, 70, &now);
   assert(s.level == 1);
-  use_curve(&s, a, 2500, 0); assert(s.level == 2 && s.low_since == 0);
+  change(&s, a, 2500, 0); assert(s.level == 2 && s.low_since == 0);
   // ...and to one that asks for less. It used to be the same: use_curve(&s, m) gave level 1 here, and on 7 Dec 2026
   // a change from aggressive to moderate took the fans from 5000 rpm to automatic in one step. Now they start from
   // the new curve's level at or just below the speed they have (3500 rpm: moderate's 3200), never a louder one, and
   // come down from there
-  use_curve(&s, m, 3500, 0); assert(s.level == 2 && s.low_since == 0 && !s.land);
+  change(&s, m, 3500, 0); assert(s.level == 2 && s.low_since == 0 && !s.land);
   run(&s, 50, 3, &now); assert(s.level == 2 && s.low_since > 0);  // waiting to step down: a change resets the wait
-  use_curve(&s, a, 3200, 0); assert(s.low_since == 0 && level_for(a, s.avg) == 0 && s.level == 1);
-  use_curve(&s, m, 0, 0); assert(s.level == level_for(m, s.avg));  // a curve that was not driving the fans: as before
+  change(&s, a, 3200, 0); assert(s.low_since == 0 && level_for(a, s.avg) == 0 && s.level == 1);
+  change(&s, m, 0, 0); assert(s.level == level_for(m, s.avg));  // a curve that was not driving the fans: as before
   // every speed of aggressive on moderate, and back: the maximum stays the maximum, and a speed under the new
   // curve's lowest starts at its lowest
   { static const int to_m[NLEVELS] = {0, 1, 2, 3, 4, 5}, to_a[NLEVELS] = {0, 1, 1, 2, 3, 5};
     for (int l = 1; l < NLEVELS; l++) {
-      s.avg = 40; use_curve(&s, a, 0, 0); use_curve(&s, m, a->rpm[l], 0); assert(s.level == to_m[l]);
-      s.avg = 40; use_curve(&s, m, 0, 0); use_curve(&s, a, m->rpm[l], 0); assert(s.level == to_a[l]);
+      s.avg = 40; change(&s, a, 0, 0); change(&s, m, a->rpm[l], 0); assert(s.level == to_m[l]);
+      s.avg = 40; change(&s, m, 0, 0); change(&s, a, m->rpm[l], 0); assert(s.level == to_a[l]);
     } }
   // that case: aggressive at 5000 rpm, the chip back at 58 °C, and the profile changed to moderate, which wants
   // automatic there. From moderate's level at or below 5000 rpm (4800), one level at a time by the usual waits:
@@ -1440,7 +1541,7 @@ static void test_profiles(void) {
     start(&s, a, now); warm_up(&s, 82, &now);
     assert(s.level == 4 && a->rpm[s.level] == 5000);
     s.avg = 58;
-    use_curve(&s, m, 5000, land);
+    change(&s, m, 5000, land);
     assert(m->rpm[s.level] == 4800 && s.c == m && s.land == land && s.climbed && level_for(m, s.avg) == 0);
     double t0 = now, when[NLEVELS] = {0}; int prev = s.level;
     for (int n = 0; n < 100 && s.level > 0; n++) {
@@ -1459,8 +1560,8 @@ static void test_profiles(void) {
   Manual man = {0}; int ended = EV_NONE;
   start(&s, m, now); warm_up(&s, 85, &now);
   assert(s.level == 3 && !running_curve(P_APPLE, 0, s.land));
-  use_curve(&s, m, 0, 1); assert(!s.land && s.level == 3);  // the curve was not driving the fans: nothing to bring down
-  use_curve(&s, m, 4000, 1);
+  change(&s, m, 0, 1); assert(!s.land && s.level == 3);  // the curve was not driving the fans: nothing to bring down
+  change(&s, m, 4000, 1);
   assert(s.land && s.level == 3 && running_curve(P_APPLE, 0, s.land) == m && running_curve(P_AGGRESSIVE, 0, 1) == a);
   assert(decide(&man, &s, 1, 0, 0, now, &ended) == ACT_CURVE);
   { double t0 = now;
@@ -1475,18 +1576,18 @@ static void test_profiles(void) {
   // a process still at work does not hold that way down (it did, 3 minutes a level, in the first version of it):
   // 20 s a level all the same. With a curve profile chosen halfway the temperature counts again (85 °C is
   // moderate's 4000 rpm: up at once; on a cool chip, down from where they are)
-  use_curve(&s, m, 4000, 1); s.mode = DOWN_HOLD;
+  change(&s, m, 4000, 1); s.mode = DOWN_HOLD;
   { double t0 = now;
     while (now - t0 < STEP) assert(step(&s, 85, now += 5) == 3 && down_mode(&s) == DOWN_SLOW && down_wait(&s) == STEP);
     assert(step(&s, 85, now += 5) == 2 && s.land); }
-  use_curve(&s, m, 3200, 0);
+  change(&s, m, 3200, 0);
   assert(!s.land && s.level == 3);
-  use_curve(&s, m, 4000, 1); s.avg = 60; use_curve(&s, m, 4000, 0);
+  change(&s, m, 4000, 1); s.avg = 60; change(&s, m, 4000, 0);
   assert(!s.land && s.level == 3 && s.low_since == 0 && step(&s, 60, now += 5) == 3 && s.low_since == now);
   // from aggressive the average moves to moderate, and the speed to moderate's level at or below it (2800: 2500)
   start(&s, a, now); warm_up(&s, 64, &now);
   assert(s.level == 1);
-  use_curve(&s, m, 2800, 1); assert(s.land && s.c == m && s.level == 1);
+  change(&s, m, 2800, 1); assert(s.land && s.c == m && s.level == 1);
   // a wake ends it: after sleep the fans are with Apple already
   now += 3600;
   assert(step(&s, 64, now) == 0 && !s.land);
@@ -2322,6 +2423,146 @@ static void test_procs(void) {
   test_resp();
 }
 
+// (9 Dec 2026) Each fan's levels on its own limits (level_rpm): the curve's rpm where the fan reaches them, the others
+// spread below its maximum on a slower fan, the same share of its maximum on a faster one.
+static void test_levels(void) {
+  const Curve *m = &MODERATE, *a = &AGGRESSIVE;
+  // the reference fan (16" M2 to M5 Pro/Max, 5777 rpm): the curves' rpm, exactly
+  for (int l = 0; l < NLEVELS; l++)
+    assert(level_rpm(a, l, 1200, REF_MAX) == a->rpm[l] && level_rpm(m, l, 1300, REF_MAX) == m->rpm[l]);
+  // the 16" M1 Pro of 9 Dec: 1499 to 4296 rpm (fan 0) and 4744 (fan 1). Aggressive's 4300 and 5000 were both the
+  // maximum on fan 0; now the levels under 4296 stay, and the two above and the maximum share 3500 to 4296 in three
+  // equal steps. 4300 is under fan 1's 4744: it stays there
+  static const float a0[NLEVELS] = {0, 2800, 3500, 3765, 4031, -1}, a1[NLEVELS] = {0, 2800, 3500, 4300, 4522, -1};
+  static const float m0[NLEVELS] = {0, 2500, 3200, 4000, 4148, -1}, m1[NLEVELS] = {0, 2500, 3200, 4000, 4372, -1};
+  // the 14" M4/M5 Pro/Max (7826 rpm): every level louder, the same share of its maximum
+  static const float a7[NLEVELS] = {0, 3793, 4741, 5825, 6773, -1}, m7[NLEVELS] = {0, 3387, 4335, 5419, 6502, -1};
+  // a maximum of 2500 keeps no level (Moderate's 2500 is not under it): they all share the minimum to the maximum,
+  // 200.2 rpm apart
+  static const float tiny[NLEVELS] = {0, 1699, 1899, 2100, 2300, -1};
+  for (int l = 0; l < NLEVELS; l++) {
+    assert(level_rpm(a, l, 1499, 4296) == a0[l] && level_rpm(a, l, 1499, 4744) == a1[l]);
+    assert(level_rpm(m, l, 1499, 4296) == m0[l] && level_rpm(m, l, 1499, 4744) == m1[l]);
+    assert(level_rpm(a, l, 2317, 7826) == a7[l] && level_rpm(m, l, 2317, 7826) == m7[l]);
+    assert(level_rpm(a, l, 1499, 2500) == tiny[l] && level_rpm(m, l, 1499, 2500) == tiny[l]);
+    // a fan of 5349 rpm (the 16" M5 Pro, if its fan 0 reads so) has every level under its maximum: the curve's rpm
+    assert(level_rpm(a, l, 1499, 5349) == a->rpm[l] && level_rpm(m, l, 1499, 5349) == m->rpm[l]);
+    // a Mac mini (4900 rpm): all of Moderate is under it, even 4800; Aggressive's 5000 is not, so it shares 4300 to 4900
+    static const float mini_a[NLEVELS] = {0, 2800, 3500, 4300, 4600, -1};
+    assert(level_rpm(m, l, 1499, 4900) == m->rpm[l] && level_rpm(a, l, 1499, 4900) == mini_a[l]);
+    // every level faster than the one below on every fan, and none above the maximum
+    if (l > 1 && l < NLEVELS - 1) assert(a0[l] > a0[l - 1] && a1[l] > a1[l - 1] && m0[l] > m0[l - 1] && tiny[l] > tiny[l - 1]);
+    if (l > 0 && l < NLEVELS - 1) assert(a0[l] < 4296 && m1[l] < 4744 && a7[l] > a->rpm[l] && tiny[l] < 2500);
+  }
+  // never slower than before: a level under the fan's maximum is the curve's rpm (or the minimum, if that is higher),
+  // and on a faster fan every level is faster; only the levels at or above the maximum are spread under it
+  static const float any[][2] = {{1499, 4296}, {1499, 4744}, {1200, 5349}, {1200, REF_MAX}, {2317, 7826}, {1499, 2500}, {1, FAN_MAX_LOW}, {1, FAN_MAX_HIGH}};
+  for (size_t i = 0; i < sizeof any / sizeof *any; i++)
+    for (int k = 0; k < 2; k++)
+      for (int l = 1; l < NLEVELS - 1; l++) {
+        const Curve *c = k ? a : m;
+        float v = level_rpm(c, l, any[i][0], any[i][1]);
+        assert(v >= any[i][0] && v <= any[i][1]);
+        if (any[i][1] >= REF_MAX) assert(v >= c->rpm[l]);
+        else if (c->rpm[l] < any[i][1]) assert(v == (c->rpm[l] > any[i][0] ? c->rpm[l] : any[i][0]));
+        if (l > 1) assert(v > level_rpm(c, l - 1, any[i][0], any[i][1]));
+      }
+  // never below the minimum: a level the fan reaches but under its minimum runs at the minimum
+  assert(level_rpm(m, 1, 2600, 4296) == 2600 && level_rpm(m, 2, 2600, 4296) == 3200);
+  // a level exactly at the maximum is not under it: Moderate's 4800 on a fan of 4800 shares 4000 to 4800
+  assert(level_rpm(m, 4, 1499, 4800) == 4400 && level_rpm(m, 3, 1499, 4800) == 4000);
+  // a fan that keeps none spreads from its minimum: 1499 to 2000 rpm in five steps
+  assert(level_rpm(a, 1, 1499, 2000) == 1599 && level_rpm(a, 4, 1499, 2000) == 1900 && level_rpm(a, NLEVELS - 1, 1499, 2000) == -1);
+  assert(level_rpm(a, 0, 1499, 4296) == 0);
+  // limits that are not plausible: never read (0), a maximum not above the minimum, not a number, or one no fan has.
+  // fan_clamp never keeps them (smc.h), so no fan fancurve drives has them; level_rpm leaves the curve's rpm as they are
+  static const float bad[][2] = {{0, 0}, {1499, 1499}, {4296, 1499}, {NAN, 4296}, {1499, NAN}, {1499, INFINITY},
+                                 {-INFINITY, 4296}, {0, 4296}, {-5, 4296}, {500, 900}, {1499, 20001}, {1499, 65535}};
+  for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+    assert(!fan_limits_plausible(bad[i][0], bad[i][1]));
+    for (int l = 0; l < NLEVELS; l++) assert(level_rpm(a, l, bad[i][0], bad[i][1]) == a->rpm[l]);
+  }
+  assert(fan_limits_plausible(1499, 4296) && fan_limits_plausible(1, FAN_MAX_LOW) && fan_limits_plausible(1499, FAN_MAX_HIGH));
+  assert(!fan_limits_plausible(500, 999));
+  // the highest level a scaling can give stays a number the state writes in five digits
+  assert(level_rpm(a, 4, 1, FAN_MAX_HIGH) == 17310);
+  // a change of profile starts from the new curve's highest level at or below each fan's speed (use_curve), on every
+  // fan's own levels (the maximum stays the maximum, a speed under the new curve's lowest level starts there), and
+  // no higher: the next level would be louder on some fan. One fan at a time, then the M1 Pro's two
+  static const float lim[][2] = {{1499, 4296}, {1499, 4744}, {1200, REF_MAX}, {1499, 5349}, {2317, 7826}, {1499, 2000}, {0, 0}, {1499, 90000}};
+  const size_t nlim = sizeof lim / sizeof *lim;
+  State s; double now = 0;
+  for (size_t i = 0; i <= nlim; i++) {
+    float fans[FAN_MAX_COUNT][2] = {{0}};
+    if (i < nlim) { fans[0][0] = lim[i][0]; fans[0][1] = lim[i][1]; }
+    else { fans[0][0] = fans[1][0] = 1499; fans[0][1] = 4296; fans[1][1] = 4744; }
+    for (int l = 1; l < NLEVELS; l++)
+      for (int k = 0; k < 2; k++) {
+        const Curve *from = k ? m : a, *to = k ? a : m;
+        start(&s, from, now); warm_up(&s, 40, &now);
+        use_curve(&s, to, from, l, fans, 0);
+        int louder = 0;
+        for (int f = 0; f < 2; f++) {
+          if (f && i < nlim) break;
+          float was = level_rpm(from, l, fans[f][0], fans[f][1]), is = level_rpm(to, s.level, fans[f][0], fans[f][1]);
+          assert(was < 0 ? is < 0 : is >= 0 && (is <= was || s.level == 1));
+          if (s.level < NLEVELS - 2) louder |= level_rpm(to, s.level + 1, fans[f][0], fans[f][1]) > was;
+        }
+        assert(l == NLEVELS - 1 || s.level == NLEVELS - 2 || louder);
+      }
+  }
+  // the M1 Pro, every level, both ways. The curves' rpm would say aggressive's 4300 (3765 and 4300 here) to moderate's
+  // 4000, louder on fan 0: from there it is moderate's 3200
+  { float fans[FAN_MAX_COUNT][2] = {{1499, 4296}, {1499, 4744}};
+    static const int to_m[NLEVELS] = {0, 1, 2, 2, 3, 5}, to_a[NLEVELS] = {0, 1, 1, 2, 3, 5};
+    for (int l = 1; l < NLEVELS; l++) {
+      start(&s, a, now); warm_up(&s, 40, &now); use_curve(&s, m, a, l, fans, 0); assert(s.level == to_m[l]);
+      start(&s, m, now); warm_up(&s, 40, &now); use_curve(&s, a, m, l, fans, 0); assert(s.level == to_a[l]);
+    }
+    // the reference fans: the curves' rpm, as with no limits
+    fans[0][1] = fans[1][1] = REF_MAX;
+    for (int l = 1; l < NLEVELS; l++) {
+      start(&s, a, now); warm_up(&s, 40, &now); use_curve(&s, m, a, l, fans, 0);
+      int on_fans = s.level;
+      start(&s, a, now); warm_up(&s, 40, &now); use_curve(&s, m, a, l, NULL, 0);
+      assert(s.level == on_fans);
+    } }
+  // the state on the M1 Pro: rpm, target_rpm and down_to_rpm are fan 0's, rpm_fans every fan's
+  float m1pro[FAN_MAX_COUNT][2] = {{1499, 4296}, {1499, 4744}};
+  char js[2048]; int none[2] = {0, 0};
+  Settings set = SETTINGS_DEFAULT; Manual man = {0}; Quiet qt = {0};
+  start(&s, a, now); warm_up(&s, 81, &now);
+  assert(s.level == 4);
+  run(&s, 60, 2, &now);
+  Status st = {.s = &s, .state = "running", .act = ACT_CURVE, .t = 60, .sensor = "TVD0", .now = now, .wall = 1.5e9,
+               .nfans = 2, .by_apple = none, .error = none, .profile = P_AGGRESSIVE, .set = &set, .energy_error = "",
+               .man = &man, .quiet = &qt, .limits = m1pro};
+  assert(status_json(js, sizeof js, &st) > 0);
+  assert(strstr(js, "\"level\":4,\"curve_level\":4,\"target_rpm\":4031,\"reason\":\"curve\",\"down_in\":") && strstr(js, "\"down_to_rpm\":3765,"));
+  assert(strstr(js, "\"rpm\":[0,2800,3500,3765,4031,-1],\"rpm_fans\":[[0,2800,3500,3765,4031,-1],[0,2800,3500,4300,4522,-1]],"));
+  assert(strstr(js, "\"fans\":[{\"by_apple\":false,\"error\":false},{\"by_apple\":false,\"error\":false}],"));
+  // a fan without plausible limits is not driven (fan_clamp): null in rpm_fans, the other one its levels, and the
+  // fan says why (no_limits). Not even clamped to wrong limits: 65535 would be no better than none
+  m1pro[1][1] = 0;
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"rpm_fans\":[[0,2800,3500,3765,4031,-1],null],"));
+  assert(strstr(js, "\"fans\":[{\"by_apple\":false,\"error\":false},{\"by_apple\":false,\"error\":false,\"no_limits\":true}],"));
+  m1pro[1][1] = 65535;
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"rpm_fans\":[[0,2800,3500,3765,4031,-1],null],"));
+  // fan 0 not driven: rpm, target_rpm and down_to_rpm are the curve's, as before rpm_fans; the app reads rpm_fans
+  m1pro[1][1] = 4744; m1pro[0][1] = NAN;
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"target_rpm\":5000,") && strstr(js, "\"down_to_rpm\":4300,"));
+  assert(strstr(js, "\"rpm\":[0,2800,3500,4300,5000,-1],\"rpm_fans\":[null,[0,2800,3500,4300,4522,-1]],"));
+  m1pro[0][1] = 4296;
+  // manual and the maximum say what they always said
+  st.act = ACT_MAX;
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"target_rpm\":-1,\"reason\":\"emergency\""));
+  st.act = ACT_MANUAL; st.manual_rpm = 2900;
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"target_rpm\":2900,\"reason\":\"manual\""));
+  // one fan: one array
+  st.act = ACT_CURVE; st.nfans = 1;
+  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"rpm_fans\":[[0,2800,3500,3765,4031,-1]],"));
+}
+
 int main(void) {
   const Curve *m = &MODERATE;
   // sensors
@@ -2549,6 +2790,19 @@ int main(void) {
   s.cool = 1;
   assert(status_json(fjs, sizeof fjs, &far) > 0 && strstr(fjs, ",\"down_hold\":60,"));
   assert(strstr(fjs, "\"descent\":{\"reason\":\"chip_cool\",\"process\":{\"pid\":812,\"name\":\"ja\\\"va\",\"hint\":\"Gradle daemon\",\"cpu\":612}},"));
+  // (9 Dec) the longest status, for write_status's 4 KB (status_json says the bound): ten fans in error, with Apple and
+  // not turning, five-digit levels on every one (rpm_fans), the process named with 32 bytes that are all escapes, an
+  // energy error, a pending choice and an event
+  { char big[4096]; int ten[FAN_MAX_COUNT], pend[2] = {2, 2}; float wide[FAN_MAX_COUNT][2];
+    for (int f = 0; f < FAN_MAX_COUNT; f++) { ten[f] = 1; wide[f][0] = 1; wide[f][1] = FAN_MAX_HIGH; }
+    Resp wr = fr; Status w = far;
+    memset(wr.name, 1, 32); wr.name[32] = 0; wr.pid = 2147483647; wr.cpu = 99999;
+    w.nfans = FAN_MAX_COUNT; w.by_apple = ten; w.error = ten; w.not_turning = ten; w.limits = wide; w.resp = &wr;
+    w.energy_error = "powermode 2 not in effect on battery"; w.pending = pend; w.battery_low = 1;
+    w.ev_seq = 4294967295u; w.ev_type = EV_MANUAL_OFF_MAX; w.ev_time = 1.5e9;
+    int len = status_json(big, sizeof big, &w);
+    assert(len > 0 && len < 2600 && strstr(big, "\"rpm_fans\":[[0,8655,11078,13848,16618,-1],"));
+    assert(strstr(big, ",[0,8655,11078,13848,16618,-1]],") && strstr(big, "\"name\":\"\\u0001\\u0001")); }
   fr.state = RESP_ENDED; s.mode = DOWN_FAST;
   assert(status_json(fjs, sizeof fjs, &far) > 0 && strstr(fjs, "\"descent\":{\"reason\":\"process_done\",\"process\":{\"pid\":812,"));
   assert(strstr(fjs, "\"down_in\":0,\"down_to_rpm\":4800,\"down_hold\":0,"));
@@ -2650,9 +2904,12 @@ int main(void) {
   // state for the app: null average while measuring, failed reading without a sensor
   char js[2048]; int apple[2] = {0, 1}, err[2] = {0, 0};
   Settings set = SETTINGS_DEFAULT; Manual man = {0}; Quiet qt = {0};
+  // (9 Dec) fans with the reference maximum, the 16" M2 to M5's: the levels are the curves' rpm, as before 9 Dec
+  float ref_lim[FAN_MAX_COUNT][2];
+  for (int f = 0; f < FAN_MAX_COUNT; f++) { ref_lim[f][0] = 1200 + 100 * (f % 2); ref_lim[f][1] = REF_MAX; }
   Status st = {.s = &s, .state = "running", .act = ACT_APPLE, .t = -1, .sensor = "TVD0", .now = now, .wall = 1.5e9,
                .pid = 42, .nfans = 2, .by_apple = apple, .error = err, .profile = P_MODERATE, .set = &set,
-               .energy = {0, 0}, .energy_error = "", .man = &man, .quiet = &qt, .ev_type = EV_NONE};
+               .energy = {0, 0}, .energy_error = "", .man = &man, .quiet = &qt, .ev_type = EV_NONE, .limits = ref_lim};
   start(&s, m, now);
   assert(status_json(js, sizeof js, &st) > 0);
   assert(strstr(js, "{\"version\":2,\"pid\":42,") && js[strlen(js) - 1] == '\n' && strchr(js, '\n') == js + strlen(js) - 1);
@@ -2664,8 +2921,9 @@ int main(void) {
   assert(status_json(js, sizeof js, &st) > 0);
   assert(strstr(js, "\"fans\":[{\"by_apple\":false,\"error\":false},{\"by_apple\":true,\"error\":false,\"not_turning\":true}],"));
   st.not_turning = NULL;
-  // step, step_slow, hold_last and busy_cpu are new
-  assert(strstr(js, "\"curve\":{\"thresholds\":[68,75,82,88,94],\"rpm\":[0,2500,3200,4000,4800,-1],\"hysteresis\":4,"
+  // step, step_slow, hold_last and busy_cpu are new; so is rpm_fans (9 Dec), each fan's levels, here the same as rpm
+  assert(strstr(js, "\"curve\":{\"thresholds\":[68,75,82,88,94],\"rpm\":[0,2500,3200,4000,4800,-1],"
+                    "\"rpm_fans\":[[0,2500,3200,4000,4800,-1],[0,2500,3200,4000,4800,-1]],\"hysteresis\":4,"
                     "\"hold\":180,\"hold_far\":60,\"emergency_on\":105,\"emergency_off\":100,\"step\":20,\"step_slow\":30,\"hold_last\":90,\"busy_cpu\":150}"));
   assert(strstr(js, "\"power_source\":\"ac\",\"profile\":\"moderate\",\"profile_ac\":\"moderate\",\"profile_battery\":\"moderate\","
                     "\"energy_mode\":{\"ac\":0,\"battery\":0,\"error\":null},"
@@ -2764,10 +3022,12 @@ int main(void) {
   assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"reason\":\"apple\"") && strstr(js, "\"quiet\":{\"active\":true,"));
   st.profile = P_MODERATE; st.act = ACT_CURVE; st.dark = 1;  // in DarkWake the curve drives
   assert(status_json(js, sizeof js, &st) > 0 && strstr(js, "\"level\":3,\"curve_level\":3,\"target_rpm\":4000,\"reason\":\"curve\""));
-  // (9 Dec) ten fans, each in error, with Apple and not turning, still fit in 2 KB
+  // (9 Dec) ten fans, each in error, with Apple and not turning, fit in write_status's 4 KB: about 2 KB with each fan's
+  // levels (rpm_fans), more than the 2 KB this test used to give it (the longest status: see "the longest status")
   int ten[FAN_MAX_COUNT] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+  char js4[4096];
   st.nfans = FAN_MAX_COUNT; st.by_apple = ten; st.error = ten; st.not_turning = ten;
-  assert(status_json(js, sizeof js, &st) > 0 && strstr(js, ",{\"by_apple\":true,\"error\":true,\"not_turning\":true}],"));
+  assert(status_json(js4, sizeof js4, &st) > 0 && strstr(js4, ",{\"by_apple\":true,\"error\":true,\"not_turning\":true}],"));
   st.nfans = 2; st.by_apple = apple; st.error = err; st.not_turning = NULL;
 
   test_first_step();
@@ -2781,6 +3041,7 @@ int main(void) {
   test_procs();
   test_repeats();
   test_stall();
+  test_levels();
   printf("ok\n");
   return 0;
 }
@@ -3268,8 +3529,9 @@ static int stuck_at_start(void) {
 }
 
 // Brings the fan to what was decided (act: ACT_*; value: the curve's rpm, -1 for the maximum, or the percentage in
-// manual); 1 if it wrote, 0 if it was already fine, -1 if it failed, -2 if the SMC does not accept manual and the
-// fan stayed with Apple (take_step). *asked = the rpm the profile or manual mode asks of it, inside its limits.
+// manual; on the curve the fan gets level of c on its own limits, level_rpm); 1 if it wrote, 0 if it was already fine, -1 if
+// it failed, -2 if the SMC does not accept manual and the fan stayed with Apple (take_step). *asked = the rpm the
+// profile or manual mode asks of it, inside its limits.
 // unl: Ftst is not proven 0 (the cycle reads it once). Then no fan is released alone, because on automatic nobody
 // would drive it: the cycle gives all of them back together.
 // *by_apple = 1 if the fan stays with Apple because on automatic it already spins at least as fast as the curve. Not in
@@ -3281,7 +3543,7 @@ static int stuck_at_start(void) {
 // case a write of ours did not reach its controller; the kick stays due until a write goes through. A mode that cannot
 // be read on a fan of ours (held, or not turning) is no proof that it was let go: ours -1, and its maximum stays.
 static float left_tg[FAN_MAX_COUNT];
-static int apply(int f, int act, float value, int unl, int *by_apple, float *asked, FanStall *s) {
+static int apply(int f, int act, float value, const Curve *c, int level, int unl, int *by_apple, float *asked, FanStall *s) {
   int was_held = held[f], stalled = s->run.on;
   held[f] = 0; s->want = 0; s->ours = 0;
   if (act == ACT_APPLE) {
@@ -3295,9 +3557,13 @@ static int apply(int f, int act, float value, int unl, int *by_apple, float *ask
     value = manual_rpm(fan_limits[f][0], fan_limits[f][1], (int)value);
   }
   if (fan_clamp(f, value < 0 ? 1e9f : value, &want)) {
-    if (!unl) fan_release(f);  // fan limits never read: without them manual cannot be set. It stays with Apple
+    // no plausible limits ever read: without them manual cannot be set. It stays with Apple
+    if (!unl) fan_release(f);
     return -1;
   }
+  // The level on this fan's own limits (level_rpm), those fan_clamp has just read or kept: one read per cycle, as
+  // before the levels were each fan's. They are plausible: fan_clamp keeps no others.
+  if (act == ACT_CURVE && value > 0 && c) want = level_rpm(c, level, fan_limits[f][0], fan_limits[f][1]);
   *asked = want;
   if (stalled) want = fan_limits[f][1];  // the limits fan_clamp has just taken
   s->want = want;
@@ -3382,7 +3648,99 @@ static void describe(char *buf, size_t n, int act, const State *s, int profile, 
   else if (act == ACT_APPLE && c) snprintf(buf, n, "automatic");
   else if (act == ACT_APPLE) snprintf(buf, n, "automatic (profile %s)", PROFILE_ID[profile]);
   else if (c->rpm[s->level] < 0) snprintf(buf, n, "maximum (heavy load)");
-  else snprintf(buf, n, "%.0f rpm", c->rpm[s->level]);
+  else {
+    // each fan's rpm for the level, as apply writes it (level_rpm), once when they are all the same: "2800 rpm",
+    // "3765/4300 rpm"; "-" for a fan without plausible limits, which fancurve does not drive: "3765/- rpm"
+    float v[FAN_MAX_COUNT];
+    int same = 1, fans = nfans < 1 ? 1 : nfans > FAN_MAX_COUNT ? FAN_MAX_COUNT : nfans;
+    for (int f = 0; f < fans; f++) {
+      v[f] = fan_limits_plausible(fan_limits[f][0], fan_limits[f][1]) ? level_rpm(c, s->level, fan_limits[f][0], fan_limits[f][1]) : -2;
+      same &= v[f] == v[0];
+    }
+    size_t at = 0;
+    if (n) buf[0] = 0;
+    for (int f = 0; f < (same ? 1 : fans) && at < n; f++) {
+      int w = v[f] < 0 ? snprintf(buf + at, n - at, "%s-", f ? "/" : "") : snprintf(buf + at, n - at, "%s%.0f", f ? "/" : "", v[f]);
+      if (w < 0) return;
+      at += (size_t)w;
+    }
+    if (at < n) snprintf(buf + at, n - at, " rpm");
+  }
+}
+
+// (10 Dec 2026) The fans that never had plausible limits (smc.h), one bit each; their limits are read again here, the
+// others' are read by apply. Such a fan cannot be put in manual: there is no target to write (fan_clamp).
+static int limits_missing(void) {
+  int missing = 0;
+  for (int f = 0; f < nfans && f < FAN_MAX_COUNT; f++) {
+    float mn, mx;
+    if (!fan_limits_plausible(fan_limits[f][0], fan_limits[f][1]) && fan_limits_read(f, &mn, &mx)) missing |= 1 << f;
+  }
+  return missing;
+}
+// One line when the fans start to stay with Apple for a fan without plausible limits (Ftst), one when that ends. It can
+// start again only for a fan found later: once a fan has had plausible limits it keeps them.
+static void holdback_said(int missing) {
+  static int was;
+  int f = 0;
+  while (f < FAN_MAX_COUNT - 1 && !(missing >> f & 1)) f++;
+  if (missing && !was) logf_("fans stay with Apple: fan %d has no plausible limits, and with Ftst fancurve drives all of them or none", f);
+  if (!missing && was) logf_("every fan has plausible limits now: fancurve drives the fans");
+  was = missing;
+}
+
+// Each fan's limits, for its levels (level_rpm): read at start and every minute; apply reads them too, in every cycle
+// that drives the fans, and fan_clamp keeps the last good ones (smc.h, fan_limits_read). say: a line for a fan when what
+// was read changes, minimum or maximum, with the last good ones the fan keeps meanwhile. The levels in the line come
+// from level_rpm: the lowest and the highest of both curves on this fan.
+// (10 Dec 2026) Good limits that change are said at once. A wrong or unreadable reading (also from one wrong value to
+// another, 65535 then 900) is said at once the first time, then at most once an hour with the count (repeat_hit): a
+// reading that changed every minute logged a line a minute. One that is still wrong an hour after the last line, with
+// changes not said, is said then, even if it has not changed since. The good ones that come back after it are said
+// only if a wrong line was logged since the last good one, so the last line about a fan is never a wrong reading
+// that has passed, and a fan that goes back and forth logs about two lines an hour.
+typedef struct { int read; float mn, mx, kept_mn, kept_mx; } LimitsSaid;  // no padding: compared with memcmp
+static LimitsSaid limits_said[FAN_MAX_COUNT];
+static int limits_known[FAN_MAX_COUNT];
+static float limits_good_said[FAN_MAX_COUNT][2];  // the good limits in the last good line, and a wrong line since then
+static int limits_wrong_said[FAN_MAX_COUNT];
+static Repeat limits_wrong[FAN_MAX_COUNT];
+static void limits_check(int say) {
+  double t = mono();
+  for (int f = 0; f < nfans && f < FAN_MAX_COUNT; f++) {
+    float mn, mx;
+    LimitsSaid now;
+    memset(&now, 0, sizeof now);
+    now.read = fan_limits_read(f, &mn, &mx);
+    if (now.read != -1) { now.mn = mn; now.mx = mx; }  // a read that fails says no numbers
+    now.kept_mn = fan_limits[f][0]; now.kept_mx = fan_limits[f][1];
+    int due = now.read != 0 && limits_wrong[f].unsaid && t - limits_wrong[f].said >= 3600;
+    if (!say || (limits_known[f] && !memcmp(&now, &limits_said[f], sizeof now) && !due)) continue;
+    limits_said[f] = now; limits_known[f] = 1;
+    int kept = fan_limits_plausible(now.kept_mn, now.kept_mx);
+    if (now.read == 0) {
+      if (!limits_wrong_said[f] && limits_good_said[f][0] == mn && limits_good_said[f][1] == mx) continue;
+      limits_good_said[f][0] = mn; limits_good_said[f][1] = mx; limits_wrong_said[f] = 0;
+      float low = 0, high = 0;
+      for (int k = 0; k < 2; k++)
+        for (int l = 0; l < NLEVELS; l++) {
+          float v = level_rpm(k ? &AGGRESSIVE : &MODERATE, l, mn, mx);
+          if (v > 0 && (!low || v < low)) low = v;
+          if (v > high) high = v;
+        }
+      logf_("fan %d: %.0f to %.0f rpm: its curve levels run from %.0f to %.0f rpm", f, mn, mx, low, high);
+      continue;
+    }
+    if (!repeat_hit(&limits_wrong[f], t, 3600)) continue;
+    char more[48];
+    repeat_more(&limits_wrong[f], t, more, sizeof more);
+    limits_wrong_said[f] = 1;
+    if (now.read == -2 && kept)
+      logf_("fan %d: limits %.0f to %.0f rpm look wrong: it keeps %.0f to %.0f rpm, the last good ones%s", f, mn, mx, now.kept_mn, now.kept_mx, more);
+    else if (now.read == -2) logf_("fan %d: limits %.0f to %.0f rpm look wrong: fancurve does not drive it until they are right%s", f, mn, mx, more);
+    else if (kept) logf_("fan %d: limits not readable: it keeps %.0f to %.0f rpm, the last good ones%s", f, now.kept_mn, now.kept_mx, more);
+    else logf_("fan %d: limits not readable: fancurve does not drive it until they are%s", f, more);
+  }
 }
 
 // The power source: 1 battery (or a UPS), 0 charger, -1 not known. Not known counts as the charger for the profile,
@@ -3449,6 +3807,8 @@ static int battery_low;   // the Mac would be kept awake, but the battery is too
 static char which[5] = "----";
 static int cur_profile = -1, cur_battery, cur_act = ACT_APPLE, was_maxc;
 static float cur_t = -1, cur_target;
+// the curve and the level the last cycle drove the fans at (ACT_CURVE), for a change of profile (use_curve)
+static const Curve *cur_curve; static int cur_level;
 static int last_err[FAN_MAX_COUNT], fan_apple[FAN_MAX_COUNT];  // fans left to Apple because they are higher
 static int energy_cur[2] = {-1, -1}, energy_due = 1;
 // What the last completed read found on each source: 2 a mode with powermode, 1 a mode with only lowpowermode (no High
@@ -3475,7 +3835,8 @@ static void write_status(const char *state) {
                .set = &settings, .energy = {energy_cur[0], energy_cur[1]}, .energy_error = energy_error,
                .man = &manual, .quiet = &quiet, .awake = awake_held, .dark = dark_wake, .ev_seq = ev_seq, .ev_type = ev_type, .ev_time = ev_time,
                .pending = energy_pending, .resp = &resp, .battery_low = battery_low, .energy_yield = {energy_yield[0], energy_yield[1]},
-               .energy_top = {energy_top[0], energy_top[1]}, .not_turning = strcmp(state, "running") ? NULL : not_turning};
+               .energy_top = {energy_top[0], energy_top[1]}, .not_turning = strcmp(state, "running") ? NULL : not_turning,
+               .limits = fan_limits};
   int n = status_json(js, sizeof js, &st);
   static double failed_at;
   if (n <= 0) errno = EOVERFLOW;
@@ -4046,10 +4407,11 @@ static void follow_profile(int moved) {
   if (moved) logf_("power source: %s -> %s, profile %s (was %s)", from, source, PROFILE_ID[prof], PROFILE_ID[cur_profile]);
   else logf_("profile %s (%s)", PROFILE_ID[prof], source);
   if (cur_profile >= 0) event(EV_PROFILE, prof);
-  // The speed the curve has the fans at, when it is the curve that drives them: a new profile that asks for less
-  // brings them down from there. Not in DarkWake for the Apple profile: the moderate curve runs it there.
-  float rpm = cur_act == ACT_CURVE && holding() ? cur_target : 0;
-  use_curve(&ctl, tracking_curve(prof), rpm, !profile_curve(prof) && !dark_wake);
+  // The level the curve has the fans at, when it is the curve that drives them: a new profile that asks for less
+  // brings them down from there, on each fan's limits. Not in DarkWake for the Apple profile: the moderate curve runs
+  // it there.
+  int at = cur_act == ACT_CURVE && holding() && cur_curve ? cur_level : 0;
+  use_curve(&ctl, tracking_curve(prof), cur_curve, at, fan_limits, !profile_curve(prof) && !dark_wake);
   cur_profile = prof;
 }
 
@@ -4112,6 +4474,7 @@ static int cycle(void) {
       if (nfans <= 2 && n > 2) { ring_open(&ring_f5); ring_open(&ring_f1); }
       nfans = n;
     }
+    limits_check(1);  // and their limits: the levels of a fan found late, or limits that could not be read before
   }
   static int was_battery = -1;
   int source = power_source();
@@ -4172,16 +4535,24 @@ static int cycle(void) {
   float value = act == ACT_MANUAL ? (float)manual.percent : act == ACT_CURVE ? c->rpm[ctl.level] : act == ACT_MAX ? -1 : 0;
   float target0 = 0;
   int changed = 0, all_bad = t < 0, by_apple = 0, refused = 0;
-  // macOS does not give up the fans (take_step): until take.until they stay its own and show as errors. At maximum not: the
-  // pause does not apply, not even one already taken.
-  if (act == ACT_MAX) take.until = 0;
-  int yielded = act != ACT_APPLE && now < take.until;
   // Ftst is read once: the whole cycle decides on the same value. unl: it is not proven 0 (1, or the read failed), so
   // macOS may have let go of the fans. Then they are given back all together, with Ftst to 0 right after
   // (release_all); if Ftst cannot be cleared they stay in manual at maximum, in error, and it retries every cycle.
   // While that lasts (ftst_stuck) nothing else moves the fans: not the curve, not manual, not a restart. And with
   // the maximum needed, Ftst is not even retried: cleared, the fans would go to Apple only to be taken again.
   int ftst = nfans ? fan_ftst() : FTST_ABSENT, unl = ftst != 0 && ftst != FTST_ABSENT;
+  // (10 Dec 2026) With Ftst fancurve drives all the fans or none: at 1 macOS drives none, and a fan that never had
+  // plausible limits cannot be put in manual. So while there is one (unfit) no fan is taken, not even at max cooling
+  // or with failed sensors: no unlock, no write, macOS keeps them all and handles a hot Mac itself; the fans show as
+  // errors, that one with no_limits. Before, every cycle that took the fans unlocked, found that fan driven by nobody
+  // and gave everything back, and at maximum did it again in the next cycle ("m4-limits"). Without Ftst only that fan
+  // stays with Apple (apply), and the others are driven.
+  int unfit = nfans && ftst != FTST_ABSENT ? limits_missing() : 0;
+  holdback_said(unfit);
+  // macOS does not give up the fans (take_step): until take.until they stay its own and show as errors. At maximum not: the
+  // pause does not apply, not even one already taken.
+  if (act == ACT_MAX) take.until = 0;
+  int yielded = act != ACT_APPLE && (now < take.until || unfit);
   int giving = nfans && (ftst_stuck || ((yielded || act == ACT_APPLE) && unl)), was_stuck = ftst_stuck;
   int gave = 0;
   if (giving && ftst_stuck && act == ACT_MAX) { stuck_hold(); gave = -1; }
@@ -4197,7 +4568,7 @@ static int cycle(void) {
     // It stays in manual: nothing is handed back or switched for it, so it is never left to nobody, Ftst or not. When
     // the fans go to Apple (yielded, giving, ACT_APPLE) its run ends instead (stall_after, give_back).
     fst[f].want = 0; fst[f].ours = 0;
-    int r = giving ? (gave ? -1 : 1) : apply(f, yielded ? ACT_APPLE : act, value, unl, &fan_apple[f], &asked, &fst[f]);
+    int r = giving ? (gave ? -1 : 1) : apply(f, yielded ? ACT_APPLE : act, value, c, ctl.level, unl, &fan_apple[f], &asked, &fst[f]);
     // Refused (-2): wait for macOS to let go. With Ftst not proven 0 a fan in error also starts the wait.
     if (!giving && (r == -2 || (r < 0 && unl))) refused = 1;
     // With Ftst not proven 0 every fan has to be driven by somebody: by us, in manual with the target (or at least
@@ -4211,7 +4582,7 @@ static int cycle(void) {
     // and it stays so until it is really driven.
     int late = take.waiting && now - take.since >= UNLOCK_GRACE;
     int err = r == -1 || yielded || (r == -2 && (ftst == FTST_ABSENT || last_err[f] || late));
-    if (err && !last_err[f]) logf_("fan %d: write failed, now %s", f, mode_name(f));
+    if (err && !last_err[f] && !unfit) logf_("fan %d: write failed, now %s", f, mode_name(f));  // unfit: holdback_said
     if (!err && last_err[f]) logf_("fan %d: no longer in error, now %s", f, mode_name(f));
     last_err[f] = err;
     changed |= r > 0;
@@ -4238,7 +4609,10 @@ static int cycle(void) {
     dead = 0;
   }
   cur_act = act; cur_t = t;
-  cur_target = act == ACT_MANUAL ? target0 : value;  // in manual: the rpm of fan 0
+  // in manual: the rpm of fan 0; on the curve its rpm (the reference fan's); and the curve's level, which a change of
+  // profile starts from (use_curve)
+  cur_target = act == ACT_MANUAL ? target0 : value;
+  cur_curve = act == ACT_CURVE ? c : NULL; cur_level = act == ACT_CURVE ? ctl.level : 0;
 
   // Not in DarkWake (see above), nor with the setting off; on battery only above AWAKE_BATTERY percent. The charge is
   // read only when it decides something, once a minute, and at once when the charger is unplugged.
@@ -4262,8 +4636,9 @@ static int cycle(void) {
   // Fans of ours that do not turn, on the rpm just read (stall_after): a line when it starts and one when it ends, the
   // state says so, and from the next cycle the fan gets its maximum (apply).
   for (int f = 0; f < nfans; f++) stall_after(f, fst[f].ours, ac[f], now);
+  // the target is fan 0's, as in the state: on the curve the level on its limits (level_rpm)
   TempRec x = {.avg = !warming(&ctl) ? ctl.avg : ctl.warm ? ctl.wsum / (float)ctl.warm : -1, .rmin = t, .rmax = t,
-               .target = cur_target, .level = (uint8_t)(act == ACT_MAX ? LEVEL_MAX : c && !hush ? ctl.level : 0),
+               .target = act == ACT_CURVE ? level_rpm(c, ctl.level, fan_limits[0][0], fan_limits[0][1]) : cur_target, .level = (uint8_t)(act == ACT_MAX ? LEVEL_MAX : c && !hush ? ctl.level : 0),
                .profile = (uint8_t)prof,
                .flags = (uint8_t)((manual.active && !dark_wake && !quiet.active ? 1 : 0) | (maxc ? 2 : 0) | (awake_held ? 4 : 0) | (t < 0 ? 8 : 0) |
                                   (dark_wake ? TEMP_DARK : 0))};
@@ -4288,7 +4663,7 @@ static int cycle(void) {
   int key = (down == DOWN_COOL) * 1000000 + dark_wake * 100000 + hush * 50000 + landing * 20000 + act * 1000 + (act == ACT_CURVE ? ctl.level : act == ACT_MANUAL ? manual.percent : 0);
   was_warming = warming(&ctl);
   if (key != last_key || changed || warmed || now - last_log >= 300) {  // on every change and in any case every 5 minutes
-    char avg[32], reading[40], desc[64];
+    char avg[32], reading[40], desc[96];
     if (warming(&ctl)) snprintf(avg, sizeof avg, "average pending");
     else snprintf(avg, sizeof avg, "average %.1f °C", ctl.avg);
     if (t < 0) snprintf(reading, sizeof reading, "sensors unreadable");
@@ -4298,7 +4673,8 @@ static int cycle(void) {
     rpm_text(rpm, sizeof rpm, ac, nfans);
     logf_("%s, %s -> %s, rpm %s%s%s%s%s%s%s%s", avg, reading, desc, rpm,
           by_apple ? " (Apple keeps them higher: they stay with Apple)" : "", changed ? " (written)" : "",
-          yielded ? " (macOS does not give them up: they stay with Apple)" : take.waiting ? " (waiting for macOS to give them up)" : "",
+          unfit ? " (a fan has no plausible limits: with Ftst they all stay with Apple)"
+          : yielded ? " (macOS does not give them up: they stay with Apple)" : take.waiting ? " (waiting for macOS to give them up)" : "",
           !dark_wake ? "" : manual.active ? " (Power Nap: manual suspended)" : c && !profile_curve(prof) ? " (Power Nap: moderate curve)" : "",
           !hush ? "" : manual.active ? " (quiet: manual suspended)" : " (quiet: curve suspended)",
           landing ? " (profile apple: coming down one level at a time before the fans go back to Apple)" : "",
@@ -4772,7 +5148,8 @@ int main(int argc, char **argv) {
     int prof = settings.profile[power_source() > 0], ended = EV_NONE;
     start(&ctl, tracking_curve(prof), mono());
     for (int i = 0; i < WARM; i++) { if (i) sleep(1); step(&ctl, max_temp(which), mono()); }
-    char desc[64], avg[40];
+    char desc[96], avg[40];
+    limits_check(0);  // each fan's levels on its own limits, as the service would run them
     describe(desc, sizeof desc, decide(&manual, &ctl, profile_curve(prof) != NULL, 0, 0, mono(), &ended), &ctl, prof, 0, 0);
     if (warming(&ctl)) snprintf(avg, sizeof avg, "sensors unreadable");
     else snprintf(avg, sizeof avg, "average of %d readings %.1f °C", WARM, ctl.avg);
@@ -4822,6 +5199,7 @@ int main(int argc, char **argv) {
   max_temp(which);
   smc_summary(found, sizeof found);
   logf_("SMC: %s", found);
+  limits_check(1);
   if ((ftst_stuck = stuck_at_start())) logf_("start: Ftst is not 0 and the fans are in manual at maximum: holding them there until Ftst clears");
   // A daemon that starts inside a DarkWake saw no sleep: launchd restarts it after a crash, or after it left because
   // the SMC could not be reopened. Without graphics in System Capabilities, or when they cannot be read, it is a

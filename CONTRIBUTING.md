@@ -57,7 +57,16 @@ sensors start answering 0, an M6 laptop and Mac mini, a MacBook Neo with and wit
 research), and a Mac with ten fans. `stall` is the 16" M1 Pro with a restart lag: a fan taken back while it still
 coasts after a hand-back reads 0 rpm until the coast is over, so the daemon must find it not turning, drive it at its
 maximum without ever leaving it to nobody, and say so, also across an unreadable mode or rpm, a sleep and a gap in the
-cycles; `stall-m4` is the same on the M4 laptop with `Ftst`. It counts the calls to the SMC: one per sensor per cycle, since the type and
+cycles; `stall-m4` is the same on the M4 laptop with `Ftst`. `levels` runs the curves on that M1 Pro's fans (1499 to
+4296 and 4744 rpm): each fan's own levels (the curve's rpm for those under its maximum, the others spread below
+it), written per fan, in the state, the log and the history, a profile change that never makes a fan louder on
+its own levels, and manual mode unchanged. `levels-bad` feeds it limits that
+are not plausible (a maximum that is not a number, 65535, 900) and one that cannot be read: a fan that never had good
+ones is not driven, not even at max cooling, one that had them keeps them for its levels, max cooling and manual, and
+the log says the wrong ones at most once an hour. `m4-limits` is the M4 laptop with a maximum of 65535 from the start:
+with `Ftst` no fan is taken (no unlock, no write, at max cooling too) until the limits read right, then both are.
+On the M4 laptop the two fans have different maximums (5777 and 6100 rpm), so max cooling, the hold at maximum and
+each level show which fan got which. It counts the calls to the SMC: one per sensor per cycle, since the type and
 size of a key are asked once. Two more scenarios use fake processes and a fake battery: the way down with a process
 at work, done, or nobody to name, on a cool chip and after a profile change (plus the history file carried over from
 the one-hour format and keep-awake on battery), and the selected energy mode across calls, source changes, refusals, external edits and restarts,

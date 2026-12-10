@@ -129,6 +129,8 @@ struct PanelModelTests {
         let model = model(["state": "stopped"], smc: Samples.smc(manual: false, rpm: 1357, hottest: 84.1))
         #expect(model.card.tone == .amber)
         #expect(model.card.title == "fancurve isn’t running")
+        // (9 Dec 2026) on this Mac's fans, as fancurve runs the levels: 4,000 rpm is under the sample's 5,349 and its
+        // 5,777 is the reference, so it stays 4,000 on both.
         #expect(model.card.detail == "Apple controls the fans. fancurve would run them at 4,000 rpm.")
         #expect(model.ladder.style == .would)
         #expect(model.ladder.level == 3)
@@ -241,6 +243,7 @@ struct ProfileAndManualModelTests {
             smc: Samples.smc(manual: false, rpm: 1357))
         #expect(model.card.tone == .neutral)
         #expect(model.card.title == "Apple controls the fans.")
+        // (9 Dec 2026) each fan's level on its own limits (5,349 and 5,777 in the sample): both reach 4,000 rpm
         #expect(model.card.detail == "This profile leaves them to macOS. Moderate would run them at 4,000 rpm.")
         #expect(model.profile.text == Profile.apple.body)
         #expect(model.menu.tone == .plain)

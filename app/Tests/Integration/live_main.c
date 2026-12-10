@@ -9,7 +9,9 @@ static void *live_daemon(void *arg) {
 int main(void) {
   pthread_t th;
   sim_peer = getuid();
-  setf("F0Mn", 1200); setf("F0Mx", 5700); setf("F1Mn", 1300); setf("F1Mx", 6100);
+  // (9 Dec 2026) the curves' reference maximum on both fans: the levels are the curves' own rpm. preview.swift --live
+  // draws the fans with these limits (the status has none): change both together
+  setf("F0Mn", 1200); setf("F0Mx", 5777); setf("F1Mn", 1300); setf("F1Mx", 5777);
   pthread_create(&th, NULL, live_daemon, RUN_DIR "/fancurve.log");
   float base = 55;
   for (int i = 0; i < 20 * 180 && access(RUN_DIR "/sim_stop", F_OK) != 0; i++) {

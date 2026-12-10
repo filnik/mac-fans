@@ -339,6 +339,35 @@
         }
       }
     },
+    "%@–%@ rpm" : {
+      "comment" : "The speeds of the fans: the slowest and the fastest",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@–%2$@ U/⁠min"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@–%2$@ rpm"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@–%2$@ tr/⁠min"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@–%2$@ giri/⁠min"
+          }
+        }
+      }
+    },
     "%lld chip sensors" : {
       "localizations" : {
         "de" : {
@@ -2887,6 +2916,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "La ventola %lld non gira: fancurve la porta al massimo"
+          }
+        }
+      }
+    },
+    "Fan %lld: %@" : {
+      "comment" : "Under the pointer on a level of the curve",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lüfter %1$lld: %2$@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Fan %1$lld: %2$@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ventilateur %1$lld : %2$@"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ventola %1$lld: %2$@"
           }
         }
       }
@@ -9022,6 +9080,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ultima ora"
+          }
+        }
+      }
+    },
+    "limits look wrong" : {
+      "comment" : "A fan whose minimum or maximum speed reads wrong, so fancurve does not drive it",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grenzwerte fehlerhaft"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "limites incorrectes"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "limiti errati"
           }
         }
       }

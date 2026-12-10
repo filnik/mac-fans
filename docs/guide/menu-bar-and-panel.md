@@ -47,7 +47,8 @@ From the top:
 
 - **The temperature.** On the left the average (**Average, last 30 s**), on the right the current reading and its
   sensor (**Now on** TVD0). The sensor's name is the chip's, where Fan Monitor knows it.
-- **The card** says what is happening and what comes next. For example **fancurve holds the fans at 4,000 rpm**, with
+- **The card** says what is happening and what comes next. For example **fancurve holds the fans at 4,000 rpm**
+  (**3,765–4,300 rpm**, the slowest and the fastest, where the fans run different speeds), with
   the band it is in and how the fans will come down; **Down to 3,500 rpm in 0:14**, with where the way down stops at
   the average of now (**One level every 20 s down to 3,500 rpm, then 2,800 rpm once the average is below 64 °C.**,
   see [coming down](fans.md#going-up-and-coming-down)); **Apple runs the fans**; **Max cooling**; **Measuring after
@@ -59,17 +60,19 @@ From the top:
 - **Profile**, with the power source in use and the profile menu: **Apple** under **Apple runs the fans**,
   **Moderate** and **Aggressive** under **fancurve runs the fans**, then **Settings…**, which shows the other power
   source's profile and opens **Settings › Energy**. [Profiles and the curve](fans.md) explains each one.
-- **The curve**: the profile's six levels, from **Apple** to **Max**, with the temperature where each starts. The
-  filled segment is the level in use and the marker is where the average is. A dashed segment is the level the
+- **The curve**: the profile's six levels, from **Apple** to **Max**, with the temperature where each starts and
+  Fan 1's speed on this Mac; where the fans differ, the pointer on a level shows each fan's
+  ([each fan's speeds](fans.md#each-fans-speeds)). The filled segment is the level in use and the marker is where the average is. A dashed segment is the level the
   profile would use while something else has the fans: **By hand**, a quiet call, or a service that isn't running.
   While the fans come down, the next level is tinted orange, the levels after it paler, and the one where they stop
   at the average of now has an orange dashed border. The bands are where each level starts on the way up: coming
   down, a level is given up only once the average is 4 °C under its start, so the marker can sit in a lower band than
   the level where the fans stop.
 - **The fans**: for each fan its minimum, current and maximum speed (**Min — Current — Max rpm**) and who has it
-  under **Control**: `fancurve` with the curve's speed, **Apple** (automatic), or **Manual** with its target. A fan
+  under **Control**: `fancurve` with the curve's speed for that fan, **Apple** (automatic), or **Manual** with its target. A fan
   still climbing to a new speed says **spinning up…**; one that `fancurve` drives and that has stood still for 10
-  seconds says **not turning**, in amber.
+  seconds says **not turning**, in amber. One whose minimum or maximum reads wrong from the start says **limits look
+  wrong**: `fancurve` leaves it to Apple ([when in doubt](fans.md#when-in-doubt-louder)).
 - **By hand**: drag the slider to set both fans yourself, and pick how long in **For**. See
   [By hand](fans.md#by-hand).
 - **Quiet Fans**: a switch under By hand that hands the fans to Apple, as a quiet call does, until you turn it off.

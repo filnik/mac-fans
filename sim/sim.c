@@ -79,6 +79,7 @@ static volatile int sim_md_readonly, sim_refuse_f1, sim_writes_ignored, sim_ac_b
 // 0 (automatic) to a mode key that reached the SMC, in every scenario.
 static volatile double sim_coast;
 static volatile int sim_md_zero, sim_ac1_noread;  // sim_ac1_noread: fan 1's rpm (F1Ac) cannot be read
+static volatile int sim_mx1_noread;  // fan 1's maximum (F1Mx) cannot be read ("levels-bad")
 static volatile double sim_stop_at;        // when sim_stop_at_write stopped the daemon
 static volatile int sim_source_unknown;    // the power source cannot be read
 static volatile int sim_sleep_vetoed, sim_sleep_allowed;  // answers to the sleep notifications
@@ -546,6 +547,7 @@ static int sim_smc_keys(const void *vin, void *vout) {
     if (sim_md1_noread && mode_key && k->name[1] == '1') { out->result = 0x85; return 0; }
     if (sim_ac_bogus && fan && k->name[2] == 'A') { float wild = 1e30f; memcpy(out->bytes, &wild, 4); return 0; }
     if (sim_ac1_noread && fan && k->name[1] == '1' && k->name[2] == 'A') { out->result = 0x85; return 0; }
+    if (sim_mx1_noread && !strcmp(k->name, "F1Mx")) { out->result = 0x85; return 0; }
     if (k->name[0] == 'T') {
       if (sim_fail) { out->result = 1; return 0; }
       float t = k->fixed ? k->value : sim_temp + k->value;
@@ -640,6 +642,18 @@ static const char *st(void) { return read_file(RUN_DIR "/fancurve.json"); }
 static int has(const char *sub) { return strstr(st(), sub) != NULL; }
 static int md(int f) { return key_named(f ? "F1md" : "F0md")->b[0]; }
 static float tg(int f) { return getf(f ? "F1Tg" : "F0Tg"); }
+// (9 Dec 2026) what fan 1 gets where fan 0 gets ref rpm: the same level of Moderate or Aggressive on fan 1's own
+// limits (level_rpm), fan 1's maximum for fan 0's. On the M4 laptop fan 0 has the reference maximum, so ref is the
+// curve's rpm, and fan 1 (6100 rpm at most) its share: 2500 is 2640 there.
+static float fan1_level(float ref) {
+  if (ref == getf("F0Mx")) return getf("F1Mx");
+  for (int k = 0; k < 2; k++)
+    for (int l = 1; l < NLEVELS - 1; l++) {
+      const Curve *c = k ? &AGGRESSIVE : &MODERATE;
+      if (level_rpm(c, l, getf("F0Mn"), getf("F0Mx")) == ref) return level_rpm(c, l, getf("F1Mn"), getf("F1Mx"));
+    }
+  return NAN;
+}
 // On the other Macs: the mode is in F0Md, and Ftst is there (or not).
 static int MD(int f) { return key_named(f ? "F1Md" : "F0Md")->b[0]; }
 static int ftst(void) { return key_named("Ftst")->b[0]; }
@@ -803,7 +817,7 @@ static const char *BOTH_ERROR = "\"fans\":[{\"by_apple\":false,\"error\":true},{
 // happens, and wait_s(11) looks 8 s after it, as before.
 static void m4_to_apple(void) {
   CHECK(!strcmp(ask("profile ac apple"), "ok\n")); wait_s(37);
-  CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1 && tg(0) == 2500 && tg(1) == 2500 && has("\"profile\":\"apple\""));
+  CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1 && tg(0) == 2500 && tg(1) == fan1_level(2500) && has("\"profile\":\"apple\""));
 }
 
 // M4 Pro laptop: macOS holds the fans and they are unlocked with Ftst.
@@ -821,19 +835,19 @@ static void test_m4(pthread_t th) {
   // With Ftst at 1 fan 1 does not stay on automatic, even if Apple kept it higher; its target gives error
   // 0x87 but goes through, and the re-read counts
   setf("F0Tg", 0); wait_s(12);
-  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 3200 && tg(1) == 3200 && ftst() == 1 && sim_stray == 0);
+  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 3200 && tg(1) == fan1_level(3200) && ftst() == 1 && sim_stray == 0);
   CHECK(has(BOTH_OK) && logged("requesting unlock") == 1 && logged("write failed") == 0);
   // 4. macOS takes them back once: they are retaken
   macos_takes(); wait_s(12);
-  CHECK(MD(0) == 1 && MD(1) == 1 && tg(1) == 3200 && ftst() == 1 && logged("requesting unlock") == 2);
+  CHECK(MD(0) == 1 && MD(1) == 1 && tg(1) == fan1_level(3200) && ftst() == 1 && logged("requesting unlock") == 2);
   // 5. Apple profile: fans given back, then Ftst to 0 and macOS holds them again. (It used to be within the cycle,
   // wait_s(3). A profile change now comes down one level at a time, the Apple profile too: both fans stay ours, in
   // manual with Ftst at 1, 20 s at 3200 and 20 s at 2500, and only then go back.)
   CHECK(!strcmp(ask("profile ac apple"), "ok\n")); wait_s(3);
-  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 3200 && tg(1) == 3200 && ftst() == 1 && has("\"profile\":\"apple\""));
+  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 3200 && tg(1) == fan1_level(3200) && ftst() == 1 && has("\"profile\":\"apple\""));
   CHECK(has("\"reason\":\"curve\"") && has("\"down_to_rpm\":2500,\"down_hold\":20,") && logged("unlock removed") == 0);
   wait_s(22);
-  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 2500 && tg(1) == 2500 && ftst() == 1 && has("\"down_to_rpm\":0,\"down_hold\":20,"));
+  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 2500 && tg(1) == fan1_level(2500) && ftst() == 1 && has("\"down_to_rpm\":0,\"down_hold\":20,"));
   wait_s(20);
   CHECK(MD(0) == 3 && MD(1) == 3 && ftst() == 0 && tg(0) == 0 && logged("unlock removed") == 1);
   CHECK(has("\"reason\":\"apple\"") && has("\"curve\":null") && sim_stray == 0 && sim_unmanaged_max < 1);
@@ -860,7 +874,7 @@ static void test_m4(pthread_t th) {
   wait_s(30);
   CHECK(MD(0) == 3 && MD(1) == 3 && ftst() == 0 && logged("macOS does not give up the fans") == 2);
   sim_tg_drop = 0; CHECK(!strcmp(ask("profile ac moderate"), "ok\n")); wait_s(12);
-  CHECK(MD(0) == 1 && MD(1) == 1 && tg(1) == 3200);
+  CHECK(MD(0) == 1 && MD(1) == 1 && tg(1) == fan1_level(3200));
   // 9. macOS keeps taking them back (it happened with macOS 27 on M4 Pro): three times in 5 minutes they are retaken,
   // at the fourth they stay with it; after the 10 minutes it tries again
   wait_s(310);
@@ -882,7 +896,7 @@ static void test_m4(pthread_t th) {
   CHECK(!strcmp(ask("quiet 150"), "ok\n")); wait_s(3);
   CHECK(MD(0) == 3 && MD(1) == 3 && ftst() == 0 && tg(0) == 0 && has("\"reason\":\"quiet\"") && has(BOTH_OK));
   sim_temp = 106; wait_s(25);
-  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 5700 && tg(1) == 6100 && ftst() == 1 && has("\"reason\":\"emergency\""));
+  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 5777 && tg(1) == 6100 && ftst() == 1 && has("\"reason\":\"emergency\""));
   sim_temp = 77; wait_s(7);
   CHECK(MD(0) == 3 && MD(1) == 3 && ftst() == 0 && has("\"reason\":\"quiet\"") && has("\"quiet\":{\"active\":true"));
   CHECK(!strcmp(ask("quiet off"), "ok\n")); wait_s(12);
@@ -891,16 +905,16 @@ static void test_m4(pthread_t th) {
   // 11b. the way down one level at a time, once the process behind the heat is gone: at every step both fans are
   // ours (manual, Ftst at 1) with the level's target, and at the end they go back to macOS together with Ftst at 0
   sim_proc(0, "sim-build", 6); sim_temp = 97; wait_s(60);
-  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 5700 && tg(1) == 6100 && ftst() == 1 && has("\"reason\":\"process_busy\""));
+  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 5777 && tg(1) == 6100 && ftst() == 1 && has("\"reason\":\"process_busy\""));
   sim_proc(0, "sim-build", -1); sim_temp = 50;
   float steps[8] = {0}; int nsteps = 0, ours = 1;
   for (int i = 0; i < 60 && MD(0) == 1; i++) {
     wait_s(5);
     if (MD(0) != 1) break;
-    ours &= MD(1) == 1 && ftst() == 1 && (tg(0) == tg(1) || tg(0) == 5700);
+    ours &= MD(1) == 1 && ftst() == 1 && tg(1) == fan1_level(tg(0));  // each fan its own level: 6100 at the maximum
     if (nsteps < 8 && (!nsteps || steps[nsteps - 1] != tg(0))) steps[nsteps++] = tg(0);
   }
-  CHECK(ours && nsteps == 5 && steps[0] == 5700 && steps[1] == 4800 && steps[2] == 4000 && steps[3] == 3200 && steps[4] == 2500);
+  CHECK(ours && nsteps == 5 && steps[0] == 5777 && steps[1] == 4800 && steps[2] == 4000 && steps[3] == 3200 && steps[4] == 2500);
   CHECK(MD(0) == 3 && MD(1) == 3 && ftst() == 0 && tg(0) == 0 && tg(1) == 0 && has("\"level\":0") && has(BOTH_OK));
   CHECK(sim_stray == 0 && sim_unmanaged_max < 1);
   sim_temp = 77; wait_s(70);
@@ -920,9 +934,9 @@ static void test_stuck(pthread_t th) {
   CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1);
   // 1. Apple profile with Ftst stuck: manual at maximum, in error, a single line in the log
   m4_to_apple(); sim_ftst_stuck = 1; wait_s(11);
-  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 5700 && tg(1) == 6100 && ftst() == 1 && has(BOTH_ERROR));
+  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 5777 && tg(1) == 6100 && ftst() == 1 && has(BOTH_ERROR));
   wait_s(60);
-  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 5700 && ftst() == 1 && logged("Ftst does NOT return to 0") == 1);
+  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 5777 && ftst() == 1 && logged("Ftst does NOT return to 0") == 1);
   // 2. Ftst unblocks: on the next cycle the fans go back to macOS
   sim_ftst_stuck = 0; wait_s(6);
   CHECK(MD(0) == 3 && MD(1) == 3 && ftst() == 0 && has(BOTH_OK) && logged("Ftst back to 0") == 1);
@@ -935,11 +949,11 @@ static void test_stuck(pthread_t th) {
   // (It used to expect "macOS does not give up the fans" once here: the 30 s wait ran to its end and the 10-minute
   // pause started with Ftst stuck. Since F05 nothing but the hold at maximum runs while Ftst is stuck, so that wait
   // is dropped and its line never comes; the fan that cannot be held is named instead, F04.)
-  CHECK(logged("macOS does not give up the fans") == 0 && MD(0) == 1 && MD(1) == 1 && tg(0) == 5700 && ftst() == 1);
+  CHECK(logged("macOS does not give up the fans") == 0 && MD(0) == 1 && MD(1) == 1 && tg(0) == 5777 && ftst() == 1);
   CHECK(logged("fan 1 is NOT held at maximum") >= 1);
   sim_tg_drop = 0;
   int writes = sim_smc_writes; wait_s(300);
-  CHECK(sim_smc_writes - writes >= 50 && MD(0) == 1 && MD(1) == 1 && tg(0) == 5700 && tg(1) == 6100 && ftst() == 1);
+  CHECK(sim_smc_writes - writes >= 50 && MD(0) == 1 && MD(1) == 1 && tg(0) == 5777 && tg(1) == 6100 && ftst() == 1);
   CHECK(has(BOTH_ERROR) && logged("Ftst does NOT return to 0") == 2);
   // (It used to expect the fans in error and no writes for a minute after Ftst gave way: they were in the 10-minute
   // pause. Without that pause they go back to macOS with no error and the curve takes them again the usual way.)
@@ -951,7 +965,7 @@ static void test_stuck(pthread_t th) {
   CHECK(!strcmp(ask("profile ac aggressive"), "ok\n")); wait_s(12);
   CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1);
   void *rc; sim_ftst_stuck = 1; stop = 1; pthread_join(th, &rc);
-  CHECK(rc != NULL && MD(0) == 1 && MD(1) == 1 && tg(0) == 5700 && tg(1) == 6100 && ftst() == 1);
+  CHECK(rc != NULL && MD(0) == 1 && MD(1) == 1 && tg(0) == 5777 && tg(1) == 6100 && ftst() == 1);
   CHECK(sim_unmanaged_max < 1);
   // Ftst cleared before the fans only where they were held at maximum (the stuck case), never in the usual handback
   CHECK(sim_order_bad == 0);
@@ -980,7 +994,7 @@ static void test_m1(pthread_t th) {
   CHECK(MD(0) == 0 && tg(0) == 4000 && has("\"fans\":[{\"by_apple\":true,\"error\":false}]"));
   // 5. manual from the app at 50 %: halfway between minimum and maximum
   CHECK(!strcmp(ask("manual 50 0"), "ok\n")); wait_s(3);
-  CHECK(MD(0) == 1 && fabsf(tg(0) - 3450) < 1 && sim_stray == 0);
+  CHECK(MD(0) == 1 && fabsf(tg(0) - 3488.5f) < 1 && sim_stray == 0);
   // 6. stopped: on automatic, target cleared; in the history the fan that does not exist stays at 0 rpm
   stop = 1; pthread_join(th, NULL);
   CHECK(MD(0) == 0 && tg(0) == 0 && sim_stray == 0);
@@ -1038,13 +1052,13 @@ static void test_refuse(pthread_t th) {
   int writes = sim_smc_writes; wait_s(60);
   CHECK(sim_smc_writes - writes >= 12 && sim_smc_writes - writes <= 80);
   sim_refuse = 0; wait_s(6);
-  CHECK(md(0) == 1 && md(1) == 1 && tg(0) == 5700 && tg(1) == 6100 && has(BOTH_OK));
+  CHECK(md(0) == 1 && md(1) == 1 && tg(0) == 5777 && tg(1) == 6100 && has(BOTH_OK));
   // maximum also interrupts a pause already taken
   sim_temp = 80; CHECK(!strcmp(ask("profile ac moderate"), "ok\n")); wait_s(200);
   sim_refuse = 1; CHECK(!strcmp(ask("manual 50 0"), "ok\n")); wait_s(50);
   CHECK(md(0) == 0 && logged("retrying in 10 minutes") == 2);
   sim_refuse = 0; sim_temp = 106; wait_s(12);
-  CHECK(md(0) == 1 && md(1) == 1 && tg(0) == 5700);
+  CHECK(md(0) == 1 && md(1) == 1 && tg(0) == 5777);
   stop = 1; pthread_join(th, NULL);
   CHECK(md(0) == 0 && md(1) == 0);
 }
@@ -1058,7 +1072,7 @@ static void test_sensors(pthread_t th) {
   CHECK(has("\"reading\":50.0") && has("\"failed_readings\":0") && md(0) == 0);
   // 2. three of five at 0: the hottest might be those. Failed reading, maximum, a single line in the log
   sim_dead = 3; wait_s(22);
-  CHECK(has("\"reason\":\"sensors\"") && has("\"reading\":null") && md(0) == 1 && md(1) == 1 && tg(0) == 5700 && tg(1) == 6100);
+  CHECK(has("\"reason\":\"sensors\"") && has("\"reading\":null") && md(0) == 1 && md(1) == 1 && tg(0) == 5777 && tg(1) == 6100);
   wait_s(60);
   CHECK(has("\"reason\":\"sensors\"") && logged("live sensors dropped") == 1);
   // 3. they come back
@@ -1070,7 +1084,7 @@ static void test_sensors(pthread_t th) {
   sim_slept += 600; wait_s(12);
   CHECK(has("\"dark\":true") && has("\"reading\":50.0") && has("\"failed_readings\":0"));
   sim_dead = 3; wait_s(22);
-  CHECK(has("\"dark\":true") && has("\"reason\":\"sensors\"") && md(0) == 1 && tg(0) == 5700);
+  CHECK(has("\"dark\":true") && has("\"reason\":\"sensors\"") && md(0) == 1 && tg(0) == 5777);
   sim_dead = 0; on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL); wait_s(22);
   CHECK(has("\"dark\":false") && has("\"reading\":50.0") && md(0) == 0 && logged("live sensors dropped") == 2);
   stop = 1; pthread_join(th, NULL);
@@ -1161,7 +1175,7 @@ static void test_quiet(void) {
   CHECK(!strcmp(ask("quiet 150"), "ok\n"));
   wait_s(4);
   sim_temp = 106; wait_s(12);
-  CHECK(md(0) == 1 && tg(0) == 5700 && tg(1) == 6100 && has("\"reason\":\"emergency\"") && has("\"quiet\":{\"active\":true"));
+  CHECK(md(0) == 1 && tg(0) == 5777 && tg(1) == 5777 && has("\"reason\":\"emergency\"") && has("\"quiet\":{\"active\":true"));
   CHECK(has("\"energy_mode\":{\"ac\":1,") && has("\"low_power_since\":18") && has("\"by\":\"quiet\",\"after\":2,\"released\":false,\"mode\":1}"));
   CHECK(strstr(settings_file(), "saved_powermode_ac=2\n") && strstr(status, "call_powermode_ac=1\n"));
   CHECK(strstr(read_file(RUN_DIR "/pm_log"), "-c powermode 1 saved:saved_powermode_ac=2 saved_powermode_battery=-1 call_powermode_ac=1 "));
@@ -1171,7 +1185,7 @@ static void test_quiet(void) {
   CHECK(md(0) == 0 && md(1) == 0 && quiet_is("quiet", 1, 0));
   // silent sensors in quiet: maximum until they come back
   sim_fail = 1; wait_s(17);
-  CHECK(tg(0) == 5700 && tg(1) == 6100 && has("\"reason\":\"sensors\"") && has("\"quiet\":{\"active\":true"));
+  CHECK(tg(0) == 5777 && tg(1) == 5777 && has("\"reason\":\"sensors\"") && has("\"quiet\":{\"active\":true"));
   sim_fail = 0; wait_s(7);
   CHECK(md(0) == 0 && md(1) == 0 && quiet_is("quiet", 1, 0) && logged("): Low Power until quiet ends") == 1);  // once a quiet
   CHECK(!strcmp(ask("quiet off"), "ok\n"));
@@ -1310,12 +1324,12 @@ static void test_quiet(void) {
   // 10. manual in quiet: suspended, not off; it resumes at the end
   CHECK(!strcmp(ask("manual 50 0"), "ok\n"));
   wait_s(3);
-  CHECK(fabsf(tg(0) - 3450) < 1 && !strcmp(ask("quiet 150"), "ok\n"));
+  CHECK(fabsf(tg(0) - 3488.5f) < 1 && !strcmp(ask("quiet 150"), "ok\n"));
   wait_s(4);
   CHECK(md(0) == 0 && md(1) == 0 && quiet_is("quiet", 0, 0) && has("\"manual\":{\"active\":true,\"percent\":50"));
   CHECK(logged("(quiet: manual suspended)") == 1 && !strcmp(ask("quiet off"), "ok\n"));
   wait_s(4);
-  CHECK(fabsf(tg(0) - 3450) < 1 && quiet_is("manual", 2, 0) && !strcmp(ask("auto"), "ok\n"));
+  CHECK(fabsf(tg(0) - 3488.5f) < 1 && quiet_is("manual", 2, 0) && !strcmp(ask("auto"), "ok\n"));
   wait_s(4);
   // 11. Power Nap in quiet: the curve drives, and a renewal from the app does not remove DarkWake
   CHECK(!strcmp(ask("quiet 150"), "ok\n"));
@@ -1844,10 +1858,11 @@ static void test_research(pthread_t th, const char *name, int nf, int ns, const 
   long a = sim_smc_calls; wait_s(5); long first = sim_smc_calls - a;
   double after = calls_per_cycle();
   CHECK(first >= 2 * ns && after <= busy + 1);
-  // 5. 106 °C twice: every fan at its maximum
+  // 5. 106 °C twice: every fan at its own maximum, as the fake SMC gives it (it compared with 5700 and 6100, then with
+  // 5777 for both, which said nothing about which fan got which)
   sim_temp = 104; wait_s(12);
   int maxed = 1;
-  for (int f = 0; f < nf; f++) maxed &= mdn(f) == 1 && tgn(f) == (f ? 6100 : 5700);
+  for (int f = 0; f < nf; f++) { char mx[5]; snprintf(mx, sizeof mx, "F%dMx", f); maxed &= mdn(f) == 1 && tgn(f) == getf(mx); }
   CHECK(maxed && has("\"reason\":\"emergency\""));
   // 6. stopped: every fan back to Apple; with two fans or fewer there is no fans-*.ring
   sim_temp = 50; wait_s(12);
@@ -1952,16 +1967,19 @@ static void test_fans10(pthread_t th) {
   int n = 0;
   for (const char *q = st(); (q = strstr(q, "{\"by_apple\":false,\"error\":false}")); q++) n++;
   CHECK(logged("start: 10 fans, 5 chip sensors") == 1 && n == 10 && sim_smc_writes == 0);
-  // 1. the curve takes all ten, each inside its own limits (fan 9 cannot go under 3400 rpm)
+  // 1. the curve takes all ten, each inside its own limits. (9 Dec 2026) Each at the level's share of its own maximum,
+  // as on every fan faster than the reference (level_rpm): 3200 rpm is 3324 on a 6000 rpm fan, and 3877 on fan 9's
+  // 7000, which cannot go under its 4000 (it was 3200 for all and fan 9's minimum 3400: its minimum went up with the
+  // levels, so the floor is still what this checks)
   sim_temp = 80; wait_s(65);
   int taken = 1;
-  for (int f = 0; f < 10; f++) taken &= mdn(f) == 1 && tgn(f) == (f == 9 ? 3400 : 3200);
-  CHECK(taken && has("\"reason\":\"curve\"") && has("\"target_rpm\":3200"));
-  CHECK(logged("rpm 3200/3200/3200/3200/3200/3200/3200/3200/3200/3400 (written)") == 1);
+  for (int f = 0; f < 10; f++) taken &= mdn(f) == 1 && tgn(f) == (f == 9 ? 4000 : 3324);
+  CHECK(taken && has("\"reason\":\"curve\"") && has("\"target_rpm\":3324"));
+  CHECK(logged("-> 3324/3324/3324/3324/3324/3324/3324/3324/3324/4000 rpm, rpm 3324/3324/3324/3324/3324/3324/3324/3324/3324/4000 (written)") == 1);
   // 2. manual at 50 %: each at the middle of its own range; then maximum for all at 106 °C
   CHECK(!strcmp(ask("manual 50 0"), "ok\n")); wait_s(3);
   int half = 1;
-  for (int f = 0; f < 10; f++) half &= fabsf(tgn(f) - (f == 9 ? 5200 : 3600)) < 1;
+  for (int f = 0; f < 10; f++) half &= fabsf(tgn(f) - (f == 9 ? 5500 : 3600)) < 1;
   CHECK(half && !strcmp(ask("auto"), "ok\n"));
   sim_temp = 106; wait_s(12);
   int maxed = 1;
@@ -1987,7 +2005,7 @@ static void test_fans10(pthread_t th) {
       const uint8_t *tr = temps + 32 + i * 48, *fr = fb + 32 + i * 48; float rpm[10];
       memcpy(rpm, fr + 8, sizeof rpm);
       same &= !memcmp(tr, fr, 8) && !memcmp(tr + 20, fr + 8, 8);
-      ten += rpm[0] == 3200 && rpm[8] == 3200 && rpm[9] == 3400;
+      ten += rpm[0] == 3324 && rpm[8] == 3324 && rpm[9] == 4000;
       top += rpm[9] == 7000;
     }
     CHECK(same && count > 40 && ten >= 3 && top >= 1);
@@ -2127,7 +2145,7 @@ static void test_descent(pthread_t th) {
   CHECK(!strcmp(ask("profile ac aggressive"), "ok\n"));
   // 1. a build heats the chip: maximum, and the state names the process that was using the most CPU when the curve climbed
   sim_proc(0, "sim-build", 6); sim_proc(1, "sim-helper", 0.3); sim_temp = 95; wait_s(40);
-  CHECK(md(0) == 1 && tg(0) == 5700 && tg(1) == 6100 && has(BUSY) && has("\"busy_cpu\":150"));
+  CHECK(md(0) == 1 && tg(0) == 5777 && tg(1) == 5777 && has(BUSY) && has("\"busy_cpu\":150"));
   // The log said why and never who: it now names the process, pid and CPU, once, when it is chosen.
   CHECK(logged("still at work: holding") >= 1);
   CHECK(logged("behind the heat: sim-build, pid 900000, 600 % CPU: the fans hold while it is at work") == 1);
@@ -2135,7 +2153,7 @@ static void test_descent(pthread_t th) {
   // (At 60 °C: it was 50, where the chip is now cool enough to let go of the hold, point 11c. Aggressive's first
   // threshold less the hysteresis is 58 °C: above it the hold is what it was.)
   sim_temp = 60; wait_s(170);
-  CHECK(tg(0) == 5700 && has(BUSY) && has("\"down_to_rpm\":5000,\"down_hold\":180,"));
+  CHECK(tg(0) == 5777 && has(BUSY) && has("\"down_to_rpm\":5000,\"down_hold\":180,"));
   wait_s(25);
   CHECK(tg(0) == 5000 && tg(1) == 5000 && has(BUSY));
   // 3. the build ends and the daemon stays there idle: two samplings later the fans start coming down, one level
@@ -2151,22 +2169,22 @@ static void test_descent(pthread_t th) {
   // 4. again, and this time the process exits while the chip is still hot: nothing moves as long as the reading asks
   // for the maximum. When it cools the first level goes within a cycle, the second 20 s later
   sim_proc(0, "sim-build", 6); sim_temp = 95; wait_s(40);
-  CHECK(tg(0) == 5700 && has(BUSY));
+  CHECK(tg(0) == 5777 && has(BUSY));
   sim_proc(0, "sim-build", -1); wait_s(60);
-  CHECK(tg(0) == 5700 && has(DONE) && has("\"down_in\":null"));
+  CHECK(tg(0) == 5777 && has(DONE) && has("\"down_in\":null"));
   // its own line says it exited; the cycle line no longer says "coming down" at a maximum the average still asks for
   CHECK(logged("behind the heat: sim-build has exited: the fans no longer wait for it") == 1);
-  CHECK(!logged("maximum (heavy load), rpm 5700/6100 (the process behind the heat is done: coming down)"));
+  CHECK(!logged("maximum (heavy load), rpm 5777/5777 (the process behind the heat is done: coming down)"));
   sim_temp = 50; wait_s(12);
   CHECK(tg(0) == 5000);
   wait_s(20); CHECK(tg(0) == 4300);
   // 5. the heat comes back halfway down: up at once, as always. Nobody is busy now: nobody to name
   sim_temp = 95; wait_s(30);
-  CHECK(tg(0) == 5700 && has(NOBODY));
+  CHECK(tg(0) == 5777 && has(NOBODY));
   CHECK(logged("behind the heat: nobody to name any more: sim-build is done and nothing else is busy enough") == 1);
   // 6. and with nobody to name the way down is the slower one: 1 minute at maximum as before, then a level every 30 s
   sim_temp = 50; wait_s(50);
-  CHECK(tg(0) == 5700 && has("\"down_to_rpm\":5000,\"down_hold\":60,") && has(NOBODY));
+  CHECK(tg(0) == 5777 && has("\"down_to_rpm\":5000,\"down_hold\":60,") && has(NOBODY));
   wait_s(20); CHECK(tg(0) == 5000 && has("\"down_hold\":30,"));
   wait_s(30); CHECK(tg(0) == 4300);
   wait_s(30); CHECK(tg(0) == 3500);
@@ -2177,32 +2195,32 @@ static void test_descent(pthread_t th) {
   // again while the fans are coming down holds them where they are. (At 60 °C, as point 2: it was 50.)
   sim_proc(0, "sim-build", 6); sim_temp = 95; wait_s(40);
   sim_temp = 60; sim_proc(0, "sim-build", 0.02); wait_s(6); sim_proc(0, "sim-build", 6); wait_s(60);
-  CHECK(tg(0) == 5700 && has(BUSY));
+  CHECK(tg(0) == 5777 && has(BUSY));
   sim_proc(0, "sim-build", 0.02); wait_s(17);
   CHECK(tg(0) == 5000 && has(DONE));
   sim_proc(0, "sim-build", 6); wait_s(60);
   CHECK(tg(0) == 5000 && has(BUSY) && has("\"down_hold\":180,"));
   // 8. what leads to maximum does not wait for anybody: 106 °C twice with the fans held at 5000, then silent sensors
   sim_temp = 106; wait_s(12);
-  CHECK(tg(0) == 5700 && tg(1) == 6100 && has("\"reason\":\"emergency\"") && has("\"level\":6") && has("\"descent\":null"));
+  CHECK(tg(0) == 5777 && tg(1) == 5777 && has("\"reason\":\"emergency\"") && has("\"level\":6") && has("\"descent\":null"));
   sim_temp = 50; wait_s(7); sim_fail = 1; wait_s(17);
-  CHECK(tg(0) == 5700 && has("\"reason\":\"sensors\"") && has("\"descent\":null"));
+  CHECK(tg(0) == 5777 && has("\"reason\":\"sensors\"") && has("\"descent\":null"));
   sim_fail = 0; wait_s(7);
   CHECK(has("\"reason\":\"curve\"") && md(0) == 1);
   // 9. a call: the fans go to Apple whoever is at work, and come back to the curve afterwards
   sim_temp = 95; wait_s(40);
-  CHECK(tg(0) == 5700 && has(BUSY) && !strcmp(ask("quiet 150"), "ok\n"));
+  CHECK(tg(0) == 5777 && has(BUSY) && !strcmp(ask("quiet 150"), "ok\n"));
   wait_s(4);
   CHECK(md(0) == 0 && md(1) == 0 && has("\"reason\":\"quiet\"") && has("\"descent\":null") && !strcmp(ask("quiet off"), "ok\n"));
   wait_s(4);
-  CHECK(tg(0) == 5700 && has(BUSY));
+  CHECK(tg(0) == 5777 && has(BUSY));
   // 10. Power Nap: nobody is named, even with the same process at work, and the history records the DarkWake
   on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
   CHECK(md(0) == 0 && md(1) == 0);
   sim_slept += 120; wait_s(12);
-  CHECK(has("\"dark\":true") && tg(0) == 5700 && has(NOBODY));
+  CHECK(has("\"dark\":true") && tg(0) == 5777 && has(NOBODY));
   sim_temp = 50; wait_s(50);
-  CHECK(tg(0) == 5700 && has(NOBODY));  // the slower way down, in DarkWake too
+  CHECK(tg(0) == 5777 && has(NOBODY));  // the slower way down, in DarkWake too
   wait_s(27);
   CHECK(tg(0) == 5000 && has(NOBODY));
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
@@ -2221,7 +2239,7 @@ static void test_descent(pthread_t th) {
   // to 120): two samplings later the fans start coming down as for a process that is done, a level every 20 s and
   // 90 s at the lowest speed, with the thread still running
   sim_proc(0, "sim-build", 6); sim_temp = 95; wait_s(40);
-  CHECK(tg(0) == 5700 && has(BUSY));
+  CHECK(tg(0) == 5777 && has(BUSY));
   sim_proc(0, "sim-build", 1); sim_temp = 54; wait_s(17);
   CHECK(tg(0) == 5000 && has(DONE) && has("\"hint\":\"\",\"cpu\":100}}") && has("\"down_hold\":20,"));
   wait_s(20); CHECK(tg(0) == 4300);
@@ -2235,12 +2253,12 @@ static void test_descent(pthread_t th) {
   // was 3 minutes a level, however cool the chip.)
   int let_go = logged("still at work, but the chip is cool: coming down");  // after the wake of point 10, with the build still on
   sim_proc(0, "sim-build", 6); sim_temp = 95; wait_s(40);
-  CHECK(tg(0) == 5700 && has(BUSY));
+  CHECK(tg(0) == 5777 && has(BUSY));
   sim_temp = 54; wait_s(45);  // the average is under 58 °C for the last 15 to 20 s of these
-  CHECK(tg(0) == 5700 && has(BUSY) && has("\"down_to_rpm\":5000,\"down_hold\":180,"));
+  CHECK(tg(0) == 5777 && has(BUSY) && has("\"down_to_rpm\":5000,\"down_hold\":180,"));
   sim_temp = 70; wait_s(10);  // two readings at 70 °C: the average is back over 58 and the minute starts over
   sim_temp = 54; wait_s(60);
-  CHECK(tg(0) == 5700 && has(BUSY) && logged("still at work, but the chip is cool: coming down") == let_go);
+  CHECK(tg(0) == 5777 && has(BUSY) && logged("still at work, but the chip is cool: coming down") == let_go);
   wait_s(20);
   CHECK(tg(0) == 5000 && tg(1) == 5000 && has(COOL) && has("\"down_to_rpm\":4300,\"down_hold\":30,"));
   CHECK(logged("still at work, but the chip is cool: coming down") == let_go + 1);
@@ -2439,7 +2457,7 @@ static void test_awake_wait(pthread_t th) {
   // 1. a spike: the average is at 68 °C or more for five readings, 20 s (75, 81.7, 86.1, 89.1, then 76 on the way
   // back). The assertion used to be taken at the first of them: now it is not taken, and the fans run all the same
   sim_temp = 95; until_reading("\"reading\":95.0"); wait_s(22);
-  CHECK(sim_assertions == 0 && tg(0) == 5700 && tg(1) == 6100 && has("\"keep_awake\":{\"enabled\":true,\"active\":false}"));
+  CHECK(sim_assertions == 0 && tg(0) == 5777 && tg(1) == 5777 && has("\"keep_awake\":{\"enabled\":true,\"active\":false}"));
   sim_temp = 50; wait_s(60);
   CHECK(sim_assertions == 0 && !logged("keeping the Mac awake"));
   wait_s(400);
@@ -2465,7 +2483,7 @@ static const char *F1_ERROR = "{\"by_apple\":false,\"error\":true}]";  // fan 1,
 static void vt_sync(void) { pthread_mutex_lock(&vt_lock); if (vt_limit < vt_now) vt_limit = vt_now; pthread_mutex_unlock(&vt_lock); }
 // The M4 laptop with the curve driving at 77 °C: both fans in manual, Ftst at 1.
 static void m4_taken(void) { wait_s(12); sim_temp = 77; wait_s(70); CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1); }
-static void m4_retake(void) { CHECK(!strcmp(ask("profile ac moderate"), "ok\n")); wait_s(12); CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1 && tg(1) == 3200); }
+static void m4_retake(void) { CHECK(!strcmp(ask("profile ac moderate"), "ok\n")); wait_s(12); CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1 && tg(1) == fan1_level(3200)); }
 
 // M4 laptop: an Ftst that cannot be read, and fans that nobody would drive with Ftst at 1.
 static void test_ftst(pthread_t th) {
@@ -2487,7 +2505,7 @@ static void test_ftst(pthread_t th) {
   m4_retake();
   m4_to_apple();
   sim_ftst_stuck = 1; sim_ftst_refusals = 0; sim_ftst_noread_after = 3; wait_s(11);
-  CHECK(ftst() == 1 && MD(0) == 1 && MD(1) == 1 && tg(0) == 5700 && tg(1) == 6100 && has(BOTH_ERROR) && sim_unmanaged_max < 1);
+  CHECK(ftst() == 1 && MD(0) == 1 && MD(1) == 1 && tg(0) == 5777 && tg(1) == 6100 && has(BOTH_ERROR) && sim_unmanaged_max < 1);
   sim_ftst_stuck = 0; sim_ftst_noread_after = 0; wait_s(6);
   CHECK(ftst() == 0 && MD(0) == 3 && MD(1) == 3 && has(BOTH_OK));
   // F10. the read of Ftst fails just when macOS has to be asked to let go: the unlock is asked for all the same
@@ -2515,7 +2533,7 @@ static void test_ftst(pthread_t th) {
   sim_md1_sticky = 0;
   // F09 here: with an Apple profile 106 °C twice unlocks and takes the fans at maximum, then gives them back
   sim_temp = 106; wait_s(25);
-  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 5700 && tg(1) == 6100 && ftst() == 1);
+  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 5777 && tg(1) == 6100 && ftst() == 1);
   CHECK(has("\"reason\":\"emergency\"") && has("\"profile\":\"apple\"") && has("\"type\":\"max_cooling_on\""));
   sim_temp = 77; wait_s(8);
   CHECK(MD(0) == 3 && MD(1) == 3 && ftst() == 0 && has("\"reason\":\"apple\"") && has("\"type\":\"max_cooling_off\""));
@@ -2529,15 +2547,15 @@ static void test_stuck2(pthread_t th) {
   m4_taken();
   // F05. Ftst stuck with the fans to give back: manual at maximum. Then a curve profile, and manual from the app
   m4_to_apple(); sim_ftst_stuck = 1; wait_s(11);
-  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 5700 && tg(1) == 6100 && ftst() == 1);
+  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 5777 && tg(1) == 6100 && ftst() == 1);
   CHECK(!strcmp(ask("profile ac moderate"), "ok\n")); wait_s(12);
-  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 5700 && tg(1) == 6100 && ftst() == 1 && has(BOTH_ERROR));
+  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 5777 && tg(1) == 6100 && ftst() == 1 && has(BOTH_ERROR));
   CHECK(!strcmp(ask("manual 10 0"), "ok\n")); wait_s(12);
-  CHECK(tg(0) == 5700 && tg(1) == 6100 && ftst() == 1 && has(BOTH_ERROR) && !strcmp(ask("auto"), "ok\n"));
+  CHECK(tg(0) == 5777 && tg(1) == 6100 && ftst() == 1 && has(BOTH_ERROR) && !strcmp(ask("auto"), "ok\n"));
   // F04. fan 1 cannot be put at maximum either: nobody drives it. One loud line, then one a minute; retried every
   // cycle; idle sleep refused while it lasts
   sim_tg_drop = 1; setf("F1Tg", 0); wait_s(12);
-  CHECK(logged("fan 1 is NOT held at maximum") == 1 && MD(1) == 1 && tg(0) == 5700 && has(BOTH_ERROR));
+  CHECK(logged("fan 1 is NOT held at maximum") == 1 && MD(1) == 1 && tg(0) == 5777 && has(BOTH_ERROR));
   int writes = sim_smc_writes; wait_s(30);
   CHECK(sim_smc_writes - writes >= 6 && logged("fan 1 is NOT held at maximum") == 1);
   wait_s(40);
@@ -2572,19 +2590,19 @@ static void test_stuck2(pthread_t th) {
   // names the fan nobody drives
   sim_ftst_stuck = 1; sim_tg_drop = 1;
   void *rc; stop = 1; pthread_join(th, &rc);
-  CHECK(rc != NULL && ftst() == 1 && MD(0) == 1 && tg(0) == 5700 && logged("fan 1 is NOT at maximum: NOBODY drives it") == 1);
+  CHECK(rc != NULL && ftst() == 1 && MD(0) == 1 && tg(0) == 5777 && logged("fan 1 is NOT at maximum: NOBODY drives it") == 1);
 }
 
 // A daemon that starts with Ftst stuck at 1 and the fans left at maximum by the one before (it exited with an error
 // and launchd started this one): they stay there through the restart readings, the curve and manual, until Ftst clears.
 static void test_restart(pthread_t th) {
   int low = 0;
-  for (int i = 0; i < 40; i++) { wait_s(1); low += !(MD(0) == 1 && MD(1) == 1 && tg(0) == 5700 && tg(1) == 6100 && ftst() == 1); }
+  for (int i = 0; i < 40; i++) { wait_s(1); low += !(MD(0) == 1 && MD(1) == 1 && tg(0) == 5777 && tg(1) == 6100 && ftst() == 1); }
   CHECK(low == 0 && sim_unmanaged_total == 0 && has(BOTH_ERROR) && has("\"reason\":\"curve\"") && has("\"level\":2"));
   CHECK(!strcmp(ask("manual 10 0"), "ok\n")); wait_s(8);
-  CHECK(tg(0) == 5700 && tg(1) == 6100 && ftst() == 1);
+  CHECK(tg(0) == 5777 && tg(1) == 6100 && ftst() == 1);
   sim_ftst_stuck = 0; wait_s(20);
-  CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1 && fabsf(tg(0) - 1650) < 1 && has(BOTH_OK) && sim_order_bad == 0);
+  CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1 && fabsf(tg(0) - 1657.7f) < 1 && has(BOTH_OK) && sim_order_bad == 0);
   stop = 1; pthread_join(th, NULL);
   CHECK(MD(0) == 3 && MD(1) == 3 && ftst() == 0);
 }
@@ -2605,10 +2623,10 @@ static void test_m5x(pthread_t th) {
   // (5 Dec, F1) at 106 °C fan 1 refuses manual: fan 0 stays at maximum all the time, it is not given back with it
   sim_refuse_f1 = 1; sim_temp = 106; wait_s(12);
   int dips = 0;
-  for (int i = 0; i < 100; i++) { wait_s(1); dips += !(md(0) == 1 && tg(0) == 5700); }
+  for (int i = 0; i < 100; i++) { wait_s(1); dips += !(md(0) == 1 && tg(0) == 5777); }
   CHECK(dips == 0 && md(1) == 0 && strstr(st(), F1_ERROR) && has("\"reason\":\"emergency\"") && logged("retrying every cycle") == 1);
   sim_refuse_f1 = 0; wait_s(6);
-  CHECK(md(0) == 1 && md(1) == 1 && tg(1) == 6100 && has(BOTH_OK));
+  CHECK(md(0) == 1 && md(1) == 1 && tg(1) == 5777 && has(BOTH_OK));
   // (5 Dec, F2) a mode key that takes no write: the target left on the fans by the failed take is ours, it does not
   // show that Apple spins them that fast
   sim_temp = 80; CHECK(!strcmp(ask("profile ac apple"), "ok\n")); wait_s(8);
@@ -2669,7 +2687,7 @@ static void quiet_flip(double gap) {
 // that, with both still not turning and one below its maximum; dips: seconds, once both are ours, with a fan not in
 // manual or below floor rpm (the target asked for).
 typedef struct { int flagged, cleared, seen, maxed, unmaxed, dips; } Watch;
-static Watch watch(int seconds, float floor) {
+static Watch watch(int seconds, float floor0, float floor1) {
   Watch w = {-1, -1, 0, 0, 0, 0};
   float mx0 = getf("F0Mx"), mx1 = getf("F1Mx");
   for (int i = 1, taken = 0; i <= seconds; i++) {
@@ -2682,7 +2700,7 @@ static Watch watch(int seconds, float floor) {
     int at_max = tg(0) == mx0 && tg(1) == mx1;
     w.unmaxed += n == 2 && w.maxed && !at_max;
     w.maxed += n == 2 && at_max;
-    w.dips += taken && !(MD(0) == 1 && MD(1) == 1 && tg(0) >= floor - 50 && tg(1) >= floor - 50);
+    w.dips += taken && !(MD(0) == 1 && MD(1) == 1 && tg(0) >= floor0 - 50 && tg(1) >= floor1 - 50);
   }
   return w;
 }
@@ -2691,72 +2709,78 @@ static Watch watch(int seconds, float floor) {
 // never leave one so.
 static void test_stall(pthread_t th, int m4) {
   float mx0 = getf("F0Mx"), mx1 = getf("F1Mx");
-  char line[200];
+  // Aggressive's level 2 on each fan's limits (level_rpm): 3500 rpm and fan 1's share of it on the M4 (5777 and 6100
+  // rpm at most: 3696), 3500 on both fans of the M1 Pro, which reach it. (9 Dec 2026: the levels are each fan's; this
+  // scenario was written with 3500 on both.)
+  float l0 = level_rpm(&AGGRESSIVE, 2, getf("F0Mn"), mx0), l1 = level_rpm(&AGGRESSIVE, 2, getf("F1Mn"), mx1);
+  char line[200], want[96];
+  snprintf(want, sizeof want, "\"level\":2,\"curve_level\":2,\"target_rpm\":%.0f,\"reason\":\"curve\"", l0);
   wait_s(12);
   CHECK(!strcmp(ask("profile ac aggressive"), "ok\n"));
-  sim_temp = m4 ? 69 : 71; wait_s(70);  // level 2, 3500 rpm (the M4's E core reads 3 °C more)
-  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 3500 && tg(1) == 3500 && has(BOTH_OK) && stalled_fans() == 0);
+  sim_temp = m4 ? 69 : 71; wait_s(70);  // level 2 (the M4's E core reads 3 °C more)
+  CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == l0 && tg(1) == l1 && has(BOTH_OK) && stalled_fans() == 0);
   // 1. Taken back while they coast: 0 rpm in manual. After 10 s both are not turning: one line each, the state says
   // so, and from the next cycle each has its maximum, written once, in manual all along (no mode 0 written, never
-  // below 3500). A reading that cannot be taken changes nothing. When they turn, a line each, and 3500 again.
+  // below level 2). A reading that cannot be taken changes nothing. When they turn, a line each, and level 2 again.
   // On the M4 the take waits for the unlock (Ftst to 1, about 4 s), so the coast is longer there.
   sim_coast = m4 ? 25 : 30;
   quiet_flip(2);
   int zero = sim_md_zero;
-  Watch w = watch(m4 ? 20 : 16, 3500);
+  Watch w = watch(m4 ? 20 : 16, l0, l1);
   CHECK(w.flagged >= (m4 ? 12 : 10) && w.flagged <= (m4 ? 18 : 12) && w.cleared < 0 && w.dips == 0);
-  CHECK(has("\"level\":2,\"curve_level\":2,\"target_rpm\":3500,\"reason\":\"curve\"") && !strstr(st(), "\"error\":true"));
+  CHECK(has(want) && !strstr(st(), "\"error\":true"));
   for (int f = 0; f < 2; f++) {
-    snprintf(line, sizeof line, "fan %d is not turning: 0 rpm for 10 s in manual at 3500 rpm: its target goes to its maximum, "
-             "%.0f rpm, until it turns", f, f ? mx1 : mx0);
+    snprintf(line, sizeof line, "fan %d is not turning: 0 rpm for 10 s in manual at %.0f rpm: its target goes to its maximum, "
+             "%.0f rpm, until it turns", f, f ? l1 : l0, f ? mx1 : mx0);
     CHECK(logged(line) == 1);
   }
   CHECK(tg(0) == mx0 && tg(1) == mx1 && w.maxed >= 1);
   if (!m4) {
     sim_ac_bogus = 1;
-    Watch b = watch(10, 3500);
+    Watch b = watch(10, l0, l1);
     sim_ac_bogus = 0;
     CHECK(b.cleared < 0 && b.dips == 0 && stalled_fans() == 2 && !logged("turns again"));
   }
-  w = watch(m4 ? 16 : 10, 3500);
+  w = watch(m4 ? 16 : 10, l0, l1);
   CHECK(w.cleared > 0 && w.dips == 0 && sim_md_zero == zero && logged("fan 0 turns again: ") == 1 && logged("fan 1 turns again: ") == 1);
   snprintf(line, sizeof line, "fan 0 turns again: %.0f rpm after ", mx0);
   CHECK(logged(line) == 1);
   wait_s(6);
-  CHECK(tg(0) == 3500 && tg(1) == 3500 && has(BOTH_OK) && stalled_fans() == 0);
+  CHECK(tg(0) == l0 && tg(1) == l1 && has(BOTH_OK) && stalled_fans() == 0);
   if (m4) {
     // Ftst at 1 all along with the fans ours: never one on automatic, never one in manual below its minimum
     CHECK(sim_unmanaged_max < 1 && sim_badtg_max < 1 && sim_order_bad == 0 && sim_stray == 0);
     printf("stall-m4: longest time with Ftst at 1 and a fan on automatic %.1f s\n", sim_unmanaged_max);
   }
   if (!m4) {
-    // 2. The incident: level 4, 5000 rpm, which is past each fan's maximum. The take at 0 rpm for about 13 s: found
-    // after 10, and the state keeps saying level 4 with no error; then written again once (mode and target, the same
+    // 2. The incident: level 4 then, 5000 rpm, which was past each fan's maximum; on each fan's limits (9 Dec 2026)
+    // level 4 is 4031 and 4522 rpm, so the maximum is level 5 here (86 °C). The take at 0 rpm for about 13 s: found
+    // after 10, and the state keeps saying level 5 with no error; then written again once (mode and target, the same
     // values: the kick) in the cycle where they turn, and nothing more. (More than 10 minutes after 1: its lines.)
-    sim_temp = 82; wait_s(600);
-    CHECK(tg(0) == mx0 && tg(1) == mx1 && has("\"level\":4"));
+    sim_temp = 88; wait_s(600);
+    CHECK(tg(0) == mx0 && tg(1) == mx1 && has("\"level\":5"));
     sim_coast = 15;
     quiet_flip(2);
     zero = sim_md_zero;
-    w = watch(12, mx0);
+    w = watch(12, mx0, mx1);
     CHECK(w.flagged >= 10 && w.flagged <= 12 && w.dips == 0 && !strstr(st(), "\"error\":true"));
-    CHECK(has("\"level\":4,\"curve_level\":4,\"target_rpm\":5000,\"reason\":\"curve\""));
+    CHECK(has("\"level\":5,\"curve_level\":5,\"target_rpm\":-1,\"reason\":\"curve\""));
     int writes = sim_smc_writes;
-    w = watch(10, mx0);
+    w = watch(10, mx0, mx1);
     CHECK(w.cleared > 0 && w.dips == 0 && sim_smc_writes - writes == 4 && sim_md_zero == zero && has(BOTH_OK));
     CHECK(logged("fan 0 turns again: 4296 rpm after 15 s") == 1 && logged("fan 1 turns again: 4744 rpm after 15 s") == 1);
     // 3. Taken back after 20 s, the coast over: they turn at once, nothing to say
     int said = logged("is not turning");
     quiet_flip(20);
-    w = watch(30, mx0);
+    w = watch(30, mx0, mx1);
     CHECK(!w.seen && w.dips == 0 && logged("is not turning") == said);
     // 4. 0 rpm for 8 s: under 10, not flagged
     quiet_flip(7);
-    w = watch(20, mx0);
+    w = watch(20, mx0, mx1);
     CHECK(!w.seen && w.dips == 0 && logged("is not turning") == said);
     // 5. Again within 10 minutes: the state says it, the log does not (one line per fan every 10 minutes at most)
     quiet_flip(2);
-    w = watch(22, mx0);
+    w = watch(22, mx0, mx1);
     CHECK(w.flagged >= 10 && w.flagged <= 12 && w.cleared > 0 && w.dips == 0 && logged("is not turning") == said);
     CHECK(logged("turns again") == 4 && !logged("let go of it"));
     // 6. Manual at 40 %, more than 10 minutes later: the line again, with the count of the one not said. The maximum
@@ -2768,7 +2792,7 @@ static void test_stall(pthread_t th, int m4) {
     wait_s(6);
     CHECK(fabsf(tg(0) - 2617.8f) < 1 && has("\"target_rpm\":2618,\"reason\":\"manual\""));
     quiet_flip(2);
-    w = watch(17, 2617.8f);
+    w = watch(17, 2617.8f, 2797);  // 40 % of each fan's range
     CHECK(w.flagged >= 10 && w.flagged <= 12 && w.dips == 0 && tg(0) == mx0 && tg(1) == mx1);
     CHECK(has("\"target_rpm\":2618,\"reason\":\"manual\"") && logged("in manual at 2618 rpm: its target goes to its maximum") == 1);
     CHECK(logged("until it turns (1 more times in the last 1") == 2);
@@ -2780,58 +2804,58 @@ static void test_stall(pthread_t th, int m4) {
     wait_s(40);
     said = logged("is not turning");
     CHECK(!strcmp(ask("quiet off"), "ok\n"));
-    w = watch(20, 2617.8f);
+    w = watch(20, 2617.8f, 2797);
     CHECK(!w.seen && w.dips == 0 && logged("is not turning") == said && fabsf(tg(0) - 2617.8f) < 1);
     CHECK(!strcmp(ask("auto"), "ok\n"));
-    // 8. (review, 9 Dec) Fan 1's mode cannot be read in the cycle that owes the rewrite, at level 4 (its maximum
-    // already): no proof it was let go. It stays not turning, no line says fancurve let go of it, and the rewrite it
+    // 8. (review, 9 Dec) Fan 1's mode cannot be read in the cycle that owes the rewrite, at level 5 (its maximum
+    // already; level 4 before each fan had its own levels): no proof it was let go. It stays not turning, no line says fancurve let go of it, and the rewrite it
     // could not get stays due: fan 0's in that cycle, fan 1's in the next, 2 writes each.
     wait_s(600);  // more than 10 minutes after 6: the lines again
-    CHECK(tg(0) == mx0 && tg(1) == mx1 && has("\"level\":4"));
+    CHECK(tg(0) == mx0 && tg(1) == mx1 && has("\"level\":5"));
     int let_go = logged("fan 1 was not turning for "), again = logged("fan 1 turns again: 4744 rpm after 30 s");
     quiet_flip(2);
-    w = watch(13, mx0);
+    w = watch(13, mx0, mx1);
     CHECK(w.flagged >= 10 && w.flagged <= 12);
     writes = sim_smc_writes;
     sim_md1_noread = 1;
-    w = watch(5, mx0);
+    w = watch(5, mx0, mx1);
     sim_md1_noread = 0;
     CHECK(sim_smc_writes - writes == 2 && w.cleared < 0 && stalled_fans() == 2 && logged("fan 1 was not turning for ") == let_go);
-    w = watch(5, mx0);
+    w = watch(5, mx0, mx1);
     CHECK(sim_smc_writes - writes == 4 && w.cleared < 0 && stalled_fans() == 2);
-    w = watch(12, mx0);
+    w = watch(12, mx0, mx1);
     CHECK(w.cleared > 0 && w.dips == 0 && logged("fan 1 was not turning for ") == let_go && logged("fan 1 turns again: 4744 rpm after 30 s") == again + 1);
     // 9. (review) The same at level 2, once fan 1 has its maximum: a mode it cannot read does not end the run, and its
-    // 3500 does not come back while it is still at 0 rpm; it does once it turns. (69 °C: under 70, the way down
+    // level 2 does not come back while it is still at 0 rpm; it does once it turns. (69 °C: under 70, the way down
     // from level 3, 74 °C less the 4 of hysteresis.)
     sim_temp = 69; wait_s(600);
-    CHECK(tg(0) == 3500 && tg(1) == 3500 && has("\"level\":2"));
+    CHECK(tg(0) == l0 && tg(1) == l1 && has("\"level\":2"));
     quiet_flip(2);
-    w = watch(17, 3500);
+    w = watch(17, l0, l1);
     CHECK(w.flagged >= 10 && w.flagged <= 12 && w.maxed >= 1);
     sim_md1_noread = 1;
-    w = watch(5, 3500);
+    w = watch(5, l0, l1);
     sim_md1_noread = 0;
     CHECK(w.cleared < 0 && w.unmaxed == 0 && stalled_fans() == 2 && tg(1) == mx1 && logged("fan 1 was not turning for ") == let_go);
-    w = watch(14, 3500);
+    w = watch(14, l0, l1);
     CHECK(w.cleared > 0 && w.unmaxed == 0 && w.dips == 0 && logged("fan 1 was not turning for ") == let_go);
     wait_s(6);
-    CHECK(tg(0) == 3500 && tg(1) == 3500 && has(BOTH_OK));
+    CHECK(tg(0) == l0 && tg(1) == l1 && has(BOTH_OK));
     // 10. (review) A sleep of 20 s while not turning: the run ends at the hand-back, with its line before the sleep's,
-    // and the asleep state names no fan. At the wake fan 1's rpm cannot be read: the fans are taken back at 3500, not
+    // and the asleep state names no fan. At the wake fan 1's rpm cannot be read: the fans are taken back at level 2, not
     // their maximum, and nothing says they do not turn; the gap has no line of its own.
     wait_s(600);
     quiet_flip(2);
-    w = watch(16, 3500);
+    w = watch(16, l0, l1);
     CHECK(w.flagged >= 10 && w.flagged <= 12 && w.maxed >= 1);
     on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
     CHECK(MD(0) == 0 && MD(1) == 0 && has("\"state\":\"asleep\"") && stalled_fans() == 0);
     CHECK(logged("fan 0 was not turning for 15 s when fancurve let go of it: now on automatic") == 2);
     CHECK(logged("fan 1 was not turning for 15 s when fancurve let go of it: now on automatic") == 2);
     sim_ac1_noread = 1; sim_slept += 20; wait_s(3);
-    CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == 3500 && tg(1) == 3500 && has("\"dark\":true") && stalled_fans() == 0);
-    w = watch(20, 3500);
-    CHECK(!w.seen && w.dips == 0 && tg(0) == 3500 && tg(1) == 3500 && !logged("went by without a reading"));
+    CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == l0 && tg(1) == l1 && has("\"dark\":true") && stalled_fans() == 0);
+    w = watch(20, l0, l1);
+    CHECK(!w.seen && w.dips == 0 && tg(0) == l0 && tg(1) == l1 && !logged("went by without a reading"));
     on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
     sim_ac1_noread = 0; wait_s(6);
     CHECK(has("\"dark\":false") && has(BOTH_OK) && stalled_fans() == 0);
@@ -2842,25 +2866,187 @@ static void test_stall(pthread_t th, int m4) {
     wait_s(600);
     sim_coast = 120;
     quiet_flip(2);
-    w = watch(12, 3500);
+    w = watch(12, l0, l1);
     CHECK(w.flagged >= 10 && w.flagged <= 12);
     sim_slept += 40; wait_s(1);
     CHECK(logged("fan 0 was not turning for 10 s, then 4") == 1 && logged("fan 1 was not turning for 10 s, then 4") == 1);
     CHECK(logged("s went by without a reading: counted again from now") == 2 && stalled_fans() == 0 && MD(0) == 1 && MD(1) == 1);
-    w = watch(16, 3500);
+    w = watch(16, l0, l1);
     CHECK(w.flagged >= 12 && w.flagged <= 15 && w.dips == 0);
     sim_coast = 0;  // they turn: the run ends (no line: within 10 minutes of the last)
-    w = watch(12, 3500);
+    w = watch(12, l0, l1);
     CHECK(w.cleared > 0 && stalled_fans() == 0);
   }
   // 7. Stopped while not turning: the fans go back to Apple and the state of a stopped daemon names no fan
   sim_coast = 30;
   quiet_flip(2);
-  w = watch(m4 ? 20 : 12, 0);
+  w = watch(m4 ? 20 : 12, 0, 0);
   CHECK(w.flagged > 0 && stalled_fans() == 2);
   stop = 1; pthread_join(th, NULL);
   CHECK(MD(0) != 1 && MD(1) != 1 && has("\"state\":\"stopped\"") && stalled_fans() == 0 && sim_stray == 0);
   if (m4) CHECK(sim_unmanaged_max < 1 && sim_badtg_max < 1 && sim_order_bad == 0);
+}
+
+// "levels" (9 Dec 2026): the curves' levels on each fan's own limits (level_rpm), on the 16" M1 Pro (fans 1499 to 4296
+// and 4744 rpm). Aggressive has five speeds on fan 0 where the same rpm on every fan gave three (4300 and 5000 were its
+// maximum): 2800 and 3500 as on the reference fan, under its maximum, then 3765 and 4031 spread below it; 4300 is
+// under fan 1's maximum and stays. The state, the log and the history say fan 0's; a change to Moderate never makes a fan louder, on
+// each fan's own levels; manual mode is the same percentage of each range as before.
+static void test_levels(pthread_t th) {
+  static const float temp[] = {0, 65, 71, 77, 83, 89};  // in each band of Aggressive (62 68 74 80 86)
+  static const float a0[] = {0, 2800, 3500, 3765, 4031}, a1[] = {0, 2800, 3500, 4300, 4522};
+  char want[200];
+  wait_s(12);
+  // the lowest level of both curves (Moderate's first) and the highest (Moderate's fourth on fan 0, Aggressive's on fan 1)
+  CHECK(logged("fan 0: 1499 to 4296 rpm: its curve levels run from 2500 to 4148 rpm") == 1);
+  CHECK(logged("fan 1: 1499 to 4744 rpm: its curve levels run from 2500 to 4522 rpm") == 1);
+  CHECK(has("\"rpm\":[0,2500,3200,4000,4148,-1],\"rpm_fans\":[[0,2500,3200,4000,4148,-1],[0,2500,3200,4000,4372,-1]],"));
+  CHECK(!strcmp(ask("profile ac aggressive"), "ok\n"));
+  wait_s(6);
+  CHECK(has("\"rpm\":[0,2800,3500,3765,4031,-1],\"rpm_fans\":[[0,2800,3500,3765,4031,-1],[0,2800,3500,4300,4522,-1]],"));
+  for (int l = 1; l <= 4; l++) {
+    sim_temp = temp[l]; wait_s(60);
+    snprintf(want, sizeof want, "\"level\":%d,\"curve_level\":%d,\"target_rpm\":%.0f,\"reason\":\"curve\"", l, l, a0[l]);
+    CHECK(MD(0) == 1 && MD(1) == 1 && tg(0) == a0[l] && tg(1) == a1[l] && tg(1) >= tg(0) && tg(1) < getf("F1Mx") && has(want));
+    // the cycle line says one speed when the fans have the same
+    if (a0[l] == a1[l]) snprintf(want, sizeof want, "-> %.0f rpm, rpm %.0f/%.0f (written)", a0[l], a0[l], a1[l]);
+    else snprintf(want, sizeof want, "-> %.0f/%.0f rpm, rpm %.0f/%.0f (written)", a0[l], a1[l], a0[l], a1[l]);
+    CHECK(logged(want) == 1);
+  }
+  // the history keeps fan 0's target, as the state
+  uint32_t next, count; uint8_t *b = load_ring("temps-5s.ring", "FT5S", 48, 17280, &next, &count);
+  CHECK(b != NULL);
+  if (b) { float target; memcpy(&target, b + 32 + ((next + 17280 - 1) % 17280) * 48 + 28, 4); CHECK(target == a0[4]); free(b); }
+  sim_temp = temp[5]; wait_s(60);  // the maximum stays each fan's maximum
+  CHECK(tg(0) == 4296 && tg(1) == 4744 && has("\"level\":5,\"curve_level\":5,\"target_rpm\":-1,") && logged("-> maximum (heavy load)") >= 1);
+  // Aggressive back at level 4 (81 °C: under 86 - 4, 3 minutes after the average), then at 77 °C the profile changed to
+  // Moderate: from its highest level at or below the speed on both fans (4031 and 4522: its 4000; its 4148 would be
+  // louder on fan 0, though under Aggressive's 5000), then down by the usual rules to its level 2 (75 to 82 °C)
+  sim_temp = 81; wait_s(240);
+  CHECK(tg(0) == a0[4] && tg(1) == a1[4] && has("\"level\":4,"));
+  sim_temp = 77;
+  CHECK(!strcmp(ask("profile ac moderate"), "ok\n"));
+  wait_s(2);
+  // (fan 0 keeps 4031: within 50 rpm of 4000 a target is not written again, fan_decision)
+  CHECK(tg(0) == a0[4] && tg(1) == 4000 && has("\"level\":3,") && has("\"target_rpm\":4000,\"reason\":\"curve\""));
+  wait_s(300);
+  CHECK(tg(0) == 3200 && tg(1) == 3200 && has("\"level\":2,") && logged("-> 4000 rpm, ") == 1 && logged("-> 3200 rpm, ") == 1);
+  // manual: the same percentage of each fan's own range, as before
+  CHECK(!strcmp(ask("manual 50 0"), "ok\n")); wait_s(3);
+  CHECK(fabsf(tg(0) - 2897.5f) < 1 && fabsf(tg(1) - 3121.5f) < 1 && has("\"target_rpm\":2898,\"reason\":\"manual\""));
+  CHECK(!strcmp(ask("auto"), "ok\n")); wait_s(3);
+  CHECK(tg(0) == 3200 && tg(1) == 3200 && has(BOTH_OK));
+  // the limits are read again every minute: nothing new to say
+  wait_s(130);
+  CHECK(logged("its curve levels run from") == 2 && !logged("look wrong") && !logged("not readable"));
+  stop = 1; pthread_join(th, NULL);
+  CHECK(MD(0) == 0 && MD(1) == 0 && sim_stray == 0);
+}
+
+// "levels-bad" (9 Dec 2026): limits that are not plausible (smc.h, fan_limits_plausible) are never taken. Fan 1's
+// maximum is not a number at start, then a maximum no fan has (65535): never any good ones, so it is not driven, as a fan
+// whose limits cannot be read (it used to be driven on 65535, and max cooling wrote that). Then a real one: its own
+// levels. Then 65535 again, and 900: fan 1 keeps the last good ones, for its levels, max cooling and manual alike (they
+// used to become 65535: max cooling wrote 65535, manual 50 % about 33517). A read that fails keeps them too. In the
+// log a line for each change of good limits, at once; the wrong or unreadable ones (10 Dec) the first time, then at
+// most one an hour with the count, and the good ones after them once. Aggressive's level 3 throughout (74 to 80 °C),
+// where the two fans differ: 3765 and 4300 rpm.
+static void test_levels_bad(pthread_t th) {
+  wait_s(12);
+  CHECK(logged("fan 0: 1499 to 4296 rpm: its curve levels run from 2500 to 4148 rpm") == 1);
+  CHECK(logged("fan 1: limits 1499 to nan rpm look wrong: fancurve does not drive it until they are right") == 1);
+  CHECK(has("\"rpm_fans\":[[0,2500,3200,4000,4148,-1],null],"));
+  CHECK(!strcmp(ask("profile ac aggressive"), "ok\n"));
+  sim_temp = 75; wait_s(60);  // level 3
+  CHECK(MD(0) == 1 && tg(0) == 3765 && MD(1) == 0 && tg(1) == 0 && has("\"target_rpm\":3765,") && logged("-> 3765/- rpm") >= 1);
+  CHECK(has("\"fans\":[{\"by_apple\":false,\"error\":false},{\"by_apple\":false,\"error\":true,\"no_limits\":true}]") && logged("fan 1: write failed") == 1);
+  // 65535: still no good limits, so still not driven, even at maximum: max cooling and failed sensors leave it with
+  // macOS (the one exception to them, PROTOCOL.md), and fan 0 goes to its maximum. A wrong reading a minute after the
+  // last one: counted, not said
+  setf("F1Mx", 65535); wait_s(65);
+  CHECK(logged("look wrong") == 1 && has("\"rpm_fans\":[[0,2800,3500,3765,4031,-1],null],"));
+  sim_temp = 106; wait_s(12);
+  CHECK(has("\"reason\":\"emergency\"") && tg(0) == 4296 && MD(1) == 0 && tg(1) == 0 && has("\"rpm_fans\":[[0,2800,3500,3765,4031,-1],null],"));
+  sim_temp = 75; sim_fail = 1; wait_s(20);
+  CHECK(has("\"reason\":\"sensors\"") && tg(0) == 4296 && MD(1) == 0 && tg(1) == 0 && has("\"no_limits\":true}]"));
+  sim_fail = 0; wait_s(240);
+  CHECK(has("\"level\":3,") && tg(0) == 3765);
+  // a real maximum: fan 1 is driven at its own level from the next cycle, and the log says so within a minute
+  setf("F1Mx", 4744); wait_s(6);
+  CHECK(MD(1) == 1 && tg(1) == 4300 && tg(0) == 3765 && has(BOTH_OK));
+  wait_s(60);
+  CHECK(logged("fan 1: 1499 to 4744 rpm: its curve levels run from 2500 to 4522 rpm") == 1);
+  CHECK(has("\"rpm_fans\":[[0,2800,3500,3765,4031,-1],[0,2800,3500,4300,4522,-1]],") && logged("-> 3765/4300 rpm") >= 1);
+  // 65535 after good limits: they stay, for the level, max cooling and manual (and the line waits for the hour)
+  setf("F1Mx", 65535); wait_s(65);
+  CHECK(logged("look wrong") == 1);
+  CHECK(tg(1) == 4300 && has(BOTH_OK) && has("\"rpm_fans\":[[0,2800,3500,3765,4031,-1],[0,2800,3500,4300,4522,-1]],"));
+  sim_temp = 106; wait_s(12);
+  CHECK(has("\"reason\":\"emergency\"") && tg(0) == 4296 && tg(1) == 4744);
+  sim_temp = 75; wait_s(7);
+  CHECK(!strcmp(ask("manual 50 0"), "ok\n")); wait_s(3);
+  CHECK(fabsf(tg(0) - 2897.5f) < 1 && fabsf(tg(1) - 3121.5f) < 1);
+  CHECK(!strcmp(ask("auto"), "ok\n"));
+  // from one wrong reading to another, every minute: it used to be a line each time
+  setf("F1Mx", 900); wait_s(65);
+  CHECK(logged("look wrong") == 1 && logged("1499 to 900 rpm") == 0);
+  // a read that fails keeps them too (the key's size cannot fake that: it is asked once, smc.h); still within the hour
+  sim_mx1_noread = 1; wait_s(65);
+  CHECK(logged("not readable") == 0 && MD(1) == 1 && has(BOTH_OK));
+  // an hour after the first line, still not readable: said, with the four changes not said (nan to 65535, 4744 to
+  // 65535, 900, not readable)
+  wait_s(3600);
+  CHECK(logged("fan 1: limits not readable: it keeps 1499 to 4744 rpm, the last good ones (4 more times in the last 6") == 1);
+  CHECK(logged("not readable") == 1 && logged("look wrong") == 1 && MD(1) == 1 && tg(1) == 4300 && has(BOTH_OK));
+  // and the good ones after it, once: a wrong line was logged since the last good one
+  sim_mx1_noread = 0; setf("F1Mx", 4744); wait_s(65);
+  CHECK(logged("fan 1: 1499 to 4744 rpm: its curve levels run from 2500 to 4522 rpm") == 2);
+  // back and forth within the hour: a wrong reading counted, the same good ones not said again
+  setf("F1Mx", 65535); wait_s(65); setf("F1Mx", 4744); wait_s(65);
+  CHECK(logged("look wrong") == 1 && logged("fan 1: 1499 to 4744 rpm") == 2);
+  // fan 0's minimum changes: a line too, and a level under it runs at it (Moderate's 2500)
+  setf("F0Mn", 2600); wait_s(65);
+  CHECK(logged("fan 0: 2600 to 4296 rpm: its curve levels run from 2600 to 4148 rpm") == 1);
+  setf("F0Mn", 1499); wait_s(65);
+  CHECK(logged("fan 0: 1499 to 4296 rpm: its curve levels run from 2500 to 4148 rpm") == 2);
+  CHECK(logged("look wrong") == 1 && logged("not readable") == 1);
+  stop = 1; pthread_join(th, NULL);
+  CHECK(MD(0) == 0 && MD(1) == 0);
+}
+
+// "m4-limits" (10 Dec 2026): the M4 laptop (Ftst) with fan 1's maximum read as 65535 from the start, never plausible
+// (smc.h). Until then fan_clamp failed for fan 1 in every cycle that took the fans: with Ftst at 1 that is a fan nobody
+// drives, so everything went back to macOS with Ftst to 0 (give_back), and the next cycle unlocked again: the fans
+// went back and forth between macOS and fancurve, and max cooling never held. With Ftst fancurve drives all the fans or
+// none: none while a fan has never had plausible limits, with no unlock and no write, and macOS keeps them, at max
+// cooling too (it handles a hot Mac itself); then, once they are plausible, as on any M4.
+static void test_m4_limits(pthread_t th) {
+  wait_s(12);
+  CHECK(MD(0) == 3 && MD(1) == 3 && ftst() == 0 && sim_smc_writes == 0);
+  CHECK(logged("fan 1: limits 1300 to 65535 rpm look wrong: fancurve does not drive it until they are right") == 1);
+  // 1. macOS stops its fans at 83 °C: the curve would take them (Moderate's 4000). It does not, and says why
+  setf("F0Tg", 0); setf("F1Tg", 0); sim_temp = 80; wait_s(120);
+  CHECK(MD(0) == 3 && MD(1) == 3 && ftst() == 0 && sim_smc_writes == 0 && logged("requesting unlock") == 0);
+  CHECK(has("\"reason\":\"curve\"") && has("{\"by_apple\":false,\"error\":true,\"no_limits\":true}]") && !logged("write failed"));
+  CHECK(logged("fans stay with Apple: fan 1 has no plausible limits, and with Ftst fancurve drives all of them or none") == 1);
+  // 2. max cooling and failed sensors do not take them either
+  sim_temp = 106; wait_s(30);
+  CHECK(has("\"reason\":\"emergency\"") && MD(0) == 3 && MD(1) == 3 && ftst() == 0 && sim_smc_writes == 0);
+  sim_temp = 80; sim_fail = 1; wait_s(30);
+  CHECK(has("\"reason\":\"sensors\"") && MD(0) == 3 && MD(1) == 3 && ftst() == 0 && sim_smc_writes == 0);
+  sim_fail = 0; wait_s(60);
+  CHECK(logged("fans stay with Apple") == 1 && logged("requesting unlock") == 0);
+  // 3. a plausible maximum: the unlock from the next cycle, and both fans on their levels
+  setf("F1Mx", 6100); wait_s(12);
+  CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1 && tg(0) == 4000 && tg(1) == fan1_level(4000) && has(BOTH_OK));
+  CHECK(logged("requesting unlock") == 1 && logged("every fan has plausible limits now: fancurve drives the fans") == 1);
+  // 4. 65535 again: fan 1 keeps 1300 to 6100, and both stay driven (the line waits for the hour: limits_check)
+  setf("F1Mx", 65535); wait_s(65);
+  CHECK(logged("look wrong") == 1 && logged("every fan has plausible limits now") == 1);
+  CHECK(MD(0) == 1 && MD(1) == 1 && ftst() == 1 && tg(1) == level_rpm(&MODERATE, 3, 1300, 6100) && has(BOTH_OK) && logged("requesting unlock") == 1);
+  stop = 1; pthread_join(th, NULL);
+  CHECK(sim_unmanaged_max < 1 && sim_order_bad == 0 && sim_stray == 0 && ftst() == 0);
+  printf("m4-limits: longest time with Ftst at 1 and a fan on automatic %.1f s\n", sim_unmanaged_max);
 }
 
 // --- The fans CLI on the fake SMC -------------------------------------------------------------------------------------
@@ -2924,10 +3110,10 @@ static void test_cli4(void) {
   // 5. F01: 'fans auto' with an Ftst that refuses the write and then cannot be read is not done: manual at maximum
   cli_reset(); CHECK(cli("3000") == 0 && ftst() == 1);
   sim_ftst_stuck = 1; sim_ftst_noread_after = 3;
-  CHECK(cli("auto") == 1 && ftst() == 1 && MD(0) == 1 && MD(1) == 1 && tg(0) == 5700 && tg(1) == 6100 && cli_said("Ftst does not return to 0"));
+  CHECK(cli("auto") == 1 && ftst() == 1 && MD(0) == 1 && MD(1) == 1 && tg(0) == 5777 && tg(1) == 6100 && cli_said("Ftst does not return to 0"));
   // 6. F04: and when a fan cannot be put at maximum, it says which one
   sim_tg_drop = 1; setf("F1Tg", 0);
-  CHECK(cli("auto") == 1 && cli_said("fan 1 is NOT at maximum") && !cli_said("fan 0 is NOT at maximum") && tg(0) == 5700);
+  CHECK(cli("auto") == 1 && cli_said("fan 1 is NOT at maximum") && !cli_said("fan 0 is NOT at maximum") && tg(0) == 5777);
   // 7. F18: told to end while macOS still holds fan 1 and fan 0 is already taken: everything is handed back first
   cli_reset(); sim_hold_f1 = 1; sim_on_usleep = cli_term; cli_at_call = 12;
   rc = cli("3000");
@@ -2936,7 +3122,7 @@ static void test_cli4(void) {
 }
 // The development Mac: no Ftst, direct manual.
 static void test_cli5(void) {
-  CHECK(cli("max") == 0 && md(0) == 1 && md(1) == 1 && tg(0) == 5700 && tg(1) == 6100 && cli_said("without Ftst"));
+  CHECK(cli("max") == 0 && md(0) == 1 && md(1) == 1 && tg(0) == 5777 && tg(1) == 5777 && cli_said("without Ftst"));
   CHECK(cli("3000") == 0 && tg(0) == 3000 && tg(1) == 3000);
   CHECK(cli("auto") == 0 && md(0) == 0 && md(1) == 0 && tg(0) == 0);
   // The second fan refuses manual after the first has taken its target.
@@ -2970,7 +3156,7 @@ static void test_pm_stall(pthread_t th) {
     CHECK(gap >= 0.99 && gap <= 1.02);
     previous = last_cycle;
   }
-  CHECK(tg(0) == 5700 && tg(1) == 6100 && has("\"reason\":\"emergency\""));
+  CHECK(tg(0) == 5777 && tg(1) == 5777 && has("\"reason\":\"emergency\""));
   CHECK(!has("pmset timed out"));  // fans already moved while the child is still hanging
   CHECK(!strcmp(ask("energy-mode ac 2"), "ok pending\n"));
   CHECK(!strcmp(ask("energy-mode ac 1"), "ok pending\n"));
@@ -3288,7 +3474,7 @@ int main(int argc, char **argv) {
   sim_virtual = 1;
   sim_peer = getuid();
   if (machine) {
-    static const char *const m4[] = {"m4", "stuck", "lowtg", "ftst", "stuck2", "restart", "cli", "soak", "cli-soak", "stall-m4"};
+    static const char *const m4[] = {"m4", "stuck", "lowtg", "ftst", "stuck2", "restart", "cli", "soak", "cli-soak", "stall-m4", "m4-limits"};
     int is_m4 = 0;
     for (size_t i = 0; i < sizeof m4 / sizeof *m4; i++) is_m4 |= !strcmp(machine, m4[i]);
     sim_use(is_m4 ? SIM_M4 : !strcmp(machine, "m1") ? SIM_M1 : SIM_M5);
@@ -3298,15 +3484,24 @@ int main(int argc, char **argv) {
   if (machine && (!strcmp(machine, "neo") || !strcmp(machine, "neofan"))) { sim_table(keys_neo, sizeof keys_neo / sizeof *keys_neo); sim_fans = machine[3] ? 1 : 0; }
   if (machine && (!strcmp(machine, "fans10") || !strcmp(machine, "stop10"))) {
     sim_table(keys_f10, keys_f10_make());
-    for (int f = 2; f < 10; f++) { char k[5]; snprintf(k, 5, "F%dMn", f); setf(k, f == 9 ? 3400 : 1200); snprintf(k, 5, "F%dMx", f); setf(k, f == 9 ? 7000 : 6000); }
+    for (int f = 2; f < 10; f++) { char k[5]; snprintf(k, 5, "F%dMn", f); setf(k, f == 9 ? 4000 : 1200); snprintf(k, 5, "F%dMx", f); setf(k, f == 9 ? 7000 : 6000); }
     setf("F0Mn", 1200); setf("F0Mx", 6000); setf("F1Mn", 1200); setf("F1Mx", 6000);
   } else {
-    setf("F0Mn", 1200); setf("F0Mx", 5700);
-    if (key_named("F1Mn")) { setf("F1Mn", 1300); setf("F1Mx", 6100); }
+    // (9 Dec 2026) fan 0 is a reference fan of the curves, the 16" M2 to M5's: 5777 rpm at most, so its levels are the
+    // curve's own rpm, as the checks were written. Until then fan 0 went to 5700 and fan 1 to 6100, and the levels now
+    // follow each fan's limits (on 6100, 2500 is 2640): the maximums and the manual rpm of these checks moved. Fan 1 is a
+    // reference fan too, except on the M4 laptop (Ftst), "refuse" and "sensors", where it keeps 6100: there the two
+    // fans have different maximums and levels (level_rpm), so max cooling, the hold at maximum and the CLI show which
+    // fan got which. Fans with other maximums: "levels", "stall", "fans10".
+    int f1_6100 = sim_machine == SIM_M4 || (machine && (!strcmp(machine, "refuse") || !strcmp(machine, "sensors")));
+    setf("F0Mn", 1200); setf("F0Mx", 5777);
+    if (key_named("F1Mn")) { setf("F1Mn", 1300); setf("F1Mx", f1_6100 ? 6100 : 5777); }
+    if (machine && !strcmp(machine, "m4-limits")) setf("F1Mx", 65535);  // no plausible limits until the scenario says
   }
-  if (machine && !strcmp(machine, "stall")) {  // the 16" M1 Pro and its fans
+  if (machine && (!strcmp(machine, "stall") || !strncmp(machine, "levels", 6))) {  // the 16" M1 Pro and its fans
     sim_use(SIM_M1); sim_table(keys_m1pro, sizeof keys_m1pro / sizeof *keys_m1pro);
     setf("F0Mn", 1499); setf("F0Mx", 4296); setf("F1Mn", 1499); setf("F1Mx", 4744);
+    if (!strcmp(machine, "levels-bad")) setf("F1Mx", NAN);  // fan 1's maximum is not a number until the scenario says
   }
   setvbuf(stdout, NULL, _IOLBF, 0);
   if (machine && (!strcmp(machine, "descent") || !strcmp(machine, "ring") || !strcmp(machine, "ringkill") || !strcmp(machine, "soak"))) old_ring();
@@ -3329,7 +3524,7 @@ int main(int argc, char **argv) {
   if (machine && !strcmp(machine, "term")) sim_temp = 90;  // fans on the curve: the stop has them to hand back
   if (machine && !strcmp(machine, "restart")) {  // what a daemon stopped with Ftst stuck leaves behind
     key_named("Ftst")->b[0] = 1; key_named("F0Md")->b[0] = key_named("F1Md")->b[0] = 1;
-    setf("F0Tg", 5700); setf("F1Tg", 6100); sim_ftst_stuck = 1; sim_temp = 77;
+    setf("F0Tg", 5777); setf("F1Tg", 6100); sim_ftst_stuck = 1; sim_temp = 77;
   }
   // The CLI scenarios have no daemon: the program runs here, on the same fake SMC.
   if (machine && !strcmp(machine, "cli-soak")) { soak_cli(rounds); printf("cli completed: %d checks, %d failed\n", checks, failures); return failures != 0; }
@@ -3407,6 +3602,9 @@ int main(int argc, char **argv) {
     else if (!strcmp(machine, "lowtg")) test_lowtg(th);
     else if (!strcmp(machine, "sensors")) test_sensors(th);
     else if (!strcmp(machine, "stall") || !strcmp(machine, "stall-m4")) test_stall(th, !strcmp(machine, "stall-m4"));
+    else if (!strcmp(machine, "levels")) test_levels(th);
+    else if (!strcmp(machine, "levels-bad")) test_levels_bad(th);
+    else if (!strcmp(machine, "m4-limits")) test_m4_limits(th);
     else if (sim_machine == SIM_M4) test_m4(th);
     else if (sim_machine == SIM_M1) test_m1(th);
     else if (sim_no_fans) test_air(th);
@@ -3427,7 +3625,7 @@ int main(int argc, char **argv) {
     CHECK(!strcmp(ask("manual 10 0"), "ok\n"));
     wait_s(3);
     snprintf(want, sizeof want, "\"event\":{\"seq\":%u,\"type\":\"manual_on\"", before + 1);
-    CHECK(has(want) && md(0) == 1 && fabsf(tg(0) - 1650) < 1);
+    CHECK(has(want) && md(0) == 1 && fabsf(tg(0) - 1657.7f) < 1);
     stop = 1; pthread_join(th, NULL);
     CHECK(md(0) == 0 && md(1) == 0);
     printf("second start: %d checks, %d failed\n", checks, failures);
@@ -3474,8 +3672,8 @@ int main(int argc, char **argv) {
   // 4. manual at 50 % of each fan's travel
   CHECK(!strcmp(ask("manual 50 0"), "ok\n"));
   wait_s(2);
-  CHECK(fabsf(tg(0) - 3450) < 1 && fabsf(tg(1) - 3700) < 1 && md(0) == 1);
-  CHECK(has("\"manual\":{\"active\":true,\"percent\":50,\"until\":null}") && has("\"target_rpm\":3450,\"reason\":\"manual\"") && has("\"type\":\"manual_on\""));
+  CHECK(fabsf(tg(0) - 3488.5f) < 1 && fabsf(tg(1) - 3538.5f) < 1 && md(0) == 1);
+  CHECK(has("\"manual\":{\"active\":true,\"percent\":50,\"until\":null}") && has("\"target_rpm\":3488,\"reason\":\"manual\"") && has("\"type\":\"manual_on\""));
 
   // 5. a client that is not Fan Monitor: can only ask for the processes. (5 Dec: it was "not an administrator"; the
   // user no longer decides, the program's signature does: scenario "peer". Another user's Fan Monitor is accepted.)
@@ -3494,7 +3692,7 @@ int main(int argc, char **argv) {
   CHECK(!strcmp(ask("keep-awake on"), "ok\n"));  // and so can Fan Monitor run by a user who is not an administrator
   sim_peer = getuid();
   wait_s(2);
-  CHECK(has("\"manual\":{\"active\":true,\"percent\":50") && fabsf(tg(0) - 3450) < 1);
+  CHECK(has("\"manual\":{\"active\":true,\"percent\":50") && fabsf(tg(0) - 3488.5f) < 1);
 
   // 6. wrong requests: error reply and nothing changes; the cycle never stops
   char big[400]; memset(big, 'a', sizeof big); big[299] = '\n';
@@ -3525,36 +3723,36 @@ int main(int argc, char **argv) {
   // 7. silent sensors in manual: maximum at the third failed reading, then manual again. 47 s: past the 30 s
   // the history keeps recording the silent-sensor records (D07 of the final review, checked at point 18)
   sim_fail = 1; wait_s(47);
-  CHECK(tg(0) == 5700 && tg(1) == 6100 && has("\"reason\":\"sensors\"") && has("\"manual\":{\"active\":true"));
+  CHECK(tg(0) == 5777 && tg(1) == 5777 && has("\"reason\":\"sensors\"") && has("\"manual\":{\"active\":true"));
   sim_fail = 0; wait_s(7);
-  CHECK(fabsf(tg(0) - 3450) < 1 && has("\"reason\":\"manual\""));
+  CHECK(fabsf(tg(0) - 3488.5f) < 1 && has("\"reason\":\"manual\""));
 
   // 8. 106 °C twice: manual ends for good, fans at maximum, event to notify
   sim_temp = 106; wait_s(12);
-  CHECK(tg(0) == 5700 && tg(1) == 6100 && has("\"manual\":{\"active\":false") && has("\"reason\":\"emergency\""));
+  CHECK(tg(0) == 5777 && tg(1) == 5777 && has("\"manual\":{\"active\":false") && has("\"reason\":\"emergency\""));
   CHECK(has("\"type\":\"manual_off_max_cooling\"") && has("\"level\":6"));
   CHECK(!strcmp(ask("manual 10 0"), "error max-cooling\n") && has("\"manual\":{\"active\":false"));
   // 8b. charger unplugged in full emergency: the maximum stays (probe B2 of the review)
   sim_battery = 1; wait_s(7);
-  CHECK(tg(0) == 5700 && tg(1) == 6100 && has("\"reason\":\"emergency\"") && has("\"power_source\":\"battery\""));
+  CHECK(tg(0) == 5777 && tg(1) == 5777 && has("\"reason\":\"emergency\"") && has("\"power_source\":\"battery\""));
   sim_battery = 0; wait_s(7);
-  CHECK(tg(0) == 5700 && has("\"reason\":\"emergency\""));
+  CHECK(tg(0) == 5777 && has("\"reason\":\"emergency\""));
   // 9. under 100: the emergency ends and the curve stays (here still at maximum, but because of the average)
   sim_temp = 90; wait_s(7);
-  CHECK(has("\"reason\":\"curve\"") && has("\"type\":\"max_cooling_off\"") && has("\"manual\":{\"active\":false") && tg(0) == 5700);
+  CHECK(has("\"reason\":\"curve\"") && has("\"type\":\"max_cooling_off\"") && has("\"manual\":{\"active\":false") && tg(0) == 5777);
 
   // 10. timed manual: 20 % for 10 s, then the profile comes back
   CHECK(!strcmp(ask("manual 20 10"), "ok\n"));
   wait_s(3);
-  CHECK(fabsf(tg(0) - 2100) < 1 && has("\"percent\":20,\"until\":18") && !has("\"percent\":20,\"until\":null"));
+  CHECK(fabsf(tg(0) - 2115.4f) < 1 && has("\"percent\":20,\"until\":18") && !has("\"percent\":20,\"until\":null"));
   wait_s(10);
-  CHECK(tg(0) == 5700 && has("\"manual\":{\"active\":false") && has("\"type\":\"manual_off\""));
+  CHECK(tg(0) == 5777 && has("\"manual\":{\"active\":false") && has("\"type\":\"manual_off\""));
 
   // 11. sleep and wake with manual on: fans to Apple before sleep, manual resumed after; in DarkWake
   // the Mac is not kept awake, from full wake it is
   CHECK(!strcmp(ask("manual 30 0"), "ok\n"));
   wait_s(2);
-  CHECK(fabsf(tg(0) - 2550) < 1 && sim_assertions == 1);
+  CHECK(fabsf(tg(0) - 2573.1f) < 1 && sim_assertions == 1);
   on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
   CHECK(md(0) == 0 && md(1) == 0 && sim_assertions == 0 && has("\"state\":\"asleep\"") && has("\"type\":\"sleep\""));
   wait_s(8);
@@ -3565,34 +3763,34 @@ int main(int argc, char **argv) {
   CHECK(logged("woke after 600 s of sleep: Power Nap rules until the full wake (System Capabilities 9, graphics off)") == 1);
   sim_caps = 15;
   // DarkWake (no full-wake notification): manual is suspended and the curve drives (probe C of the review)
-  CHECK(has("\"state\":\"running\"") && has("\"type\":\"wake\"") && md(0) == 1 && tg(0) == 5700 && tg(1) == 6100);
+  CHECK(has("\"state\":\"running\"") && has("\"type\":\"wake\"") && md(0) == 1 && tg(0) == 5777 && tg(1) == 5777);
   CHECK(has("\"dark\":true") && has("\"manual\":{\"active\":true,\"percent\":30") && has("\"reason\":\"curve\""));
   CHECK(sim_assertions == 0 && has("\"keep_awake\":{\"enabled\":true,\"active\":false}"));
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
   wait_s(7);
   // Keeping the Mac awake came back with the full wake; now once the average has been hot for 30 s in a row, and it
   // has been for 14 (7 of them in the DarkWake, where the 30 s count but nothing is taken).
-  CHECK(sim_assertions == 0 && has("\"dark\":false") && fabsf(tg(0) - 2550) < 1 && has("\"reason\":\"manual\""));
+  CHECK(sim_assertions == 0 && has("\"dark\":false") && fabsf(tg(0) - 2573.1f) < 1 && has("\"reason\":\"manual\""));
   wait_s(20);
-  CHECK(sim_assertions == 1 && has("\"active\":true}") && fabsf(tg(0) - 2550) < 1 && has("\"reason\":\"manual\""));
+  CHECK(sim_assertions == 1 && has("\"active\":true}") && fabsf(tg(0) - 2573.1f) < 1 && has("\"reason\":\"manual\""));
   CHECK(logged("start: System Capabilities 15, graphics on: full wake rules") == 1 && logged("full wake (control had already resumed): System Capabilities 15, graphics on at the notification") == 1);
   // the same with a cold chip and manual at 100 %: in DarkWake the fans stay with Apple
   sim_temp = 50; CHECK(!strcmp(ask("manual 100 0"), "ok\n"));
   wait_s(100);
-  CHECK(tg(0) == 5700 && has("\"reason\":\"manual\""));
+  CHECK(tg(0) == 5777 && has("\"reason\":\"manual\""));
   on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
   sim_slept += 3600; wait_s(12);
   CHECK(md(0) == 0 && md(1) == 0 && has("\"dark\":true") && has("\"manual\":{\"active\":true,\"percent\":100"));
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
   wait_s(7);
-  CHECK(tg(0) == 5700 && tg(1) == 6100 && has("\"reason\":\"manual\""));
+  CHECK(tg(0) == 5777 && tg(1) == 5777 && has("\"reason\":\"manual\""));
   sim_temp = 90; wait_s(60);
   // timed manual expired during sleep: at wake it does not resume
   CHECK(!strcmp(ask("manual 40 100"), "ok\n"));
   wait_s(2);
   on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
   sim_slept += 600; wait_s(12);
-  CHECK(has("\"manual\":{\"active\":false") && has("\"state\":\"running\"") && tg(0) == 5700);
+  CHECK(has("\"manual\":{\"active\":false") && has("\"state\":\"running\"") && tg(0) == 5777);
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
   wait_s(27);  // it was 7: the Mac is kept awake again once the average has been hot for 30 s in a row
 
@@ -3615,7 +3813,7 @@ int main(int argc, char **argv) {
   wait_s(0.1);
   CHECK(strstr(answer(probe), "\"total_watts\"") != NULL);
   close(probe);
-  CHECK(has("\"energy_mode_pending\":{\"ac\":1,") && has("\"reason\":\"emergency\"") && tg(0) == 5700);
+  CHECK(has("\"energy_mode_pending\":{\"ac\":1,") && has("\"reason\":\"emergency\"") && tg(0) == 5777);
   wait_s(5.2);
   CHECK(has("\"error\":\"pmset timed out\"") && has("\"energy_mode\":{\"ac\":-1,\"battery\":-1,"));
   CHECK(!strstr(read_file(RUN_DIR "/pm_log"), "powermode"));
@@ -3667,7 +3865,7 @@ int main(int argc, char **argv) {
   wait_s(2);
   CHECK(md(0) == 1 && tg(0) == 1200 && tg(1) == 1300);
   sim_temp = 106; wait_s(12);
-  CHECK(tg(0) == 5700 && has("\"type\":\"manual_off_max_cooling\"") && has("\"reason\":\"emergency\""));
+  CHECK(tg(0) == 5777 && has("\"type\":\"manual_off_max_cooling\"") && has("\"reason\":\"emergency\""));
   sim_temp = 99; wait_s(7);
   CHECK(md(0) == 0 && md(1) == 0 && has("\"reason\":\"apple\",\"down_in\":null,\"down_to_rpm\":null,\"down_hold\":null,\"curve\":null"));
   // Apple profile in DarkWake with a hot chip: the moderate curve runs, with its safeguards (probe B of the review)
@@ -3677,9 +3875,9 @@ int main(int argc, char **argv) {
   CHECK(md(0) == 1 && tg(0) == 4800 && tg(1) == 4800 && has("\"reason\":\"curve\"") && has("\"profile\":\"apple\""));
   CHECK(has("\"dark\":true") && has("\"curve\":{\"thresholds\":[68,75,82,88,94]"));
   sim_fail = 1; wait_s(17);
-  CHECK(tg(0) == 5700 && has("\"reason\":\"sensors\""));
+  CHECK(tg(0) == 5777 && has("\"reason\":\"sensors\""));
   sim_fail = 0; sim_temp = 106; wait_s(12);
-  CHECK(tg(0) == 5700 && has("\"reason\":\"emergency\""));
+  CHECK(tg(0) == 5777 && has("\"reason\":\"emergency\""));
   sim_temp = 90; wait_s(7);
   CHECK(has("\"reason\":\"curve\"") && md(0) == 1);
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
@@ -3700,13 +3898,13 @@ int main(int argc, char **argv) {
   wait_s(7);
   CHECK(has("\"dark\":false") && has("\"reason\":\"apple\"") && md(0) == 0);
   sim_battery = 0; sim_temp = 97; wait_s(40);
-  CHECK(has("\"power_source\":\"ac\"") && has("\"profile\":\"moderate\"") && tg(0) == 5700 && sim_assertions == 1);
+  CHECK(has("\"power_source\":\"ac\"") && has("\"profile\":\"moderate\"") && tg(0) == 5777 && sim_assertions == 1);
 
   // 16. load over, drop to 50 °C. It used to be: maximum for 1 minute, then straight to Apple. Now nobody is named
   // (no process is busy here), so: maximum for the same minute, then one level every 30 s, the lowest speed for
   // 90 s, then Apple
   sim_temp = 50; wait_s(30);
-  CHECK(tg(0) == 5700 && has("\"down_hold\":60,") && has("\"down_to_rpm\":4800,") && !has("\"down_in\":null"));
+  CHECK(tg(0) == 5777 && has("\"down_hold\":60,") && has("\"down_to_rpm\":4800,") && !has("\"down_in\":null"));
   CHECK(has("\"descent\":{\"reason\":\"no_process\",\"process\":null}"));
   wait_s(45); CHECK(tg(0) == 4800 && tg(1) == 4800 && has("\"down_hold\":30,"));
   wait_s(30); CHECK(tg(0) == 4000);

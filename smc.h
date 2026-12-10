@@ -229,16 +229,37 @@ static inline int fan_auto(int f) {
 // does not change what the fan is told.
 static float fan_limits[FAN_MAX_COUNT][2];
 
-// Brings rpm inside the fan's limits. -1 if the limits were never read correctly, or if rpm is not a number:
-// in that case the fan must not be put in manual. (Positive checks: a NaN fails them.)
+// The maximums a fan can have (Apple's: 4296 to 7826 rpm). Outside them the reading is broken.
+#define FAN_MAX_LOW 1000.0f
+#define FAN_MAX_HIGH 20000.0f
+
+// Limits a fan can have: a minimum above 0, a maximum above it and inside FAN_MAX_LOW..FAN_MAX_HIGH. (Positive
+// checks: a NaN fails them, an infinity fails the upper bound.) Since 9 Dec 2026: any finite maximum above the minimum
+// used to be taken, so a broken F1Mx of 65535 became the "last good" limit, and max cooling wrote 65535.
+static inline int fan_limits_plausible(float mn, float mx) {
+  return mn > 0 && mx > mn && mx >= FAN_MAX_LOW && mx <= FAN_MAX_HIGH;
+}
+
+// Reads fan f's limits into *mn and *mx (NaN where a read fails) and keeps them in fan_limits when they are plausible.
+// 0 kept, -1 a read failed, -2 read but not plausible; in both of these fan_limits keeps the last good ones.
+static inline int fan_limits_read(int f, float *mn, float *mx) {
+  *mn = *mx = NAN;
+  if (f < 0 || f >= FAN_MAX_COUNT || fan_value(f, "Mn", mn) || fan_value(f, "Mx", mx)) return -1;
+  if (!fan_limits_plausible(*mn, *mx)) return -2;
+  fan_limits[f][0] = *mn; fan_limits[f][1] = *mx;
+  return 0;
+}
+
+// Brings rpm inside the fan's limits: the ones just read, or the last good ones. -1 if no plausible limits were ever
+// read, or if rpm is not a number: in that case the fan must not be put in manual. Max cooling and failed sensors
+// included: such a fan stays with Apple, the one exception to them (PROTOCOL.md), and with Ftst all the fans do
+// (fancurve.c, limits_missing), since there a fan left on automatic would be driven by nobody.
 static inline int fan_clamp(int f, float rpm, float *out) {
   float mn, mx;
   if (f < 0 || f >= FAN_MAX_COUNT || isnan(rpm)) return -1;
-  if (!fan_value(f, "Mn", &mn) && !fan_value(f, "Mx", &mx) && mn > 0 && mx > mn && isfinite(mx)) {
-    fan_limits[f][0] = mn; fan_limits[f][1] = mx;
-  } else if (fan_limits[f][1] > 0) {
-    mn = fan_limits[f][0]; mx = fan_limits[f][1];
-  } else return -1;
+  fan_limits_read(f, &mn, &mx);
+  if (!(fan_limits[f][1] > 0)) return -1;
+  mn = fan_limits[f][0]; mx = fan_limits[f][1];
   *out = rpm < mn ? mn : rpm > mx ? mx : rpm;
   return 0;
 }

@@ -50,8 +50,35 @@ Pro) and smooths it. Moderate averages over about 30 s:
 | 94 °C and above | maximum |
 
 Aggressive averages over about 15 s and runs 2,800 rpm from 62 °C, 3,500 from 68 °C, 4,300 from 74 °C, 5,000 from
-80 °C and maximum from 86 °C. The speeds are those of the 16-inch MacBook Pro: on another Mac each one is kept within
-the fan's own range ([compatibility](compatibility.md)).
+80 °C and maximum from 86 °C.
+
+### Each fan's speeds
+
+The speeds above are those of a fan that reaches 5,777 rpm, as on the 16-inch MacBook Pro with M2 to M5 Pro or Max.
+On other fans:
+
+- a fan that reaches 5,777 rpm or more runs each level as the same share of its maximum, so faster on a faster fan;
+- a slower fan runs every level below its maximum at the speed above, as before, never slower; the levels it can't
+  reach, and the maximum, are spread evenly between the last level it keeps and its maximum, so every level is still
+  a speed of its own;
+- no level is ever below the fan's minimum or above its maximum.
+
+So the two fans of one Mac can turn at different speeds:
+
+| Fan's maximum | Moderate | Aggressive |
+|---|---|---|
+| 5,777 rpm (or 5,349) | 2,500 · 3,200 · 4,000 · 4,800 | 2,800 · 3,500 · 4,300 · 5,000 |
+| 4,900 rpm (Mac mini) | 2,500 · 3,200 · 4,000 · 4,800 | 2,800 · 3,500 · 4,300 · 4,600 |
+| 4,744 rpm (16-inch M1 Pro, Fan 2) | 2,500 · 3,200 · 4,000 · 4,372 | 2,800 · 3,500 · 4,300 · 4,522 |
+| 4,296 rpm (16-inch M1 Pro, Fan 1) | 2,500 · 3,200 · 4,000 · 4,148 | 2,800 · 3,500 · 3,765 · 4,031 |
+| 7,826 rpm | 3,387 · 4,335 · 5,419 · 6,502 | 3,793 · 4,741 · 5,825 · 6,773 |
+
+Before 9 Dec 2026 every fan got the speeds of the first row: on the M1 Pro, Aggressive's 4,300 and 5,000 were both
+Fan 1's maximum, so two levels sounded the same as the third.
+
+The **Profile** bar on **Overview** shows this Mac's speeds, those of Fan 1; when the fans differ, the pointer on a
+level shows each fan's, and the card gives the slowest and the fastest: **fancurve holds the fans at 3,765–4,300
+rpm**. Thresholds, averages and waits are the same on every Mac. **By hand** was already a share of each fan's range.
 
 ### Going up and coming down
 
@@ -77,8 +104,9 @@ current reading allows the lower level too. How long that while is depends on wh
 
 The card on **Overview** says what the fans are waiting for: **Down to** the next speed **in** the time left, or **Back
 to Apple in** the time left. Under it, where the way down stops if the temperature stays where it is, and what takes
-the fans lower: with Aggressive at 64.3 °C and the fans at 4,300 rpm after a build, **Down to 3,500 rpm in 0:14** and
-**One level every 20 s down to 3,500 rpm, then 2,800 rpm once the average is below 64 °C.** The curve under
+the fans lower: with Aggressive at 64.3 °C and the fans at 4,300 rpm after a build (fans that reach 5,777 rpm),
+**Down to 3,500 rpm in 0:14** and **One level every 20 s down to 3,500 rpm, then 2,800 rpm once the average is below
+64 °C.** The curve under
 **Profile** shows the same path: the next level tinted, the levels after it paler, and an orange dashed border where
 the fans stop. Its bands are the way up, so at 64.3 °C the marker sits in 2,800's band (from 62 °C) while the fans
 stop at 3,500: going down to 2,800 needs the average under 68 − 4 = 64 °C. When the way down stops at the lowest
@@ -88,23 +116,33 @@ stop.
 
 A change of profile, by hand or because the power source changed, comes down the same way when the new profile wants
 less: the fans start from the new curve's level at or just below their speed, never a louder one (from Aggressive to
-Moderate 5,000 rpm becomes 4,800), and descend from there by the rules above. Going up is still immediate. With the
-Apple profile you chose macOS, so `fancurve` only avoids the sudden drop: on Moderate's speeds, one level every 20
-seconds down to Apple's control, whatever the temperature and whoever made the heat (under 2 minutes from maximum);
-meanwhile the card counts down and says **This profile leaves them to macOS.**
+Moderate 5,000 rpm becomes 4,800, and on a fan that reaches 4,296 rpm 4,031 becomes 4,000), and descend from there by
+the rules above. The level is one that is no louder on any fan, so when two fans have different speeds one of them can
+lose more: on a 16-inch M1 Pro, from Aggressive's 3,765 and 4,300 rpm Moderate starts at 3,200 on both. Going up is still immediate. With the Apple profile you chose macOS, so `fancurve` only avoids the
+sudden drop: on Moderate's speeds, one level every 20 seconds down to Apple's control, whatever the temperature and
+whoever made the heat (under 2 minutes from maximum); meanwhile the card counts down and says **This profile leaves
+them to macOS.**
 
 ## When in doubt, louder
 
+- `fancurve` takes a fan's limits only when they are plausible (a maximum from 1,000 to 20,000 rpm). With a maximum
+  that looks wrong, or a read that fails, the fan keeps the last good limits, for its speeds, **Max cooling** and **By
+  hand** alike; a fan that never had good ones stays with Apple, its row saying **limits look wrong**, rather than run
+  on a wrong number (a maximum read as 65,535 rpm used to be written at **Max cooling**). On a MacBook Pro with M3 or
+  M4, where `fancurve` drives all the fans or none, they all stay with Apple until the limits read right. The log says
+  which ([logs](../LOGS.md#fancurve)).
 - `fancurve` doesn't take a fan below Apple: if Apple already spins it at least as fast as the curve wants, the fan
   stays with Apple (**Apple is spinning the fans faster**). Once a fan is on the curve, what Apple would do is no
   longer visible (the SMC doesn't say), so from then on the curve decides until it gives the fan back.
 - **Max cooling**: a reading of 105 °C or more twice in a row means full speed until the chip is below 100 °C, with
-  every profile, by hand and during a call.
-- Three failed sensor readings in a row also mean full speed, until the sensors answer again. A reading fails when
-  more than a quarter of the sensors don't answer or give impossibly high values, or when fewer than a third give a
-  value at all; a sensor at 10 °C or less is one that is switched off, as idle cores are on some chips. The
-  switched-off ones are always the same, so a reading also fails when the sensors that give a value drop below half
-  of those `fancurve` found when it started: an SMC that answers 0 for part of the sensors doesn't go unnoticed.
+  every profile, by hand and during a call. The one exception: a fan whose limits never read right stays with Apple
+  (and on an M3 or M4 MacBook Pro so do the others, above), as there is no maximum to set; macOS still cools the Mac.
+- Three failed sensor readings in a row also mean full speed, until the sensors answer again, with the same
+  exception. A reading fails when more than a quarter of the sensors don't answer or give impossibly high values, or
+  when fewer than a third give a value at all; a sensor at 10 °C or less is one that is switched off, as idle cores
+  are on some chips. The switched-off ones are always the same, so a reading also fails when the sensors that give a
+  value drop below half of those `fancurve` found when it started: an SMC that answers 0 for part of the sensors
+  doesn't go unnoticed.
 - A fan `fancurve` drives that reads under about 100 rpm for 10 seconds is **not turning**: its row on **Overview**
   says so in amber, a line under the card names it and the speed it is asked for, and `fancurve` asks it for its
   maximum until it turns, never letting go of it. With **Quiet Fans** turned on and off within seconds a fan still

@@ -153,7 +153,7 @@ struct HistorySeries: Sendable, Equatable {
 
     static func make(
         range: HistoryRange, now: Date, rings: RingData, memory: History = History(), fallbackCurve: Curve = .standard,
-        calendar: Calendar = .current, fans: Int = 2
+        calendar: Calendar = .current, fans: Int = 2, limits: [FanLimits] = []
     ) -> HistorySeries {
         // A record of a Mac with more than two fans has room for ten: the ones this Mac has are shown.
         let shown = max(2, fans)
@@ -174,7 +174,7 @@ struct HistorySeries: Sendable, Equatable {
             for record in records {
                 if let last, record.time - last > 20 { points.append(gap(from: last, to: record.time)) }
                 last = record.time
-                points.append(rawPoint(record, percent: percent(record.time), fans: shown))
+                points.append(rawPoint(record, percent: percent(record.time), fans: shown, limits: limits, live: fallbackCurve))
             }
             if records.isEmpty, range == .tenMinutes {
                 points = memory.samples.filter { $0.time >= start && $0.time <= now }.map { sample in
@@ -264,7 +264,11 @@ struct HistorySeries: Sendable, Equatable {
         }
     }
 
-    private static func rawPoint(_ record: TempRecord, percent: Int?, fans: Int) -> HistoryPoint {
+    /// `limits`: this Mac's fans as the SMC reads them, which the curve's levels follow (PROTOCOL.md, Profiles). `live`:
+    /// the curve running now; when fancurve's status gives it, it says each fan's levels on fancurve's own limits.
+    private static func rawPoint(
+        _ record: TempRecord, percent: Int?, fans: Int, limits: [FanLimits] = [], live: Curve? = nil
+    ) -> HistoryPoint {
         let time = Date(timeIntervalSince1970: record.time)
         var point = HistoryPoint(
             time: time, from: time, to: time, average: record.average, reading: record.high ?? record.low, low: record.low,
@@ -277,7 +281,9 @@ struct HistorySeries: Sendable, Equatable {
             (point.control, point.controlKind) = (byHand(percent), .manual)
         } else if let curve = profile?.curve ?? (record.isPowerNap ? Profile.moderate.curve : nil) {
             point.controlLabel = String(localized: "Curve")
-            point.control = curveLabel(curve, record.peakLevel)
+            // the target is fan 0's for `level` (not the peak's, when the interval was higher)
+            point.control = curveLabel(
+                levels(curve, live: live, limits: limits), record.peakLevel, target: record.level == record.peakLevel ? record.targetRpm : nil)
         } else {
             point.control = profile?.name ?? "—"
         }
@@ -293,9 +299,27 @@ struct HistorySeries: Sendable, Equatable {
         percent.map { String(localized: "By hand, \($0)%") } ?? String(localized: "By hand")
     }
 
-    /// "4,000 rpm", "Apple", "Max"
-    private static func curveLabel(_ curve: Curve, _ level: Int) -> String {
-        curve.rpm[curve.clamped(level)] > 0 ? Format.speed(curve.rpm[curve.clamped(level)]) : curve.label(level)
+    /// "4,000 rpm", "3,765–4,300 rpm", "Apple", "Max": the level's speeds on this Mac's fans. `target`, fan 0's in the
+    /// record: another speed for that level means a record from before each fan had its own levels (9 Dec 2026), when
+    /// every fan ran that one, and that is what it says.
+    static func curveLabel(_ curve: Curve, _ level: Int, target: Double? = nil) -> String {
+        let speeds = curve.speeds(level)
+        guard speeds[0] > 0 else { return curve.label(level) }
+        // fan 0's own speed, not the first driven fan's: a fan 0 fancurve does not drive has the curve's (`rpm`), as
+        // its target_rpm says (10 Dec 2026)
+        let fan0 = curve.speed(fan: 0, level: level) ?? curve.rpm[curve.clamped(level)]
+        if let target, target > 0, abs(target - fan0) >= 1 { return Format.speed(target) }
+        return PanelModel.speeds(speeds)
+    }
+
+    /// A recorded curve's levels on this Mac's fans (10 Dec 2026): fancurve's, from its status (`rpm_fans`, on the last
+    /// good limits it keeps), when it is the curve running now; else on the limits the SMC gives, except that a fan
+    /// fancurve says it does not drive stays without levels. A curve says which one it is by its thresholds.
+    static func levels(_ curve: Curve, live: Curve?, limits: [FanLimits]) -> Curve {
+        guard let live, let fans = live.rpmFans else { return curve.scaled(to: limits) }
+        if live.thresholds == curve.thresholds { return live }
+        let none = FanLimits(minimum: 0, maximum: 0)
+        return curve.scaled(to: limits.indices.map { fans.indices.contains($0) && fans[$0] == nil ? none : limits[$0] })
     }
 
     private static func gap(from: Double, to: Double) -> HistoryPoint {

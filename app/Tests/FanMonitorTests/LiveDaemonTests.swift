@@ -76,6 +76,7 @@ struct LiveDaemonTests {
                 curve.step = 20
                 curve.stepSlow = 30
                 curve.holdLast = 90
+                curve.rpmFans = [curve.rpm, curve.rpm]  // both fans have the reference maximum (live_main.c): the curve's own rpm
                 return curve
             }
         }
@@ -83,7 +84,7 @@ struct LiveDaemonTests {
         try await client.command(DaemonClient.manual(percent: 40, duration: .fifteenMinutes))
         let manual = await session.wait("manual 40 900 shows in the status") { $0.manual?.percent == 40 && $0.reason == .manual }
         check("manual has its timer and fan 0's rpm", abs((manual?.manual?.until ?? 0) - (manual?.updated ?? 0) - 900) < 30
-            && manual?.targetRpm == ManualSpeed.rpm(percent: 40, minimum: 1200, maximum: 5700))
+            && manual?.targetRpm == ManualSpeed.rpm(percent: 40, minimum: 1200, maximum: 5777))
 
         try setTemperature(106)
         let hot = await session.wait("max cooling ends manual") { $0.reason == .emergency && $0.manual == nil && $0.level == 6 }
