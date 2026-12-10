@@ -6,6 +6,46 @@ What changed in each release of Fan Monitor, newest first. Downloads and the ful
 Versions are 0.x while the app is young: the second number is for new behaviour, the third for fixes. The build number
 in each heading only goes up, and it is what Sparkle compares to offer an update.
 
+## 0.1.8 (build 9), 10 Dec 2026
+
+- Fan Monitor opens at login. Before, only the fan service started with the Mac, so after a restart nothing quieted
+  calls, stopped runaway commands or installed updates until you opened the app. **Open at login**, in Settings ›
+  General, is on by default: this version turns it on once, if Fan Monitor is in Applications. After that only you
+  change it, and **Remove** turns it off.
+- Each fan gets its own speeds. On fans that top out below 5,777 rpm, the maximum the profiles are written for, such
+  as a 16-inch MacBook Pro with M1 Pro or a Mac mini, the upper levels no longer all run at the fan's maximum and sound
+  the same: the levels a fan reaches keep their speed, and the others are spread evenly below its maximum. Faster fans
+  run every level faster. Where the two fans differ, the card on Overview gives the slowest and the fastest:
+  **fancurve holds the fans at 3,765–4,300 rpm**.
+- A fan whose minimum or maximum reads wrong keeps its last good limits instead of running on a wrong number (a
+  maximum read as 65,535 rpm was written at **Max cooling**). A fan that never had good limits stays with Apple, and
+  its row says **limits look wrong**.
+- When the fan service can't hold the fans, the card on Overview says who has them, where it said **fancurve holds the
+  fans at …** with a curve speed. **The fans stay with Apple**, in amber, when macOS is driving them (**macOS is
+  driving the fans: fancurve tries again at 14:28.**) or fan limits look wrong (one fan's on an M3 or M4 MacBook Pro,
+  every fan's on other Macs), and the **Profile** curve shows the level dashed. With **Max cooling** or failed sensors
+  the red card says so: **Max cooling: the fans stay with Apple**.
+- Two red cards for when macOS can't take the fans back: **Fans held at maximum**, while the fan service keeps them at
+  full speed (**Restart the Mac if this lasts.**), and **No one is driving the fans**, a cooling failure, when a fan
+  isn't held at its maximum either. When the fan service isn't running, its amber card says who has the fans, as the
+  Mac reads them (**The fans are set manually: by another app, or left by fancurve.**), and **Remove** says who has
+  them too.
+- When the fan service isn't running, **Remove** waits up to about 10 seconds for the fans, not 95.
+- On a Mac without High Power, such as a 16-inch MacBook Pro with M1 Pro, Settings › Energy offers **Automatic** and
+  **Low Power** instead of showing **—**, and a call lowers the energy mode there too. **High Power** shows only on a
+  Mac that has it.
+- A fan that stands still while the fan service drives it is asked for its maximum after 10 seconds, until it turns.
+  Its row on Overview says **not turning** in amber, and a line under the card names it: **Fan 2 isn't turning:
+  fancurve asks for 5,777 rpm**.
+- While the fans come down, the card on Overview says where they will stop: **One level every 20 s down to 3,500 rpm,
+  then 2,800 rpm once the average is below 64 °C.** The **Profile** curve tints the next level and puts an orange
+  dashed border on the one where the fans stop. At the lowest speed the card no longer says 3 minutes while a program
+  is busy: the fans wait 90 seconds there.
+- **Stop runaway commands** also stops Xcode's command-line tools, such as `git`, `clang` and `swift-frontend`, when
+  they run away. They counted as part of Xcode and only got a warning; Xcode itself and its extensions stay protected.
+- Clearer logs for **Report a Problem…**: each fan's limits and speeds, a fan that isn't turning, and the energy mode
+  on Macs without High Power.
+
 ## 0.1.7 (build 8), 8 Dec 2026
 
 - A new call no longer keeps a Low Power left over from the previous one when macOS is slow to change the energy mode.

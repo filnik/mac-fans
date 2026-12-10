@@ -1,7 +1,8 @@
 # Which Macs it works on
 
-Fan Monitor needs a Mac with Apple Silicon and macOS 14 or later. Only one Mac has been tested: a 16-inch MacBook Pro
-with M5 Pro (Mac17,8) on macOS 26.5. Back to the [guide](../README.md#user-guide).
+Fan Monitor needs a Mac with Apple Silicon and macOS 14 or later. Two Macs have been tested: 16-inch MacBook Pros with
+M5 Pro (Mac17,8) on macOS 26.5 and with M1 Pro (MacBookPro18,1) on macOS 27.2. Back to the
+[guide](../README.md#user-guide).
 
 The rest comes from SMC dumps of other Macs ([iSMC](https://github.com/dkorunic/iSMC)) and from the code of tools that
 drive their fans ([Stats](https://github.com/exelban/stats), [macos-smc-fan](https://github.com/agoodkind/macos-smc-fan),
@@ -11,14 +12,15 @@ assuming it, and when the SMC refuses it leaves the fans to Apple and says so.
 | Mac | Status | Notes |
 |-----|--------|-------|
 | MacBook Pro 14"/16" M5 Pro, M5 Max | tested (16" M5 Pro) | mode key `F0md`, written directly |
-| MacBook Pro 14" M5, Mac Studio M4 Max | by research | same keys as the tested Mac |
+| MacBook Pro 14" M5, Mac Studio M4 Max | by research | same keys as the tested M5 Pro |
 | MacBook Pro M6, M6 Pro, M6 Max, Mac mini M6, iMac M6 | by research | Stats (the only source) treats them like the M5: `F0md`, no `Ftst`. Their sensors (super, performance and efficiency cores, GPU) are all covered. Simulated, never run on one |
 | MacBook Neo (A18 Pro) | by research | 8 chip sensors, all covered. Nobody says whether it has a fan: with one it is driven like the M5's, without it is like a MacBook Air. Both simulated |
-| MacBook Pro M1, M1 Pro, M1 Max, M2 Pro | by research | mode key `F0Md`, written directly (others do it on M1 Pro) |
+| MacBook Pro 14"/16" M1 Pro, M1 Max | tested (16" M1 Pro) | mode key `F0Md`, written directly. The 16" M1 Pro's fans reach 4,296 and 4,744 rpm, below the curves' 5,777, so each runs the upper levels at its own speeds ([each fan's speeds](fans.md#each-fans-speeds)); it has no High Power, only Low Power Mode |
+| MacBook Pro M1, M2 Pro | by research | mode key `F0Md`, written directly, as on the tested M1 Pro |
 | MacBook Pro M3 Pro/Max, M4, M4 Pro/Max | by research | macOS holds the fans: unlocked with the key `Ftst`, about 5 s each time `fancurve` takes them. Others do it on M4 Pro/Max; on M3 nobody has confirmed it |
 | Mac mini M4, M4 Pro | by research | `F0Md`, no `Ftst`: a direct write is expected to work |
 | Mac mini M1/M2, Mac Studio M1/M2/M3, MacBook Pro M2 and M3 (base), iMac (M1 to M4), Mac Pro | unknown | no dump of their fan keys; the sensors of their chips are covered, except M2 Ultra and M3 Ultra |
-| any Mac with 3 to 10 fans | by research | every fan is driven and recorded (the limit was 4, and the history kept the first two); only simulated: the tested Mac has two |
+| any Mac with 3 to 10 fans | by research | every fan is driven and recorded (the limit was 4, and the history kept the first two); only simulated: the tested Macs have two |
 | MacBook Air | by research | no fans: `fancurve` only records temperatures and processes, the app says **This Mac has no fans** |
 | Intel | not supported | other value formats (`fpe2`), mode keys (`FS! `) and sensors |
 
