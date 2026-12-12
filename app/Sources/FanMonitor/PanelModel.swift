@@ -334,8 +334,6 @@ struct PanelModel: Sendable, Equatable {
     var fanless = false
     /// Each fan's range, from the SMC: History labels its curve levels on these, as fancurve runs them.
     var limits: [FanLimits] = []
-    var sensors: [SensorReading]
-    var sensorsCaption: String
     var curve: Curve
     /// The band highlighted in History, nil while fancurve isn't running or leaves the fans to Apple.
     var level: Int?
@@ -350,6 +348,23 @@ struct PanelModel: Sendable, Equatable {
     var awakeBlocked = false
     /// Under the card, in keep-awake's place, when a fan fancurve drives isn't turning: which one and what it is asked for.
     var notTurning: String?
+
+    /// The one line under Overview's card, the more urgent first; it opens the Energy tab.
+    enum StatusLine: Equatable {
+        /// A fan fancurve drives stands still: the sentence.
+        case fanNotTurning(String)
+        /// fancurve holds the "chip is hot" sleep assertion.
+        case holdingHot
+        /// Hot, but the battery is at 20 % or less.
+        case hotBlocked
+    }
+
+    var statusLine: StatusLine? {
+        if let notTurning { return .fanNotTurning(notTurning) }
+        if keepingAwake { return .holdingHot }
+        if awakeBlocked { return .hotBlocked }
+        return nil
+    }
     var source: StatusV2.PowerSource?
     /// A call waits for an answer: the question over the top of the panel.
     var call: CallCard?
@@ -420,7 +435,6 @@ struct PanelModel: Sendable, Equatable {
             level: nil, style: .neutral, help: curve.rpm.indices.map { fanSpeeds(curve, $0) }, needle: nil)
         var card: StatusCard
         var footer = String(localized: "fancurve isn’t running")
-        var caption = String(localized: "Hottest first; the top one is fancurve’s reading")
         var level: Int?
 
         if let status {
@@ -453,7 +467,6 @@ struct PanelModel: Sendable, Equatable {
                 ladder.style = withApple || nobody ? .would : .red
                 level = withApple || nobody ? nil : curve.topLevel
                 footer = String(localized: "fancurve running, last good reading \(silent) ago")
-                caption = String(localized: "Not answering for \(silent)")
                 hand.enabled = false
                 hand.tone = .red
                 if link.takesCommands { hand.caption = String(localized: "Not available while the sensors don’t answer.") }
@@ -773,7 +786,7 @@ struct PanelModel: Sendable, Equatable {
             now: now, menu: menu, hero: hero, side: side, card: card, ladder: ladder,
             fans: fans,
             footer: footer, footerIsWarning: status == nil, fanless: smc.fans.isEmpty && (status?.fans.isEmpty ?? true), limits: limits,
-            sensors: smc.sensors, sensorsCaption: caption, curve: curve, level: level, profile: profile, hand: hand, quiet: quiet,
+            curve: curve, level: level, profile: profile, hand: hand, quiet: quiet,
             settings: SettingsModel(
                 ac: v2?.profileAc ?? .moderate, battery: v2?.profileBattery ?? .moderate, keepAwake: v2?.keepAwake.enabled ?? true,
                 link: link, energyError: v2?.energyMode?.error.map(EnergyModeError.message), calls: calls,

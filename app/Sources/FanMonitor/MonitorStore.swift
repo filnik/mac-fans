@@ -225,6 +225,11 @@ final class MonitorStore {
         start()
     }
 
+    /// Whether the chip sensors are read: with no fancurve, while it warms up, or when its status has no reading.
+    nonisolated static func readsSensors(status: FancurveStatus?) -> Bool {
+        status == nil || status?.warming == true || status?.reading == nil
+    }
+
     func tick(now: Date = .now) async {
         let status = loadStatus(now, wokeAt)
         // Read before the status is taken: no publish meanwhile shows fancurve gone without who has the fans
@@ -237,11 +242,10 @@ final class MonitorStore {
         calls.tick(available: status?.v2?.quiet != nil, reported: status?.v2?.isQuiet == true)
         // With the panel open the SMC is read every other second: the ticks in between only move the countdown.
         if now.timeIntervalSince(lastSample) >= (panelOpen ? 1.9 : 0) {
-            // With the panel closed and fancurve reporting its reading, the 138 sensors can stay unread.
-            let needsSensors = panelOpen || status == nil || status?.warming == true || status?.reading == nil
-            var sample = await self.sample(needsSensors)
+            // The chip sensors are read only while fancurve can't give the reading.
+            let needsSensors = Self.readsSensors(status: status)
+            let sample = await self.sample(needsSensors)
             guard !Task.isCancelled else { return }
-            if !needsSensors { sample.sensors = smc.sensors }
             smc = sample
             lastSample = now
             history.append(HistorySample(

@@ -2,24 +2,31 @@ import SwiftUI
 
 /// The sections of Settings, each shown in exactly one tab.
 enum SettingsSection: CaseIterable {
-    case openAtLogin, language, sleep, calls, profiles, energyMode, runaway, about, fanService, updates, donations, help
+    case openAtLogin, language, calls, profiles, runaway, about, fanService, updates, donations, help
 
     var tab: SettingsTab { SettingsTab.allCases.first { $0.sections.contains(self) } ?? .general }
 }
 
 /// The tabs of Settings, in the order of the toolbar. The raw value is what `settingsTab` stores.
 enum SettingsTab: String, CaseIterable {
-    case general, energy, processes, about
+    case general, fans, processes, about
 
     static let storageKey = "settingsTab"
 
-    /// The stored tab, or General when the value is missing or unknown. "service" was a tab of its own until 0.1.1.
-    init(stored: String?) { self = stored == "service" ? .about : stored.flatMap(SettingsTab.init(rawValue:)) ?? .general }
+    /// The stored tab, or General when the value is missing or unknown. "service" was a tab of its own until 0.1.1;
+    /// "energy" was the tab of the profiles until Energy mode moved to the panel's Energy tab.
+    init(stored: String?) {
+        self = switch stored {
+        case "service": .about
+        case "energy": .fans
+        default: stored.flatMap(SettingsTab.init(rawValue:)) ?? .general
+        }
+    }
 
     var sections: [SettingsSection] {
         switch self {
-        case .general: [.openAtLogin, .language, .sleep, .calls]
-        case .energy: [.profiles, .energyMode]
+        case .general: [.openAtLogin, .language, .calls]
+        case .fans: [.profiles]
         case .processes: [.runaway]
         case .about: [.about, .fanService, .updates, .donations, .help]
         }
@@ -28,7 +35,7 @@ enum SettingsTab: String, CaseIterable {
     var title: String {
         switch self {
         case .general: String(localized: "General", comment: "A tab of Settings")
-        case .energy: String(localized: "Energy")
+        case .fans: String(localized: "Fans")
         case .processes: String(localized: "Processes")
         case .about: String(localized: "About", comment: "A tab of Settings: the app's version, the fan service, updates, donations and help")
         }
@@ -37,7 +44,7 @@ enum SettingsTab: String, CaseIterable {
     var symbol: String {
         switch self {
         case .general: "gearshape"
-        case .energy: "bolt"
+        case .fans: "fan"
         case .processes: "list.bullet.rectangle"
         case .about: "info.circle"
         }

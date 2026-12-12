@@ -1,0 +1,127 @@
+import SwiftUI
+
+/// The Energy tab: what keeps the Mac awake while it is hot, and macOS's energy mode for each power source.
+struct EnergyView: View, SettingsRows {
+    let model: PanelModel
+    let t: Theme
+    let actions: PanelActions
+    @State private var infoOpen: Bool
+
+    /// `infoOpen`: the hot rule's full note starts open, as the previews show it.
+    init(model: PanelModel, t: Theme, actions: PanelActions, infoOpen: Bool = false) {
+        self.model = model
+        self.t = t
+        self.actions = actions
+        _infoOpen = State(initialValue: infoOpen)
+    }
+
+    private var disabled: Bool { !model.link.takesCommands }
+    private var settings: SettingsModel { model.settings }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            hotRule
+                .zIndex(1)
+            energyMode
+        }
+    }
+
+    static var hotTitle: String { String(localized: "Keep the Mac awake while it’s hot") }
+
+    private var hotRule: some View {
+        let note = String(localized: "At 68 °C or more, so the fans can cool it. On battery, above 20%.")
+        let label = String(localized: "About keeping the Mac awake while it’s hot")
+        return VStack(alignment: .leading, spacing: 8) {
+            group {
+                row(height: 44) {
+                    Text(Self.hotTitle).font(.ui(13)).foregroundStyle(t.fg)
+                    Spacer(minLength: 0)
+                    SettingsSwitch(on: settings.keepAwake, label: Self.hotTitle, t: t) { actions.setKeepAwake(!settings.keepAwake) }
+                }
+                .opacity(disabled ? 0.5 : 1)
+                .disabled(disabled)
+            }
+            VStack(spacing: 0) {
+                HStack(alignment: .top, spacing: 6) {
+                    Text(settings.keepAwake && settings.keepAwakeBatteryLow ? String(localized: "Paused: the battery is at 20% or less.") + " " + note : note)
+                        .font(.ui(11)).lineSpacing(2).foregroundStyle(t.fg2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button { infoOpen.toggle() } label: {
+                        Image(systemName: "info.circle").font(.system(size: 12)).foregroundStyle(t.fg2)
+                            .frame(width: 16, height: 16)
+                            .background(infoOpen ? t.control : .clear, in: Circle())
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(label)
+                    .accessibilityLabel(label)
+                    .accessibilityAddTraits(infoOpen ? .isSelected : [])
+                }
+                // A zero-height line under the note: the full note hangs from it, over what follows.
+                Color.clear.frame(height: 0).overlay(alignment: .topTrailing) {
+                    if infoOpen { infoNote.offset(x: 6, y: 8) }
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+    }
+
+    private var infoNote: some View {
+        Text("While the chip is hot, 68 °C or more on average for half a minute, the Mac doesn’t go to sleep on its own, so the fans can keep cooling it. A Mac that goes to sleep hot can end up waking and sleeping over and over. The screen still turns off, and the Mac sleeps as usual once it has cooled down. On battery, only above 20% charge.")
+            .font(.ui(12)).lineSpacing(2).foregroundStyle(t.fg)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(EdgeInsets(top: 11, leading: 13, bottom: 12, trailing: 13))
+            .frame(width: 300, alignment: .leading)
+            .background(t.menuBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(t.border, lineWidth: 0.5))
+            .shadow(color: t.menuShadow, radius: 12, y: 8)
+            .onTapGesture { infoOpen = false }
+    }
+
+    /// macOS's energy mode for each power source, as in System Settings › Battery: whatever the fan profile is.
+    private var energyMode: some View {
+        let rows = settings.energy.isEmpty ? [EnergyRow(source: .ac), EnergyRow(source: .battery)] : settings.energy
+        let title = String(localized: "Energy mode")
+        return section("Energy mode") {
+            ForEach(rows, id: \.source) { energy in
+                let source = energy.source == .ac ? String(localized: "Power adapter") : String(localized: "Battery")
+                let off = disabled || !settings.energyAvailable || energy.mode == nil
+                if energy.source == .battery { t.sep.frame(height: 0.5).padding(.leading, 38) }
+                row(height: 40) {
+                    Image(systemName: energy.source == .ac ? "powerplug" : "battery.50percent").font(.system(size: 12)).foregroundStyle(t.fg2)
+                        .frame(width: 16)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(source).font(.ui(13)).foregroundStyle(t.fg)
+                        if let caption = energy.caption { Text(caption).font(.ui(11)).lineSpacing(1.5).foregroundStyle(t.fg2) }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, energy.caption == nil ? 0 : 8)
+                    Spacer(minLength: 0)
+                    Menu {
+                        ForEach(energy.modes, id: \.self) { mode in
+                            Toggle(EnergyRow.name(mode), isOn: Binding(get: { mode == energy.choice }, set: { _ in actions.setEnergyMode(energy.source, mode) }))
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(energy.mode.map(EnergyRow.name) ?? "—").font(.ui(12, .medium))
+                            Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold)).opacity(0.7)
+                        }
+                        .foregroundStyle(off ? t.fg3 : t.fg)
+                        .padding(.leading, 9).padding(.trailing, 6)
+                        .frame(height: 24)
+                        .background(t.control, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .contentShape(Rectangle())
+                    }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .disabled(off)
+                    .accessibilityLabel(Text(verbatim: "\(title), \(source): \(energy.mode.map(EnergyRow.name) ?? "—")"))
+                }
+                .padding(.trailing, -2)
+            }
+        } note: {
+            settings.energyError ?? settings.link.reason ?? (settings.energyAvailable ? nil : String(localized: "Needs a newer fancurve."))
+                ?? String(localized: "The same setting as in System Settings › Battery. During a call, fancurve keeps it no higher than Automatic on the current power source.")
+        }
+    }
+}

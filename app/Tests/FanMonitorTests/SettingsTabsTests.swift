@@ -6,8 +6,8 @@ struct SettingsTabsTests {
         for section in SettingsSection.allCases {
             #expect(SettingsTab.allCases.filter { $0.sections.contains(section) } == [section.tab])
         }
-        #expect(SettingsEntry.serviceSetup.tab(remembered: .energy) == .about)
-        #expect(SettingsEntry.profileMenu.tab(remembered: .about) == .energy)
+        #expect(SettingsEntry.serviceSetup.tab(remembered: .fans) == .about)
+        #expect(SettingsEntry.profileMenu.tab(remembered: .about) == .fans)
         for entry in SettingsEntry.allCases {
             if let section = entry.section {
                 #expect(entry.tab(remembered: .general).sections.contains(section))
@@ -17,7 +17,7 @@ struct SettingsTabsTests {
     }
 
     @Test func `the tabs keep the order of the toolbar and ⌘1…⌘4, and the sections the order of the spec`() {
-        #expect(SettingsTab.allCases == [.general, .energy, .processes, .about])
+        #expect(SettingsTab.allCases == [.general, .fans, .processes, .about])
         #expect(SettingsTab.allCases.flatMap(\.sections) == SettingsSection.allCases)
     }
 
@@ -26,5 +26,15 @@ struct SettingsTabsTests {
         #expect(SettingsTab(stored: "display") == .general)
         #expect(SettingsTab(stored: "") == .general)
         #expect(SettingsTab(stored: "service") == .about)
+    }
+
+    @Test func `the stored Energy tab opens Fans, and Energy mode and the hot rule are no section of Settings`() {
+        #expect(SettingsTab(stored: "energy") == .fans && SettingsTab(stored: "fans") == .fans)
+        #expect(SettingsTab.general.sections == [.openAtLogin, .language, .calls] && SettingsTab.fans.sections == [.profiles])
+    }
+
+    @Test func `the panel's tabs are Overview, Energy, History and Processes`() {
+        #expect(PanelTab.allCases == [.overview, .energy, .history, .processes])
+        #expect(PanelTab.energy.title == "Energy")
     }
 }

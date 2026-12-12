@@ -18,7 +18,7 @@ Each entry is titled by what you see. Back to the [documentation](README.md).
 - [A fan row says "limits look wrong"](#a-fan-row-says-limits-look-wrong)
 - [The chip is hot but the fans are slow](#the-chip-is-hot-but-the-fans-are-slow)
 - [The Mac is slower and the screen dimmer during a call](#the-mac-is-slower-and-the-screen-dimmer-during-a-call)
-- [The energy mode in Settings shows "—", or has no High Power](#the-energy-mode-in-settings-shows--or-has-no-high-power)
+- [The energy mode shows "—", or has no High Power](#the-energy-mode-shows--or-has-no-high-power)
 - [The fans run after sleep, or with the lid closed](#the-fans-run-after-sleep-or-with-the-lid-closed)
 - [macOS says Fan Monitor is damaged or can't be checked](#macos-says-fan-monitor-is-damaged-or-cant-be-checked)
 - [Opening Fan Monitor again shows no window, or I see two icons](#opening-fan-monitor-again-shows-no-window-or-i-see-two-icons)
@@ -124,7 +124,7 @@ The card on **Overview** says who is running the fans and why. The usual reasons
 - the sensors don't answer (red **—°**): full speed until they do;
 - the energy mode is **High Power**, which uses the fans for performance.
 
-**Solution:** **Settings › Energy › Profile by power source**: choose **Moderate**, or **Apple** to leave the fans to
+**Solution:** **Settings › Fans › Profile by power source**: choose **Moderate**, or **Apple** to leave the fans to
 macOS. To end By hand, press **Back to** the profile on the card.
 
 ## The fans stay fast after the chip cooled down
@@ -141,7 +141,7 @@ at work, and 90 seconds at the lowest speed before Apple takes the fans back
 64 °C.** The curve tints the next level and puts an orange dashed border where the fans stop.
 
 **Solution:** nothing is wrong: the fans come down as the average does. To let them come down sooner, end the work
-the card names (**Holding while** it **is busy**). To run them slower at the same temperature, **Settings › Energy ›
+the card names (**Holding while** it **is busy**). To run them slower at the same temperature, **Settings › Fans ›
 Profile by power source**: choose **Moderate**, which starts at 68 °C, or **Apple**.
 
 ## The fans don't spin, or spin slowly
@@ -153,7 +153,7 @@ minutes before trying again. A MacBook Air has no fans: the panel says **This Ma
 
 **Solution:** read the card on **Overview**; for **The fans stay with Apple**, see the
 [next answer](#the-panel-says-the-fans-stay-with-apple). To end a quiet call press **End Now** or turn **Quiet Fans** off; to start the curve earlier,
-**Settings › Energy › Profile by power source › Aggressive**.
+**Settings › Fans › Profile by power source › Aggressive**.
 
 ## The panel says "The fans stay with Apple"
 
@@ -185,7 +185,7 @@ shows Fan 1's speeds, the pointer on a level shows each fan's, and the card give
 maximum, so on a Mac with smaller fans the upper levels were all full speed.
 
 **Solution:** nothing is wrong: on every Mac the levels start at the same temperatures and come down after the same
-waits. For fans that start sooner, **Settings › Energy › Profile by power source › Aggressive**; for a speed of your
+waits. For fans that start sooner, **Settings › Fans › Profile by power source › Aggressive**; for a speed of your
 own, the **By hand** slider on **Overview**.
 
 ## A fan row says "not turning"
@@ -219,7 +219,7 @@ still there after the restart, **Settings › About › Help › Report a Proble
 That is the **Apple** profile: macOS waits until the chip is around 99 °C before it speeds the fans up. With Apple the
 menu bar number stays plain, not orange.
 
-**Solution:** **Settings › Energy › Profile by power source**: choose **Moderate** (from 68 °C) or **Aggressive**
+**Solution:** **Settings › Fans › Profile by power source**: choose **Moderate** (from 68 °C) or **Aggressive**
 (from 62 °C) for the power source you use. There is one setting for the power adapter and one for the battery.
 
 ## The Mac is slower and the screen dimmer during a call
@@ -227,15 +227,15 @@ menu bar number stays plain, not orange.
 During a quiet call the energy mode never goes up: **High Power** becomes **Automatic**. If the chip gets hot (the
 average at 90 °C, or a reading at 100 °C) it goes to **Low Power** until the call ends, which slows the Mac and dims
 the screen, instead of making the fans louder. The card on **Overview** says **Low Power since** the time, and
-**Settings › Energy** says **Low Power for the call**.
+the **Energy** tab says **Low Power for the call**.
 
 **Solution:** to get the performance back, end the quiet: **End Now**, or **Quiet Fans** off on **Overview**. To keep
 fans and energy mode as they are during calls, **Settings › General › During calls › Quiet the fans › Off**.
 
-## The energy mode in Settings shows "—", or has no High Power
+## The energy mode shows "—", or has no High Power
 
 On a Mac without High Power, such as a 16-inch MacBook Pro with M1 Pro, macOS has only Low Power Mode. Fan Monitor
-then offers **Automatic** and **Low Power** in **Settings › Energy › Energy mode**, and **High Power** only on a Mac
+then offers **Automatic** and **Low Power** in **Energy › Energy mode**, and **High Power** only on a Mac
 that has it, as System Settings › Battery does. A fan service older than 9 December 2026 could not read the mode of
 these Macs at all: both menus showed **—** and were grey, and a call could not lower the mode.
 
@@ -252,7 +252,7 @@ quiet under load, `fancurve` takes them again; if the chip was hot then, the fan
 following sleep, until the next wake. After a wake it measures for about 5 seconds before it changes the fans.
 
 **Solution:** this is on purpose: a Mac that sleeps in the middle of a build and wakes for Power Nap overheats
-otherwise. Keep **Settings › General › Sleep › Keep the Mac awake while it's hot** on: while the chip is hot it keeps
+otherwise. Keep **Energy › Keep the Mac awake while it's hot** on: while the chip is hot it keeps
 the Mac from idle sleep (closing the lid still sleeps it). On the power adapter, `sudo pmset -c sleep 0` stops idle
 sleep altogether during long builds; the display still turns off.
 
@@ -388,7 +388,7 @@ Little. The service reads the sensors every 5 seconds and the app redraws the me
 changes. Fans spinning faster than Apple's use some power: on battery, **Apple** or **Moderate** spins them least.
 Keeping the Mac awake on battery happens only above 20% charge.
 
-**Solution:** **Settings › Energy › Profile by power source › Battery**: pick **Apple** for the quietest battery use.
+**Solution:** **Settings › Fans › Profile by power source › Battery**: pick **Apple** for the quietest battery use.
 
 ## Something is wrong: how do I report it?
 

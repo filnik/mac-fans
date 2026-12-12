@@ -74,16 +74,6 @@ enum Preview {
             quiet: quiet, handback: handback)
     }
 
-    /// The Sensors sample: a long translated name, a GPU sensor and an unknown key in the first few rows.
-    static var sensorSample: SMCSample {
-        var sample = smc([4012, 3994], manual: true, top: 85)
-        let focusKeys = ["Tp0y", "Tg0U", "Tp0G"]
-        sample.sensors.removeAll { focusKeys.contains($0.key) }
-        sample.sensors += zip(focusKeys, [84.9, 84.8, 84.7]).map { SensorReading(key: $0, value: $1) }
-        sample.sensors = SMCSample.sorted(sample.sensors)
-        return sample
-    }
-
     // MARK: A week of samples, after the design's own generator
 
     static func noise(_ n: Int) -> Double {
@@ -451,17 +441,17 @@ enum Preview {
                 smc([1357, 1462], manual: false, top: 85.0))),
         ]
         var shots = overview.map { Shot(name: $0.0, model: $0.1) }
-        shots.append(Shot(name: "sensors", model: model([:], sensorSample), tab: .sensors, preset: PanelPreset(chip: .m5)))
         shots.append(Shot(name: "settings", model: working, settings: true))
         shots.append(Shot(name: "settings-authorization-refused", model: working, settings: true,
                           notice: String(localized: "This build of Fan Monitor is not authorized to change settings.")))
         shots.append(Shot(name: "settings-command-timeout", model: working, settings: true,
                           notice: DaemonClient.notice(for: DaemonClient.Failure.refused("timeout"), emergencyOn: 105)))
-        shots.append(Shot(name: "settings-not-running", model: overview[15].1, settings: true, settingsTab: .energy))
-        shots.append(Shot(name: "settings-energy-error-not-applied", model: overview[19].1, settings: true, settingsTab: .energy))
-        shots.append(Shot(name: "settings-energy-error-missing", model: overview[20].1, settings: true, settingsTab: .energy))
-        shots.append(Shot(name: "settings-energy-error-pmset", model: overview[21].1, settings: true, settingsTab: .energy))
-        shots.append(Shot(name: "settings-energy-error-save", model: overview[22].1, settings: true, settingsTab: .energy))
+        shots.append(Shot(name: "settings-not-running", model: overview[15].1, settings: true, settingsTab: .fans))
+        shots.append(Shot(name: "energy-not-running", model: overview[15].1, tab: .energy))
+        shots.append(Shot(name: "energy-error-not-applied", model: overview[19].1, tab: .energy))
+        shots.append(Shot(name: "energy-error-missing", model: overview[20].1, tab: .energy))
+        shots.append(Shot(name: "energy-error-pmset", model: overview[21].1, tab: .energy))
+        shots.append(Shot(name: "energy-error-save", model: overview[22].1, tab: .energy))
         let services: [(String, PanelModel, ServiceModel)] = [
             ("not-installed", overview[15].1, .make(state: .notInstalled, running: false)),
             ("approval", overview[15].1, .make(state: .needsApproval, running: false)),
@@ -765,7 +755,9 @@ enum Preview {
             fans(m4pro, [5412, 5425], top: 85.0))))
         let blocked = model(["power_source": "battery", "profile_battery": "moderate", "keep_awake_blocked": "battery_low", "keep_awake": asleep], sample)
         shots.append(Shot(name: "overview-awake-blocked", model: blocked))
-        shots.append(Shot(name: "settings-awake-blocked", model: blocked, settings: true))
+        shots.append(Shot(name: "energy-awake-blocked", model: blocked, tab: .energy))
+        shots.append(Shot(name: "energy-hot-info", model: working, tab: .energy, preset: PanelPreset(energyInfo: true)))
+        shots.append(Shot(name: "energy-hot-off", model: model(["keep_awake": ["enabled": false, "active": false]], sample), tab: .energy))
         let tenModel = model(["fans": tenFans], smc(tenRpm, manual: true, top: 85))
         var tenRings = Preview.rings
         tenRings.temps5s = tenRings.temps5s.map { record in
@@ -793,15 +785,15 @@ enum Preview {
             ])),
         ]
         for (name, changes) in energyStates {
-            shots.append(Shot(name: "settings-energy-\(name)", model: model(changes, sample), settings: true, settingsTab: .energy))
+            shots.append(Shot(name: name == "plain" ? "energy-default" : "energy-\(name)", model: model(changes, sample), tab: .energy))
         }
         // (9 Dec 2026) High Power on a Mac without it: refused by fancurve (the footer: an older app, or a hand at the
         // socket), and a choice of it from before the first read settled as Automatic (the section's note)
         let noHigh: [String: Any] = ["energy_high_power": ["ac": false, "battery": false], "energy_mode": ["ac": 0, "battery": 0, "error": NSNull()]]
-        shots.append(Shot(name: "settings-energy-no-high-power-refused", model: model(noHigh, sample), settings: true, settingsTab: .energy,
+        shots.append(Shot(name: "energy-no-high-power-refused", model: model(noHigh, sample), tab: .energy,
                           notice: EnergyModeError.notice(for: DaemonClient.Failure.refused("no high power"))))
-        shots.append(Shot(name: "settings-energy-no-high-power-error", model: model(with(noHigh, [
-            "energy_mode": ["ac": 0, "battery": 0, "error": "no high power on ac"]]), sample), settings: true, settingsTab: .energy))
+        shots.append(Shot(name: "energy-no-high-power-error", model: model(with(noHigh, [
+            "energy_mode": ["ac": 0, "battery": 0, "error": "no high power on ac"]]), sample), tab: .energy))
         let serviceStates: [(String, ServiceModel)] = [
             ("update", .make(state: .enabled, running: true, outdated: true)),
             ("repair", .make(state: .enabled, running: false)),
@@ -917,7 +909,7 @@ enum Preview {
         asking.call = CallCard(app: "Google Chrome")
         asking.menu.badge = true
 
-        let m5 = PanelPreset(chip: .m5)
+        let m5 = PanelPreset()
         var week = m5
         week.historyRange = .week
         var overTime = m5
@@ -936,13 +928,13 @@ enum Preview {
         }
         let panels: [(String, PanelView)] = [
             ("overview", panel(working)),
-            ("sensors", panel(model([:], sensorSample), .sensors)),
+            ("energy", panel(working, .energy)),
             ("history", panel(working, .history, week)),
             ("processes", panel(working, .processes, overTime)),
             ("overview-by-hand", panel(manual)),
             ("call-ask", panel(asking)),
             ("settings-general", panel(working, settings: .general)),
-            ("settings-energy", panel(working, settings: .energy)),
+            ("settings-fans", panel(working, settings: .fans)),
             ("settings-processes", panel(working, settings: .processes)),
             ("settings-about", panel(working, settings: .about, service: .make(state: .enabled, running: true))),
             ("first-launch-approval", panel(notRunning, service: .make(state: .needsApproval, running: false))),

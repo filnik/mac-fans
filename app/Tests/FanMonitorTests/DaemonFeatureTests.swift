@@ -347,6 +347,23 @@ struct KeepAwakeBlockedTests {
         #expect(!fine.awakeBlocked && fine.keepingAwake && !fine.settings.keepAwakeBatteryLow)
         #expect(!panel(["keep_awake_blocked": "something_new"]).settings.keepAwakeBatteryLow)
     }
+
+    @Test func `the line under the card says a fan that stands still first, then the hot rule, then its block`() {
+        let blocked: [String: Any] = ["power_source": "battery", "keep_awake": ["enabled": true, "active": false], "keep_awake_blocked": "battery_low"]
+        #expect(panel().statusLine == .holdingHot)
+        #expect(panel(blocked).statusLine == .hotBlocked)
+        #expect(panel(blocked.merging(["average": 60.0]) { $1 }).statusLine == nil)
+        var still = panel()
+        still.notTurning = "Fan 2 isn’t turning: fancurve asks for 5,000 rpm"
+        #expect(still.statusLine == .fanNotTurning("Fan 2 isn’t turning: fancurve asks for 5,000 rpm"))
+    }
+
+    @Test func `the chip sensors are read only without fancurve or its reading`() {
+        #expect(!MonitorStore.readsSensors(status: Samples.status(Samples.v2())))
+        #expect(MonitorStore.readsSensors(status: nil))
+        #expect(MonitorStore.readsSensors(status: Samples.status(Samples.v2(["warming": true]))))
+        #expect(MonitorStore.readsSensors(status: Samples.status(Samples.v2(["reading": NSNull()]))))
+    }
 }
 
 struct ServiceVersionTests {

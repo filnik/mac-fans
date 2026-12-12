@@ -26,7 +26,7 @@ speed only under heavy, sustained load.
 | **Aggressive** | from 62 °C on a 15 s average: sooner, louder |
 
 There is one profile for the power adapter and one for the battery, and the active one follows the power source.
-The **Profile** menu on **Overview** changes the one for the power source in use; **Settings › Energy › Profile by
+The **Profile** menu on **Overview** changes the one for the power source in use; **Settings › Fans › Profile by
 power source** sets both. A profile changes the fans only: the [energy mode](behaviours.md#energy-mode) is set apart.
 
 With **Apple**, `fancurve` leaves the fans to macOS while the Mac is awake, with two exceptions that hold with every

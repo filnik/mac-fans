@@ -283,28 +283,3 @@ struct ServiceUpdateTests {
         #expect(failed.report && failed.note.hasSuffix("refused") && failed.buttons.map(\.action) == [.install])
     }
 }
-
-struct SensorNameTests {
-    @Test func `the chip family comes from the name of the chip`() {
-        #expect(SensorNames.chip(brand: "Apple M1 Max") == .m1 && SensorNames.chip(brand: "Apple M3 Pro") == .m3)
-        #expect(SensorNames.chip(brand: "Apple M4") == .m4 && SensorNames.chip(brand: "Apple M4 Pro") == .m4Large)
-        #expect(SensorNames.chip(brand: "Apple M4 Max") == .m4Large && SensorNames.chip(brand: "Apple M6 Pro") == .m6)
-        #expect(SensorNames.chip(brand: "Apple A18 Pro") == .a18Pro)
-        #expect(SensorNames.chip(brand: "Intel(R) Core(TM) i9") == nil && SensorNames.chip(brand: "") == nil)
-    }
-
-    @Test func `the same key is another core on another chip and an unknown key has no name`() {
-        #expect(SensorNames.name("Te05", chip: .m3)?.text == "CPU efficiency core 1")
-        #expect(SensorNames.name("Tp09", chip: .m1)?.text == "CPU efficiency core 1")
-        #expect(SensorNames.name("Tp09", chip: .m2)?.text == "CPU performance core 3")
-        #expect(SensorNames.name("Tp09", chip: .m6)?.text == "CPU super core 3")
-        #expect(SensorNames.name("Tf4E", chip: .m3)?.text == "CPU performance core 12")
-        #expect(SensorNames.name("Tm02", chip: .m1)?.text == "Memory 1" && SensorNames.name("Tm2p", chip: .m4)?.text == "Memory proximity 3")
-        // The plain M4 and the larger ones have their first two GPU sensors under other keys; the rest are the same.
-        #expect(SensorNames.name("Tg0G", chip: .m4)?.text == "GPU 1" && SensorNames.name("Tg0G", chip: .m4Large) == nil)
-        #expect(SensorNames.name("Tg1k", chip: .m4Large)?.text == "GPU 2" && SensorNames.name("Tg1k", chip: .m4) == nil)
-        #expect(SensorNames.name("Tg0K", chip: .m4)?.text == "GPU 3" && SensorNames.name("Tg0k", chip: .m4Large)?.text == "GPU 8")
-        #expect(SensorNames.name("TVD0", chip: .m4) == nil && SensorNames.name("Te05", chip: nil) == nil)
-        #expect(SensorNames.name("Tp09", chip: .a18Pro) == nil && SensorNames.name("Tp0D", chip: .a18Pro)?.text == "CPU performance core 2")
-    }
-}

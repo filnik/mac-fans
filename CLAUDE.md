@@ -193,13 +193,14 @@ The Claude Design canvas **https://claude.ai/artifact/QnimyNPJvqD1SqAMrP2jaQ** m
 - When drawing reveals a mismatch in the app, fix the app or report it. Don't redraw around it.
 - **Pages, not one long board.** The canvas is split into one page per area of the app:
   1. **Overview:** the menu bar item, the Overview tab in every state, the profile menu, By hand.
-  2. **Sensors**
+  2. **Energy:** the Energy tab in every state: the heat rule, energy mode, and what is planned but not built yet.
   3. **History**
   4. **Processes:** the list, details, Over time, Quit.
-  5. **Settings:** every section and its states, e.g. energy mode, Fan service, calls, Runaway processes, Help.
+  5. **Settings:** every section and its states, e.g. Fans, Fan service, calls, Runaway processes, Help.
   6. **Dialogs:** Quit, donation, Report a Problem.
   7. **Notifications:** notifications and menu bar badges.
-  8. **Notes:** technical notes, timings, rules.
+  8. **App icon & DMG:** the app icon and the disk image's window.
+  9. **Notes:** technical notes, timings, rules.
   A new board goes on the page of its area, next to the boards it relates to. A new area gets its own page, in this list's order.
 - Then tell the owner the canvas is updated.
 - **Panel:** 420×640.

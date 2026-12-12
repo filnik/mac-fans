@@ -1,12 +1,12 @@
 import SwiftUI
 
 enum PanelTab: CaseIterable {
-    case overview, sensors, history, processes
+    case overview, energy, history, processes
 
     var title: String {
         switch self {
         case .overview: String(localized: "Overview")
-        case .sensors: String(localized: "Sensors")
+        case .energy: String(localized: "Energy")
         case .history: String(localized: "History")
         case .processes: String(localized: "Processes")
         }
@@ -66,7 +66,8 @@ struct PanelPreset {
     var details: ProcessDetails?
     var hovered: Int32?
     var reportDescription = ""
-    var chip = SensorNames.current
+    /// The hot rule's full note open on the Energy tab.
+    var energyInfo = false
     /// The Settings tab to show instead of the remembered one.
     var settingsTab: SettingsTab?
 }
@@ -137,8 +138,16 @@ struct PanelView: View {
                 } else {
                     switch tab {
                     case .overview:
-                        OverviewView(model: model, t: t, actions: actions, report: model.card.report && !service.needsSetup) { openSettings(.profileMenu) }
-                    case .sensors: SensorsView(model: model, t: t, chip: preset.chip)
+                        OverviewView(model: model, t: t, actions: actions, report: model.card.report && !service.needsSetup,
+                            openSettings: { openSettings(.profileMenu) }, openEnergy: { tab = .energy })
+                    case .energy:
+                        // A caption or an error can make it longer than the panel: it scrolls, the scroller in the margin.
+                        ScrollView {
+                            EnergyView(model: model, t: t, actions: actions, infoOpen: preset.energyInfo)
+                                .padding(.horizontal, 16).padding(.bottom, 16)
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .padding(.horizontal, -16)
                     case .history:
                         HistoryView(
                             model: model, history: history, rings: data.rings, t: t, range: preset.historyRange,

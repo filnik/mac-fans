@@ -368,82 +368,6 @@
         }
       }
     },
-    "%lld chip sensors" : {
-      "localizations" : {
-        "de" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld Chipsensor"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld Chipsensoren"
-                }
-              }
-            }
-          }
-        },
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld chip sensor"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld chip sensors"
-                }
-              }
-            }
-          }
-        },
-        "fr" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld capteur de la puce"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld capteurs de la puce"
-                }
-              }
-            }
-          }
-        },
-        "it" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld sensore del chip"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld sensori del chip"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "%lld d %lld h" : {
       "comment" : "Days and hours, abbreviated",
       "localizations" : {
@@ -1106,6 +1030,29 @@
         }
       }
     },
+    "About keeping the Mac awake while it’s hot" : {
+      "comment" : "The help button next to the note under the switch, in Energy",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Über „Mac wach halten, solange er heiß ist“"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "À propos de Garder le Mac éveillé tant qu’il chauffe"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Informazioni su Tieni sveglio il Mac quando è caldo"
+          }
+        }
+      }
+    },
     "Above %@ °C." : {
       "localizations" : {
         "de" : {
@@ -1622,6 +1569,28 @@
         }
       }
     },
+    "At 68 °C or more, so the fans can cool it. On battery, above 20%." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ab 68 °C, damit die Lüfter ihn kühlen können. Mit Batterie nur über 20 %."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "À 68 °C ou plus, pour que les ventilateurs le refroidissent. Sur batterie, au-dessus de 20 %."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A 68 °C o più, perché le ventole possano raffreddarlo. A batteria, sopra il 20%."
+          }
+        }
+      }
+    },
     "Automatic" : {
       "comment" : "Apple's energy mode, as in System Settings › Battery",
       "localizations" : {
@@ -2041,75 +2010,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "A mano, %lld%%"
-          }
-        }
-      }
-    },
-    "CPU efficiency core %lld" : {
-      "comment" : "Temperature sensor",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "CPU-Effizienzkern %lld"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cœur CPU efficacité %lld"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Core CPU efficienza %lld"
-          }
-        }
-      }
-    },
-    "CPU performance core %lld" : {
-      "comment" : "Temperature sensor",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "CPU-Performance-Kern %lld"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cœur CPU performance %lld"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Core CPU prestazioni %lld"
-          }
-        }
-      }
-    },
-    "CPU super core %lld" : {
-      "comment" : "Temperature sensor; Apple's name for the fastest cores of the M5",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "CPU-Superkern %lld"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Super cœur CPU %lld"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Super core CPU %lld"
           }
         }
       }
@@ -3747,29 +3647,6 @@
         }
       }
     },
-    "GPU %lld" : {
-      "comment" : "Temperature sensor",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "GPU %lld"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "GPU %lld"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "GPU %lld"
-          }
-        }
-      }
-    },
     "General" : {
       "comment" : "A tab of Settings",
       "localizations" : {
@@ -3945,28 +3822,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "La velocità resta stabile mentre %@ è al lavoro."
-          }
-        }
-      }
-    },
-    "Hottest first; the top one is fancurve’s reading" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Heißester zuerst; der oberste ist der Messwert von fancurve"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Du plus chaud au plus froid ; le premier est la mesure de fancurve"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dal più caldo; il primo è la lettura di fancurve"
           }
         }
       }
@@ -5224,52 +5079,6 @@
         }
       }
     },
-    "Memory %lld" : {
-      "comment" : "Temperature sensor",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Speicher %lld"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mémoire %lld"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Memoria %lld"
-          }
-        }
-      }
-    },
-    "Memory proximity %lld" : {
-      "comment" : "Temperature sensor near the memory",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Speichernähe %lld"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Proximité mémoire %lld"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Vicino alla memoria %lld"
-          }
-        }
-      }
-    },
     "Min — %@ — Max rpm" : {
       "localizations" : {
         "de" : {
@@ -5601,28 +5410,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Non ora"
-          }
-        }
-      }
-    },
-    "Not answering for %@" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Keine Antwort seit %@"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aucune réponse depuis %@"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nessuna risposta da %@"
           }
         }
       }
@@ -7368,50 +7155,6 @@
         }
       }
     },
-    "Sensor" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sensor"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Capteur"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sensore"
-          }
-        }
-      }
-    },
-    "Sensors" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sensoren"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Capteurs"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sensori"
-          }
-        }
-      }
-    },
     "Sensors not answering: fan write failed" : {
       "localizations" : {
         "de" : {
@@ -7584,28 +7327,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mostra nel Finder"
-          }
-        }
-      }
-    },
-    "Sleep" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ruhezustand"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Veille"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Stop"
           }
         }
       }
@@ -9102,28 +8823,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Aggiornamento…"
-          }
-        }
-      }
-    },
-    "Value °C" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Wert °C"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Valeur °C"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Valore °C"
           }
         }
       }

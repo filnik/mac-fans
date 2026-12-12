@@ -1,8 +1,8 @@
 # Settings
 
-Click the gear at the bottom of the panel. Settings has four tabs, **General**, **Energy**, **Processes** and
+Click the gear at the bottom of the panel. Settings has four tabs, **General**, **Fans**, **Processes** and
 **About**; ⌘1 to ⌘4 switch between them and **Back** returns to the panel. The gear opens the tab you used last,
-**Set up…** in the footer opens **About**, and **Settings…** in the profile menu opens **Energy**.
+**Set up…** in the footer opens **About**, and **Settings…** in the profile menu opens **Fans**.
 Back to the [guide](../README.md#user-guide).
 
 Where each choice is kept matters when you update or remove the app: the service keeps its own in
@@ -13,14 +13,13 @@ Where each choice is kept matters when you update or remove the app: the service
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../img/settings-general-dark.png">
-  <img src="../img/settings-general-light.png" width="400" alt="Settings, General tab: Open at login switched on, Language set to System, Keep the Mac awake while it's hot switched on, and Quiet the fans during calls set to Ask">
+  <img src="../img/settings-general-light.png" width="400" alt="Settings, General tab: Open at login switched on, Language set to System, and Quiet the fans during calls set to Ask">
 </picture>
 
 | Section | Control | Choices | Default | Kept by |
 |---|---|---|---|---|
 | **Startup** | **Open at login** | on, off | on | macOS (Login Items) |
 | **Language** | **Fan Monitor** | **System**, English, Italiano, Français, Deutsch | **System** | the app |
-| **Sleep** | **Keep the Mac awake while it's hot** | on, off | on | the service |
 | **During calls** | **Quiet the fans** | **Ask**, **Always**, **Off** | **Ask** | the app |
 
 - **Open at login** opens Fan Monitor when you log in. It is on by default: the first launch of the first version
@@ -34,28 +33,27 @@ Where each choice is kept matters when you update or remove the app: the service
   greyed, with *Move Fan Monitor to the Applications folder to open it at login.*
 - **Language**: Fan Monitor restarts to change language. **System** follows the Mac's languages, as the per-app
   language in System Settings does.
-- **Keep the Mac awake while it's hot**: see [keep awake](behaviours.md#keep-the-mac-awake-while-its-hot).
 - **Quiet the fans**: see [calls](behaviours.md#calls). Fan Monitor only checks whether the microphone is in use,
   never what it hears.
 
-## Energy
+## Fans
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../img/settings-energy-dark.png">
-  <img src="../img/settings-energy-light.png" width="400" alt="Settings, Energy tab: Profile by power source with Moderate on the power adapter and Apple on battery, and Energy mode Automatic on both">
+  <source media="(prefers-color-scheme: dark)" srcset="../img/settings-fans-dark.png">
+  <img src="../img/settings-fans-light.png" width="400" alt="Settings, Fans tab: Profile by power source with Moderate on the power adapter and Apple on battery">
 </picture>
 
 | Section | Control | Choices | Default | Kept by |
 |---|---|---|---|---|
 | **Profile by power source** | **Power adapter**, **Battery** | **Apple**, **Moderate**, **Aggressive** | **Moderate** on both | the service |
-| **Energy mode** | **Power adapter**, **Battery** | **Automatic**, **Low Power**, and **High Power** on a Mac that has it | what macOS has: nothing changes until you pick | the service |
 
 - `fancurve` switches profile when you plug in or unplug. The screenshot shows Apple chosen for the battery.
   [Profiles and the curve](fans.md) explains each profile. A profile sets the temperatures, the same on every Mac;
   its speeds follow each fan's limits ([each fan's speeds](fans.md#each-fans-speeds)).
-- **Energy mode** is the same setting as in System Settings › Battery: see [energy mode](behaviours.md#energy-mode).
-  On a Mac without High Power, such as a 16-inch MacBook Pro with M1 Pro, each menu has **Automatic** and **Low Power**
-  only.
+
+**Keep the Mac awake while it's hot** and **Energy mode** are in the panel's **Energy** tab, not in Settings: see
+[the Energy tab](menu-bar-and-panel.md#energy), [keep awake](behaviours.md#keep-the-mac-awake-while-its-hot) and
+[energy mode](behaviours.md#energy-mode).
 
 ## Processes
 
@@ -91,4 +89,4 @@ See [runaway processes](behaviours.md#runaway-processes).
   ([update](service.md#update)).
 - **This build of Fan Monitor is not authorized to change settings.** Only the Developer ID release, or a build a
   source install names with `--trust-app`, may change the service's settings ([building](../BUILDING.md)).
-- **Energy mode**: **This Mac does not report an energy mode for this power source.**
+- **Energy mode**, in the **Energy** tab: **This Mac does not report an energy mode for this power source.**

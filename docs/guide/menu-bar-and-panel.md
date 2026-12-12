@@ -1,7 +1,7 @@
 # The menu bar and the panel
 
 Fan Monitor lives in the menu bar: a temperature you can click. The click opens a panel with four tabs, **Overview**,
-**Sensors**, **History** and **Processes**. Opening Fan Monitor again from Finder or Spotlight opens the same panel.
+**Energy**, **History** and **Processes**. Opening Fan Monitor again from Finder or Spotlight opens the same panel.
 Back to the [guide](../README.md#user-guide).
 
 ## The menu bar item
@@ -46,7 +46,7 @@ The panel is 420 × 640 points, the same for every tab. Its footer has:
 From the top:
 
 - **The temperature.** On the left the average (**Average, last 30 s**), on the right the current reading and its
-  sensor (**Now on** TVD0). The sensor's name is the chip's, where Fan Monitor knows it.
+  sensor's key (**Now on** TVD0).
 - **The card** says what is happening and what comes next. For example **fancurve holds the fans at 4,000 rpm**
   (**3,765–4,300 rpm**, the slowest and the fastest, where the fans run different speeds), with
   the band it is in and how the fans will come down; **Down to 3,500 rpm in 0:14**, with where the way down stops at
@@ -77,12 +77,14 @@ From the top:
     the fan rows say what the Mac reads.
 
   A card that needs a decision carries its button, such as **Back to Moderate** while you set the fans by hand.
-- **Keeping the Mac awake while it's hot**, when [that setting](behaviours.md#keep-the-mac-awake-while-its-hot) is
-  holding off sleep. In its place, with a triangle, a fan `fancurve` drives that stands still: **Fan 2 isn't turning:
-  fancurve asks for 5,777 rpm** ([what to do](../FAQ.md#a-fan-row-says-not-turning)).
+- **One line under the card.** First, with a triangle, a fan `fancurve` drives that stands still: **Fan 2 isn't
+  turning: fancurve asks for 5,777 rpm** ([what to do](../FAQ.md#a-fan-row-says-not-turning)). Otherwise **Keeping the
+  Mac awake while it's hot**, when [that setting](behaviours.md#keep-the-mac-awake-while-its-hot) is holding off sleep,
+  or **Not keeping the Mac awake: battery at 20% or less**, when it would but the battery is low. These two open the
+  [Energy tab](#energy) when you click them.
 - **Profile**, with the power source in use and the profile menu: **Apple** under **Apple runs the fans**,
   **Moderate** and **Aggressive** under **fancurve runs the fans**, then **Settings…**, which shows the other power
-  source's profile and opens **Settings › Energy**. [Profiles and the curve](fans.md) explains each one.
+  source's profile and opens **Settings › Fans**. [Profiles and the curve](fans.md) explains each one.
 - **The curve**: the profile's six levels, from **Apple** to **Max**, with the temperature where each starts and
   Fan 1's speed on this Mac; where the fans differ, the pointer on a level shows each fan's
   ([each fan's speeds](fans.md#each-fans-speeds)). The filled segment is the level in use and the marker is where the average is. A dashed segment is the level the
@@ -106,18 +108,22 @@ From the top:
 
 A Mac without fans shows **This Mac has no fans** and no fan rows or slider.
 
-## Sensors
+## Energy
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../img/sensors-dark.png">
-  <img src="../img/sensors-light.png" width="400" alt="The Sensors tab: 140 chip sensors listed hottest first, TVD0 at 85.0 °C on top with a blue bar, then CPU and GPU cores with their SMC keys">
+  <source media="(prefers-color-scheme: dark)" srcset="../img/energy-dark.png">
+  <img src="../img/energy-light.png" width="400" alt="The Energy tab: the switch Keep the Mac awake while it's hot, on, with its note and an info button, and Energy mode with Automatic for the power adapter and for the battery">
 </picture>
 
-Every chip sensor the SMC reports, hottest first, with a bar from 30 to 110 °C. The top one is `fancurve`'s reading,
-the one the curve follows. Sensors have their names on the chips Fan Monitor knows (M1 to M6 and A18 Pro: CPU
-super, performance and efficiency cores, GPU, memory), with the raw SMC key beside the name; the others show the key
-alone. A sensor that is switched off, as idle cores are on some chips, or that gives an impossible value has no
-reading and is listed last.
+- **Keep the Mac awake while it's hot**, on by default: while the chip is hot the Mac doesn't go to idle sleep, so the
+  fans can keep cooling it. The note under the switch says when (**At 68 °C or more**, and on battery above 20%); the
+  info button beside it opens the full explanation. At 20% or less on
+  battery the note starts with **Paused: the battery is at 20% or less.** See
+  [keep awake](behaviours.md#keep-the-mac-awake-while-its-hot).
+- **Energy mode**: **Automatic**, **Low Power** or **High Power** for the power adapter and for the battery, the same
+  setting as in System Settings › Battery. See [energy mode](behaviours.md#energy-mode).
+
+Both need the fan service: without it the controls are dimmed and the note says **Needs fancurve running.**
 
 ## History
 

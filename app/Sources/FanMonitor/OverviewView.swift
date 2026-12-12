@@ -10,6 +10,8 @@ struct OverviewView: View {
     /// Off in the layout tests, which check that the panel fits without the fan rows scrolling.
     var scrollsWhenTight = true
     var openSettings: () -> Void = {}
+    /// The line under the card leads to the Energy tab.
+    var openEnergy: () -> Void = {}
     /// The slider's value while the pointer holds it, and until fancurve confirms it.
     @State private var pending: Int?
     @Environment(\.displayScale) private var scale
@@ -35,13 +37,7 @@ struct OverviewView: View {
             VStack(alignment: .leading, spacing: 8) {
                 card
                 // One line under the card, the more urgent first: a fan standing still takes keep-awake's place.
-                if let still = model.notTurning {
-                    notTurning(still)
-                } else if model.keepingAwake {
-                    awake("cup.and.saucer", String(localized: "Keeping the Mac awake while it’s hot"))
-                } else if model.awakeBlocked {
-                    awake("battery.25percent", String(localized: "Not keeping the Mac awake: battery at 20% or less"))
-                }
+                if let line = model.statusLine { statusLine(line) }
             }
             profile
             if !model.fanless {
@@ -56,24 +52,36 @@ struct OverviewView: View {
         .padding(.bottom, scrolling || model.fans.count > 2 ? 12 : 0)
     }
 
-    /// Keep-awake under the card: held while the chip is hot, or held back by a low battery.
-    private func awake(_ symbol: String, _ text: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(t.neutralIcon).frame(width: 18)
-                .accessibilityHidden(true)
-            Text(text).font(.ui(12)).foregroundStyle(t.fg2)
+    /// The line under the card. The ones about the hot rule are buttons that open the Energy tab; a fan that stands
+    /// still is only said, because that tab has nothing about fans.
+    @ViewBuilder private func statusLine(_ line: PanelModel.StatusLine) -> some View {
+        switch line {
+        case .fanNotTurning(let sentence):
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle").font(.system(size: 12)).foregroundStyle(t.amber).frame(width: 18)
+                    .accessibilityHidden(true)
+                Text(sentence).font(.ui(12)).lineSpacing(1.5).foregroundStyle(t.fg2).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 12)
+        case .holdingHot: toEnergy("cup.and.saucer", String(localized: "Keeping the Mac awake while it’s hot"))
+        case .hotBlocked: toEnergy("battery.25percent", String(localized: "Not keeping the Mac awake: battery at 20% or less"))
         }
-        .padding(.horizontal, 12)
     }
 
-    /// Under the card, in keep-awake's place: a fan fancurve drives stands still.
-    private func notTurning(_ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle").font(.system(size: 12)).foregroundStyle(t.amber).frame(width: 18)
-                .accessibilityHidden(true)
-            Text(text).font(.ui(12)).lineSpacing(1.5).foregroundStyle(t.fg2).fixedSize(horizontal: false, vertical: true)
+    private func toEnergy(_ symbol: String, _ text: String) -> some View {
+        Button(action: openEnergy) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(t.neutralIcon).frame(width: 18)
+                    .accessibilityHidden(true)
+                Text(text).font(.ui(12)).foregroundStyle(t.fg2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(t.fg3)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 12)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 12)
+        .buttonStyle(.plain)
     }
 
     private var profile: some View {

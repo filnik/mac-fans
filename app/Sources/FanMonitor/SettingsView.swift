@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// One tab of Settings, behind the gear in the footer: its sections, top to bottom.
-struct SettingsView: View {
+struct SettingsView: View, SettingsRows {
     let model: SettingsModel
     var service = ServiceModel.hidden
     var runaway = GuardSettings()
@@ -21,10 +21,8 @@ struct SettingsView: View {
                 switch item {
                 case .openAtLogin: openAtLoginSection
                 case .language: languageSection
-                case .sleep: sleepSection
                 case .calls: callsSection
                 case .profiles: profilesSection
-                case .energyMode: energySection
                 case .runaway: runawaySection
                 case .fanService: if service.visible { fanServiceSection }
                 case .updates: updatesSection
@@ -56,33 +54,6 @@ struct SettingsView: View {
         } note: {
             model.link.reason
                 ?? String(localized: "fancurve switches profile when you plug in or unplug. The Profile menu in Overview changes the one for the power source in use.")
-        }
-    }
-
-    private var sleepSection: some View {
-        section("Sleep") {
-            row(height: 44) {
-                Text("Keep the Mac awake while it’s hot").font(.ui(13)).foregroundStyle(t.fg)
-                Spacer(minLength: 0)
-                Button { actions.setKeepAwake(!model.keepAwake) } label: {
-                    Capsule().fill(model.keepAwake ? t.manualButton : t.switchOff)
-                        .frame(width: 34, height: 20)
-                        .overlay(alignment: model.keepAwake ? .trailing : .leading) {
-                            Circle().fill(.white).frame(width: 16, height: 16).shadow(color: .black.opacity(0.28), radius: 1, y: 1)
-                                .padding(2)
-                        }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(disabled)
-                .opacity(disabled ? 0.5 : 1)
-                .accessibilityLabel("Keep the Mac awake while it’s hot")
-                .accessibilityValue(model.keepAwake ? String(localized: "On") : String(localized: "Off"))
-                .accessibilityAddTraits(.isToggle)
-            }
-        } note: {
-            let note = String(localized: "While the chip is hot, 68 °C or more on average for half a minute, the Mac doesn’t go to sleep on its own, so the fans can keep cooling it. A Mac that goes to sleep hot can end up waking and sleeping over and over. The screen still turns off, and the Mac sleeps as usual once it has cooled down. On battery, only above 20% charge.")
-            return model.keepAwake && model.keepAwakeBatteryLow ? String(localized: "Paused: the battery is at 20% or less.") + " " + note : note
         }
     }
 
@@ -147,30 +118,6 @@ struct SettingsView: View {
         .frame(minHeight: 52)
         .background(t.group, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(t.groupBorder, lineWidth: 0.5))
-    }
-
-    /// `report`: the note ends with "Report…".
-    func section(
-        _ title: LocalizedStringResource, report: Bool = false, @ViewBuilder rows: () -> some View, note: () -> String = { "" }
-    ) -> some View {
-        let text = note()
-        return VStack(alignment: .leading, spacing: 8) {
-            Text(String(localized: title)).font(.ui(13, .semibold)).foregroundStyle(t.fg)
-            VStack(spacing: 0) { rows() }
-                .background(t.group, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(t.groupBorder, lineWidth: 0.5))
-            if !text.isEmpty {
-                Text(ReportLink.text(text, linked: report)).font(.ui(11)).lineSpacing(2).foregroundStyle(t.fg2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 4)
-            }
-        }
-    }
-
-    func row(height: CGFloat, @ViewBuilder content: () -> some View) -> some View {
-        HStack(spacing: 10) { content() }
-            .padding(.leading, 12).padding(.trailing, 10)
-            .frame(minHeight: height)
     }
 }
 
@@ -263,52 +210,6 @@ extension SettingsView {
             }
         } note: {
             updates.available ? "" : String(localized: "Updates are available in the Developer ID release.")
-        }
-    }
-
-    /// macOS's energy mode for each power source, as in System Settings › Battery: whatever the fan profile is.
-    var energySection: some View {
-        let rows = model.energy.isEmpty ? [EnergyRow(source: .ac), EnergyRow(source: .battery)] : model.energy
-        let title = String(localized: "Energy mode")
-        return section("Energy mode") {
-            ForEach(rows, id: \.source) { energy in
-                let source = energy.source == .ac ? String(localized: "Power adapter") : String(localized: "Battery")
-                let off = disabled || !model.energyAvailable || energy.mode == nil
-                if energy.source == .battery { t.sep.frame(height: 0.5).padding(.leading, 38) }
-                row(height: 40) {
-                    Image(systemName: energy.source == .ac ? "powerplug" : "battery.50percent").font(.system(size: 12)).foregroundStyle(t.fg2)
-                        .frame(width: 16)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(source).font(.ui(13)).foregroundStyle(t.fg)
-                        if let caption = energy.caption { Text(caption).font(.ui(11)).lineSpacing(1.5).foregroundStyle(t.fg2) }
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.vertical, energy.caption == nil ? 0 : 8)
-                    Spacer(minLength: 0)
-                    Menu {
-                        ForEach(energy.modes, id: \.self) { mode in
-                            Toggle(EnergyRow.name(mode), isOn: Binding(get: { mode == energy.choice }, set: { _ in actions.setEnergyMode(energy.source, mode) }))
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text(energy.mode.map(EnergyRow.name) ?? "—").font(.ui(12, .medium))
-                            Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold)).opacity(0.7)
-                        }
-                        .foregroundStyle(off ? t.fg3 : t.fg)
-                        .padding(.leading, 9).padding(.trailing, 6)
-                        .frame(height: 24)
-                        .background(t.control, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .contentShape(Rectangle())
-                    }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                    .disabled(off)
-                    .accessibilityLabel(Text(verbatim: "\(title), \(source): \(energy.mode.map(EnergyRow.name) ?? "—")"))
-                }
-                .padding(.trailing, -2)
-            }
-        } note: {
-            model.energyError ?? model.link.reason ?? (model.energyAvailable ? nil : String(localized: "Needs a newer fancurve."))
-                ?? String(localized: "The same setting as in System Settings › Battery. During a call, fancurve keeps it no higher than Automatic on the current power source.")
         }
     }
 

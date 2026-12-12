@@ -35,7 +35,7 @@ During a quiet call:
   say **Low Power** only once macOS reports it on that power source; until then they say the mode is being applied, or
   why it was not. If you change the mode in System Settings › Battery meanwhile, the call lets that source go and the
   other power source does not take Low Power from it;
-- an energy mode you pick in Settings for the power source in use waits until the call ends, except **Low Power**,
+- an energy mode you pick in the Energy tab for the power source in use waits until the call ends, except **Low Power**,
   which applies at once. Changing it in System Settings › Battery instead takes effect at once, and the call leaves
   that power source alone from then on.
 
@@ -91,7 +91,7 @@ you chose for Fan Monitor in System Settings › Notifications: **Persistent** k
 
 ## Keep the Mac awake while it's hot
 
-**Settings › General › Sleep › Keep the Mac awake while it's hot**, on by default.
+The **Energy** tab, **Keep the Mac awake while it's hot**, on by default.
 
 A Mac that goes to idle sleep in the middle of a long build wakes for Power Nap, where macOS keeps the fans quiet,
 and overheats. So once the average temperature has been 68 °C or more for 30 seconds, `fancurve` keeps the Mac from
@@ -105,10 +105,10 @@ and the panel says why.
 
 ## Energy mode
 
-**Settings › Energy › Energy mode** sets **Automatic**, **Low Power** or **High Power** for the power adapter and for
+The **Energy** tab, **Energy mode**, sets **Automatic**, **Low Power** or **High Power** for the power adapter and for
 the battery. It is the same setting as in System Settings › Battery. Nothing changes until you pick a mode: each menu
 shows the mode macOS reports, read again every minute. A choice that is still being applied
-shows as pending, and if macOS refuses a mode, Settings says so.
+shows as pending, and if macOS refuses a mode, the tab says so.
 
 **High Power** is there only on a Mac that has it. On the others, for example a 16-inch MacBook Pro with M1 Pro, macOS
 has just Low Power Mode, on or off, and each menu offers **Automatic** and **Low Power**: everything below works the
@@ -116,7 +116,7 @@ same with those two.
 
 - A profile changes the fans only; switching profile leaves the energy mode alone.
 - During a quiet call `fancurve` keeps the mode on the power source in use no higher than Automatic, and Low Power if
-  the chip gets hot, and puts your mode back after. Settings says **Automatic for the call** or **Low Power for the
+  the chip gets hot, and puts your mode back after. The Energy tab says **Automatic for the call** or **Low Power for the
   call**, and what comes back when it ends, once macOS reports that mode on that source (until then it says it is
   applying, or says nothing).
 - High Power mode uses the fans for performance, not cooling: in tests the chip stayed around 102 °C even with the
