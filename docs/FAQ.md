@@ -19,6 +19,9 @@ Each entry is titled by what you see. Back to the [documentation](README.md).
 - [The chip is hot but the fans are slow](#the-chip-is-hot-but-the-fans-are-slow)
 - [The Mac is slower and the screen dimmer during a call](#the-mac-is-slower-and-the-screen-dimmer-during-a-call)
 - [The energy mode shows "—", or has no High Power](#the-energy-mode-shows--or-has-no-high-power)
+- [The Mac slept with Keep awake on](#the-mac-slept-with-keep-awake-on)
+- [Keep awake says paused](#keep-awake-says-paused)
+- [Keep awake came back after a restart](#keep-awake-came-back-after-a-restart)
 - [The fans run after sleep, or with the lid closed](#the-fans-run-after-sleep-or-with-the-lid-closed)
 - [macOS says Fan Monitor is damaged or can't be checked](#macos-says-fan-monitor-is-damaged-or-cant-be-checked)
 - [Opening Fan Monitor again shows no window, or I see two icons](#opening-fan-monitor-again-shows-no-window-or-i-see-two-icons)
@@ -245,6 +248,40 @@ installed from source is updated with `sudo ./install.sh` from the new source. I
 **This Mac does not report an energy mode for this power source.**, macOS has no energy mode there: there is nothing
 to set. No **High Power** in the menu is not a fault: this Mac has none.
 
+## The Mac slept with Keep awake on
+
+**Keep awake** only stops the Mac from going to sleep because it is idle. It does not hold a MacBook awake with the
+lid closed: closing the lid puts the Mac to sleep, as it does without Keep awake, and so does choosing Sleep in the
+Apple menu. It also lets go when its time is up, at **Turn Off**, and while it is paused or waiting: the cup in the
+menu bar shows only while it holds the Mac awake.
+
+**Solution:** keep the lid open (the display can still turn off). Look for the cup in the menu bar, and in **Energy ›
+Keep awake** for the time it ends and for **Keep awake paused** or **Will keep the Mac awake once you lock the
+screen.** ([Keep the Mac awake](guide/behaviours.md#keep-the-mac-awake)).
+
+## Keep awake says paused
+
+**Keep awake paused: battery at 20% or less** (or the limit you chose in **On battery, stop at**): the Mac is on
+battery at that charge or less, so Keep awake lets the Mac sleep as usual to save what is left. It goes on again by
+itself when you plug in. It also pauses while another user's session is on the screen, if **Only while I'm the user
+on screen** is on, and goes on when you are back. **Will keep the Mac awake once you lock the screen.** is not a pause:
+**Only while the screen is locked** is on, and Keep awake starts when you lock the screen.
+
+**Solution:** plug in the power adapter. To keep it going lower on battery, choose a lower charge, or **Off**, in
+**Energy › Keep awake › On battery, stop at**; for the user, switch **Only while I'm the user on screen** off.
+
+## Keep awake came back after a restart
+
+**Until I turn it off** is kept: it comes back after an update of Fan Monitor, a crash, **Quit** and a restart of the
+Mac, with the same limits, as soon as Fan Monitor is open again. After a restart that means at login with **Settings ›
+General › Open at login** on, otherwise the first time you open the app. A time (**15 minutes**, **1 hour**, **2
+hours**) comes back only for what was left of it. The limits still apply: on battery at or below the limit it starts
+paused.
+
+**Solution:** **Energy › Keep awake › Turn Off**, or choose **Off**: it is forgotten and does not come back. To have
+it end by itself, choose a time instead of **Until I turn it off**
+([Keep the Mac awake](guide/behaviours.md#keep-the-mac-awake)).
+
 ## The fans run after sleep, or with the lid closed
 
 `fancurve` hands the fans to Apple before the Mac sleeps. When the Mac wakes for Power Nap, where macOS keeps the fans
@@ -320,7 +357,7 @@ checkout instead of step 1.
 ## Do my settings survive an update or a reinstall?
 
 Yes. The service keeps its settings (profiles, keep awake, energy mode) in `/Library/Application Support/fancurve/`,
-and the app keeps its own (language, calls, runaway processes) in its preferences, `dev.neednerd.fanmonitor`. Both
+and the app keeps its own (language, calls, runaway processes, Keep awake) in its preferences, `dev.neednerd.fanmonitor`. Both
 survive updates, reinstalls, **Remove** and deleting the app. Only `uninstall.sh`, for a source install, deletes the
 service's settings.
 

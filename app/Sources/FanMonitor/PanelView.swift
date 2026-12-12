@@ -26,6 +26,9 @@ struct PanelActions {
     var setManual: (Int, ManualTimer) -> Void = { _, _ in }
     var backToProfile: () -> Void = {}
     var setKeepAwake: (Bool) -> Void = { _ in }
+    /// The app's own Keep awake: how long, and its limits.
+    var awakeChoose: (KeepAwake.Choice) -> Void = { _ in }
+    var awakeSet: (KeepAwake.Setting) -> Void = { _ in }
     /// macOS's energy mode for a power source: 0 Automatic, 1 Low Power, 2 High Power.
     var setEnergyMode: (StatusV2.PowerSource, Int) -> Void = { _, _ in }
     var askQuit: (ProcessEntry, QuitSheet.Kind) -> Void = { _, _ in }

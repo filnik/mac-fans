@@ -10,8 +10,8 @@ Start with the [README](../README.md) to install Fan Monitor. Something not work
   Max cooling, sleep and Power Nap, and setting the fans by hand.
 - [Settings](guide/settings.md): the four tabs, General, Fans, Processes and About, every control and its
   default.
-- [What Fan Monitor does on its own](guide/behaviours.md): calls, keeping the Mac awake while it's hot, the energy
-  mode, runaway processes, notifications, updates, donations and problem reports.
+- [What Fan Monitor does on its own](guide/behaviours.md): calls, Keep awake, keeping the Mac awake while it's hot,
+  the energy mode, runaway processes, notifications, updates, donations and problem reports.
 - [The fan service](guide/service.md): first launch and approval, Update, Repair, Remove, and what happens to the fans
   when the service stops.
 - [Which Macs it works on](guide/compatibility.md): what is tested, what is known from research, and the known limits.

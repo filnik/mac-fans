@@ -827,6 +827,28 @@
         }
       }
     },
+    "%lld%%" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld %%"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld %%"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld%%"
+          }
+        }
+      }
+    },
     "1 h" : {
       "comment" : "Range: one hour, abbreviated",
       "localizations" : {
@@ -4025,6 +4047,51 @@
         }
       }
     },
+    "It goes on again on power, until %@." : {
+      "comment" : "A time of day",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Am Netzteil geht es weiter, bis %@ Uhr."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reprend sur secteur, jusqu’à %@."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Riprende con l’alimentatore, fino alle %@."
+          }
+        }
+      }
+    },
+    "It goes on again on power." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Am Netzteil geht es weiter."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reprend sur secteur."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Riprende con l’alimentatore."
+          }
+        }
+      }
+    },
     "It grew by %@ in %lld seconds." : {
       "localizations" : {
         "de" : {
@@ -4207,6 +4274,28 @@
         }
       }
     },
+    "It uses more battery." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es braucht mehr Akku."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il consomme plus de batterie."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Consuma più batteria."
+          }
+        }
+      }
+    },
     "Its memory reached %@, up by %@ in %lld seconds." : {
       "localizations" : {
         "de" : {
@@ -4367,6 +4456,72 @@
         }
       }
     },
+    "Keep awake" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wach halten"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Garder éveillé"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tieni sveglio"
+          }
+        }
+      }
+    },
+    "Keep awake paused: battery at %lld%% or less" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wach halten pausiert: Batterie bei %lld %% oder weniger"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Garder éveillé en pause : batterie à %lld %% ou moins"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tieni sveglio è in pausa: batteria al %lld%% o meno"
+          }
+        }
+      }
+    },
+    "Keep the Mac awake" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac wach halten"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Garder le Mac éveillé"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tieni sveglio il Mac"
+          }
+        }
+      }
+    },
     "Keep the Mac awake while it’s hot" : {
       "localizations" : {
         "de" : {
@@ -4385,6 +4540,73 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tieni sveglio il Mac quando è caldo"
+          }
+        }
+      }
+    },
+    "Keep the display on too" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bildschirm auch eingeschaltet lassen"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Garder aussi l’écran allumé"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tieni acceso anche lo schermo"
+          }
+        }
+      }
+    },
+    "Keeping the Mac awake" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Mac bleibt wach"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le Mac reste éveillé"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il Mac resta sveglio"
+          }
+        }
+      }
+    },
+    "Keeping the Mac awake until %@" : {
+      "comment" : "A time of day",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Mac bleibt bis %@ Uhr wach"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le Mac reste éveillé jusqu’à %@"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il Mac resta sveglio fino alle %@"
           }
         }
       }
@@ -5736,6 +5958,28 @@
         }
       }
     },
+    "On battery, stop at" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Im Batteriebetrieb stoppen bei"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sur batterie, arrêter à"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A batteria, smetti al"
+          }
+        }
+      }
+    },
     "On battery: %@" : {
       "localizations" : {
         "de" : {
@@ -5997,6 +6241,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Solo comandi degli agenti IA"
+          }
+        }
+      }
+    },
+    "Only while I’m the user on screen" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur solange ich der aktive Benutzer bin"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seulement si je suis l’utilisateur à l’écran"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo mentre sono io l’utente sullo schermo"
+          }
+        }
+      }
+    },
+    "Only while the screen is locked" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur bei gesperrtem Bildschirm"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seulement écran verrouillé"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo a schermo bloccato"
+          }
+        }
+      }
+    },
+    "Only while you’re the user on screen." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur solange du der aktive Benutzer bist."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seulement tant que vous êtes l’utilisateur à l’écran."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo mentre sei tu l’utente sullo schermo."
           }
         }
       }
@@ -7756,6 +8066,28 @@
         }
       }
     },
+    "The Mac sleeps as usual, as set in System Settings › Battery." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Mac geht wie gewohnt in den Ruhezustand, wie in Systemeinstellungen › Batterie festgelegt."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le Mac se met en veille comme d’habitude, selon Réglages Système › Batterie."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il Mac va in stop come sempre, come da Impostazioni di Sistema › Batteria."
+          }
+        }
+      }
+    },
     "The average has been below %@ °C for %@. If it stays there, the fans slow down." : {
       "localizations" : {
         "de" : {
@@ -8083,6 +8415,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "La curva interviene quando la media resta a %@ °C o più per due letture di fila."
+          }
+        }
+      }
+    },
+    "The display can turn off." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Bildschirm kann ausgehen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’écran peut s’éteindre."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lo schermo può spegnersi."
+          }
+        }
+      }
+    },
+    "The display stays on, so on battery it drains faster." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Bildschirm bleibt an, daher entlädt sich die Batterie schneller."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’écran reste allumé : sur batterie, il se vide plus vite."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lo schermo resta acceso, quindi a batteria si scarica più in fretta."
+          }
+        }
+      }
+    },
+    "The display stays on." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Bildschirm bleibt an."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’écran reste allumé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lo schermo resta acceso."
           }
         }
       }
@@ -8659,6 +9057,28 @@
         }
       }
     },
+    "Turn Off" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ausschalten"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Désactiver"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disattiva"
+          }
+        }
+      }
+    },
     "Turned off at %@ by max cooling. You can take over again once the chip reads below %@ °C." : {
       "localizations" : {
         "de" : {
@@ -8687,6 +9107,52 @@
         }
       }
     },
+    "Until %@, only while you’re the user on screen." : {
+      "comment" : "A time of day",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bis %@ Uhr, nur solange du der aktive Benutzer bist."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jusqu’à %@, seulement tant que vous êtes l’utilisateur à l’écran."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fino alle %@, solo mentre sei tu l’utente sullo schermo."
+          }
+        }
+      }
+    },
+    "Until %@." : {
+      "comment" : "A time of day",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bis %@ Uhr."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jusqu’à %@."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fino alle %@."
+          }
+        }
+      }
+    },
     "Until I switch back" : {
       "localizations" : {
         "de" : {
@@ -8705,6 +9171,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Finché non torno indietro"
+          }
+        }
+      }
+    },
+    "Until I turn it off" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bis ich es ausschalte"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jusqu’à ce que je le désactive"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Finché non lo disattivo"
           }
         }
       }
@@ -8983,6 +9471,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Finché il chip è caldo, 68 °C o più in media per mezzo minuto, il Mac non va in stop da solo, così le ventole possono continuare a raffreddarlo. Un Mac che va in stop da caldo può finire per riattivarsi e riaddormentarsi di continuo. Lo schermo si spegne comunque, e il Mac torna ad andare in stop come sempre appena si è raffreddato. A batteria, solo sopra il 20% di carica."
+          }
+        }
+      }
+    },
+    "Will keep the Mac awake once you lock the screen." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hält den Mac wach, sobald du den Bildschirm sperrst."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gardera le Mac éveillé dès que vous verrouillerez l’écran."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Terrà sveglio il Mac quando blocchi lo schermo."
+          }
+        }
+      }
+    },
+    "With the lid closed, it sleeps." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bei geschlossenem Deckel geht er in den Ruhezustand."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Écran fermé, il se met en veille."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A coperchio chiuso va in stop."
           }
         }
       }
@@ -9491,6 +10023,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "sopra la curva"
+          }
+        }
+      }
+    },
+    "keepAwake.off" : {
+      "comment" : "Keep awake: not on, as a choice in its menu and in the battery menu",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aus"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Off"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Désactivé"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disattivato"
           }
         }
       }

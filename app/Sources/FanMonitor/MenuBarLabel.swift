@@ -51,21 +51,46 @@ enum MenuBarLabel {
 
     static let warningImage = symbol("exclamationmark.triangle")
 
-    /// The triangle wins; a call waiting in manual mode shows both the hand and the "1". Quiet takes the hand's place.
-    static func image(_ state: MenuBarState, title: NSAttributedString) -> NSImage? {
-        if state.warning { return warningImage }
-        let hand = state.quiet ? signImage(quietSymbol, title) : state.hand ? signImage("hand.raised", title) : nil
-        guard state.badge, let badge = badgeImage else { return hand }
-        guard let hand else { return badge }
-        return sideBySide(hand.isTemplate ? hand.withSymbolConfiguration(.init(paletteColors: [.labelColor])) ?? hand : hand, badge)
+    /// What the item shows after the number, in order: the triangle alone, or the hand or the tortoise, then the cup, then a call's "1".
+    enum Sign: Sendable, Equatable { case warning, hand, quiet, cup, badge }
+
+    nonisolated static func signs(_ state: MenuBarState) -> [Sign] {
+        if state.warning { return [.warning] }
+        var signs: [Sign] = []
+        if state.quiet { signs.append(.quiet) } else if state.hand { signs.append(.hand) }
+        if state.keepAwake { signs.append(.cup) }
+        if state.badge { signs.append(.badge) }
+        return signs
     }
 
-    private static func sideBySide(_ left: NSImage, _ right: NSImage) -> NSImage {
+    /// The cup: Keep awake holds the Mac awake. The symbol Overview has always used for keeping awake.
+    static let cupSymbol = KeepAwake.cup
+
+    /// The triangle wins; a call waiting in manual mode shows both the hand and the "1". Quiet takes the hand's place.
+    static func image(_ state: MenuBarState, title: NSAttributedString) -> NSImage? {
+        let images: [NSImage] = signs(state).compactMap { sign in
+            switch sign {
+            case .warning: warningImage
+            case .hand: signImage("hand.raised", title)
+            case .quiet: signImage(quietSymbol, title)
+            case .cup: signImage(cupSymbol, title)
+            case .badge: badgeImage
+            }
+        }
+        guard images.count > 1 else { return images.first }
+        return sideBySide(images.map { $0.isTemplate ? $0.withSymbolConfiguration(.init(paletteColors: [.labelColor])) ?? $0 : $0 })
+    }
+
+    private static func sideBySide(_ images: [NSImage]) -> NSImage {
         let gap: CGFloat = 3  // CGFloat, not Double: Xcode 26.3's compiler finds the mixed arithmetic below ambiguous
-        let size = NSSize(width: left.size.width + gap + right.size.width, height: max(left.size.height, right.size.height))
+        let width = images.reduce(CGFloat(0)) { $0 + $1.size.width } + gap * CGFloat(images.count - 1)
+        let size = NSSize(width: width, height: images.map(\.size.height).max() ?? 0)
         let image = NSImage(size: size, flipped: false) { _ in
-            left.draw(in: NSRect(origin: NSPoint(x: 0, y: (size.height - left.size.height) / 2), size: left.size))
-            right.draw(in: NSRect(origin: NSPoint(x: left.size.width + gap, y: (size.height - right.size.height) / 2), size: right.size))
+            var x: CGFloat = 0
+            for part in images {
+                part.draw(in: NSRect(origin: NSPoint(x: x, y: (size.height - part.size.height) / 2), size: part.size))
+                x += part.size.width + gap
+            }
             return true
         }
         image.isTemplate = false

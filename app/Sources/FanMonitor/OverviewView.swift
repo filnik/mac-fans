@@ -63,6 +63,11 @@ struct OverviewView: View {
                 Text(sentence).font(.ui(12)).lineSpacing(1.5).foregroundStyle(t.fg2).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 12)
+        case .keepAwakeOn(let until):
+            let snapshot = KeepAwake.Snapshot(state: .on, expires: until)
+            toEnergy(KeepAwake.cup, KeepAwake.Words.holding(snapshot))
+        case .keepAwakeWaiting: toEnergy(KeepAwake.cup, KeepAwake.Words.waiting)
+        case .keepAwakePaused(let floor): toEnergy("battery.25percent", KeepAwake.Words.paused(floor: floor))
         case .holdingHot: toEnergy("cup.and.saucer", String(localized: "Keeping the Mac awake while it’s hot"))
         case .hotBlocked: toEnergy("battery.25percent", String(localized: "Not keeping the Mac awake: battery at 20% or less"))
         }

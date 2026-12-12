@@ -22,8 +22,9 @@ hottest sensor's reading. Its colour says who runs the fans.
 | a red number, or a red **—°** | full speed: **Max cooling**, or the sensors don't answer (**—°**); also **Fans held at maximum** and **No one is driving the fans** |
 | a blue number and a hand | **By hand**: you set the fans |
 | a small tortoise | the fans are quiet, for a call, **Stay Quiet** or **Quiet Fans**, and the energy mode is no higher than Automatic. It takes the hand's place: manual mode waits during quiet |
+| a small cup | **Keep awake** is holding the Mac awake. It comes after the hand or the tortoise and before the red **1**; not while it waits for the screen to lock or is paused on battery. The tooltip and VoiceOver say **Keeping the Mac awake until 14:40**. The hot rule adds no symbol |
 | a red **1** | a browser or a call app uses the microphone, and **During calls** is **Ask**: the panel asks **Quiet the fans until the call ends?**; or a quiet call seems over: **The call seems over** |
-| a triangle | `fancurve` isn't running: the card says who has the fans |
+| a triangle | `fancurve` isn't running: the card says who has the fans. It wins over every other symbol |
 
 The item is redrawn only when what it shows changes. VoiceOver and the tooltip read the same state in words.
 
@@ -78,10 +79,12 @@ From the top:
 
   A card that needs a decision carries its button, such as **Back to Moderate** while you set the fans by hand.
 - **One line under the card.** First, with a triangle, a fan `fancurve` drives that stands still: **Fan 2 isn't
-  turning: fancurve asks for 5,777 rpm** ([what to do](../FAQ.md#a-fan-row-says-not-turning)). Otherwise **Keeping the
-  Mac awake while it's hot**, when [that setting](behaviours.md#keep-the-mac-awake-while-its-hot) is holding off sleep,
-  or **Not keeping the Mac awake: battery at 20% or less**, when it would but the battery is low. These two open the
-  [Energy tab](#energy) when you click them.
+  turning: fancurve asks for 5,777 rpm** ([what to do](../FAQ.md#a-fan-row-says-not-turning)). Otherwise, for
+  [Keep awake](behaviours.md#keep-the-mac-awake), **Keeping the Mac awake until 14:40**, **Will keep the Mac awake once
+  you lock the screen.** or **Keep awake paused: battery at 20% or less**. Otherwise **Keeping the Mac awake while it's
+  hot**, when [that setting](behaviours.md#keep-the-mac-awake-while-its-hot) is holding off sleep, or **Not keeping the
+  Mac awake: battery at 20% or less**, when it would but the battery is low. These open the [Energy tab](#energy) when
+  you click them.
 - **Profile**, with the power source in use and the profile menu: **Apple** under **Apple runs the fans**,
   **Moderate** and **Aggressive** under **fancurve runs the fans**, then **Settings…**, which shows the other power
   source's profile and opens **Settings › Fans**. [Profiles and the curve](fans.md) explains each one.
@@ -112,9 +115,13 @@ A Mac without fans shows **This Mac has no fans** and no fan rows or slider.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../img/energy-dark.png">
-  <img src="../img/energy-light.png" width="400" alt="The Energy tab: the switch Keep the Mac awake while it's hot, on, with its note and an info button, and Energy mode with Automatic for the power adapter and for the battery">
+  <img src="../img/energy-light.png" width="400" alt="The Energy tab: Keep awake set to 1 hour with Turn Off, its caption and four switches and menus, the switch Keep the Mac awake while it's hot, on, with its note and an info button, and Energy mode with Automatic for the power adapter and for the battery">
 </picture>
 
+- **Keep awake**: **Keep the Mac awake** for **15 minutes**, **1 hour**, **2 hours** or **Until I turn it off**, with
+  **Turn Off** beside it while it is on, and under it **Only while the screen is locked**, **Keep the display on
+  too**, **Only while I'm the user on screen** and **On battery, stop at**. It is the app's own and works without the
+  fan service. See [Keep the Mac awake](behaviours.md#keep-the-mac-awake).
 - **Keep the Mac awake while it's hot**, on by default: while the chip is hot the Mac doesn't go to idle sleep, so the
   fans can keep cooling it. The note under the switch says when (**At 68 °C or more**, and on battery above 20%); the
   info button beside it opens the full explanation. At 20% or less on
@@ -123,7 +130,8 @@ A Mac without fans shows **This Mac has no fans** and no fan rows or slider.
 - **Energy mode**: **Automatic**, **Low Power** or **High Power** for the power adapter and for the battery, the same
   setting as in System Settings › Battery. See [energy mode](behaviours.md#energy-mode).
 
-Both need the fan service: without it the controls are dimmed and the note says **Needs fancurve running.**
+The hot rule and Energy mode need the fan service: without it their controls are dimmed and the note says **Needs
+fancurve running.** Keep awake does not.
 
 ## History
 

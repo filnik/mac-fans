@@ -89,6 +89,46 @@ called Safari.
 How long the notification stays on screen, and whether its buttons show without pointing at it, is the alert style
 you chose for Fan Monitor in System Settings › Notifications: **Persistent** keeps it until you answer.
 
+## Keep the Mac awake
+
+The **Energy** tab, **Keep awake**, **Keep the Mac awake**: **Off**, **15 minutes**, **1 hour**, **2 hours** or **Until I
+turn it off**. It is the app's own, in the style of `caffeinate -i`, and it needs no fan service. While it is on, a
+cup shows in the menu bar and the panel's menu says **Turn Off** beside it. The Mac does not go to idle sleep; the
+display can still turn off. Closing the lid still puts the Mac to sleep, and so does choosing Sleep in the Apple menu.
+The fans are not touched: nothing here writes to the SMC. If Fan Monitor quits or crashes, macOS lets go of what it was
+holding by itself.
+
+The limits, in the same group while Keep awake is on:
+
+- **Only while the screen is locked**: it waits (**Will keep the Mac awake once you lock the screen.**) until you lock
+  the screen, and lets go when you unlock. It is off by default.
+- **Keep the display on too**: the display stays on as well, so on battery it drains faster. Hidden while **Only while
+  the screen is locked** is on. It is off by default.
+- **Only while I'm the user on screen**, on by default: with Fast User Switching it pauses while another user's session
+  is on the screen, and goes on when you are back.
+- **On battery, stop at**: **Off**, **10%**, **20%**, **30%** or **50%**, **20%** by default. On battery at that
+  charge or less Keep awake pauses (**Keep awake paused: battery at 20% or less**) and goes on again on power. A
+  desktop Mac has no battery, so this row and the battery sentences are left out there.
+
+Keep awake says that it **uses more battery**; the cost depends on the Mac and on what runs, so there is no
+percentage. **Overview** says what it is doing in one line under the card, which opens the Energy tab: **Keeping the Mac
+awake until 14:40** (or just **Keeping the Mac awake**), **Will keep the Mac awake once you lock the screen.** or **Keep
+awake paused: battery at 20% or less**. It comes after a fan that stands still and before the one about the hot rule.
+
+It ends at the time, at **Turn Off**, or when you choose **Off**. A time lasts a fixed time from when you chose it:
+the clock is read again when the Mac wakes.
+
+**Until I turn it off** is kept: it comes back after the app is updated, quits or crashes, and after the Mac
+restarts, with the limits and **Keep the display on too** as you left them. After a restart it comes back when
+Fan Monitor opens: at login with **Open at login** on (the default in Applications), otherwise the first time you open
+it. A time comes back only for what is left of it, never longer than the time you chose; one that ended stays off. The
+limits apply to what comes back: on battery at or below the limit it starts paused.
+
+A Mac that restarts with the lid open, for example after an overnight update with automatic login, stays awake until
+you turn Keep awake off, with the display on if you chose that. The battery limit and macOS's own low-battery sleep
+stop it on battery; the cup and the line on Overview show that it is on. If you would rather it didn't come back after
+a restart, choose a time, or **Turn Off** before you shut the Mac down.
+
 ## Keep the Mac awake while it's hot
 
 The **Energy** tab, **Keep the Mac awake while it's hot**, on by default.

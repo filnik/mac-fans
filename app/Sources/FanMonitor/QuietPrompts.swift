@@ -41,10 +41,25 @@ enum UserBusy {
         return list.contains { ($0["storeAssertionRecords"] as? [[String: Any]])?.isEmpty == false }
     }
 
-    /// An app keeps the display on: a video call, a presentation, a film.
+    /// An app keeps the display on: a video call, a presentation, a film. Not this app: its own Keep awake may hold it.
     static func displayHeld() -> Bool {
         var raw: Unmanaged<CFDictionary>?
-        guard IOPMCopyAssertionsStatus(&raw) == kIOReturnSuccess, let held = raw?.takeRetainedValue() as? [String: Int] else { return false }
+        guard IOPMCopyAssertionsByProcess(&raw) == kIOReturnSuccess, let held = raw?.takeRetainedValue() as? [NSNumber: [[String: Any]]] else {
+            return false
+        }
+        return displayHeld(byProcess: Dictionary(uniqueKeysWithValues: held.map { ($0.key.int32Value, $0.value) }), except: getpid())
+    }
+
+    /// The assertions of every process but `pid`, as `IOPMCopyAssertionsByProcess` lists them.
+    static func displayHeld(byProcess: [Int32: [[String: Any]]], except pid: Int32) -> Bool {
+        var held: [String: Int] = [:]
+        for (owner, list) in byProcess where owner != pid {
+            for assertion in list {
+                guard let type = assertion[kIOPMAssertionTypeKey as String] as? String,
+                      (assertion[kIOPMAssertionLevelKey as String] as? Int ?? 0) > 0 else { continue }
+                held[type, default: 0] += 1
+            }
+        }
         return displayHeld(held)
     }
 

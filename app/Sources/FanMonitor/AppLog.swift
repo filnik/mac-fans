@@ -20,6 +20,8 @@ enum AppLog {
     static let daemon = Logger(subsystem: subsystem, category: "daemon")
     /// memguard, the other guard: only when what the app sees of it changes.
     static let memguard = Logger(subsystem: subsystem, category: "memguard")
+    /// Keep awake: the choice, its end, a restore at launch and a refused assertion. Fixed codes only.
+    static let awake = Logger(subsystem: subsystem, category: "awake")
     /// Start-up: a second copy that gives way to the one already running, and Open at login.
     static let launch = Logger(subsystem: subsystem, category: "launch")
 }

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The Energy tab: what keeps the Mac awake while it is hot, and macOS's energy mode for each power source.
+/// The Energy tab: Keep awake, what keeps the Mac awake while it is hot, and macOS's energy mode for each power source.
 struct EnergyView: View, SettingsRows {
     let model: PanelModel
     let t: Theme
@@ -20,9 +20,128 @@ struct EnergyView: View, SettingsRows {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
+            keepAwake
             hotRule
                 .zIndex(1)
             energyMode
+        }
+    }
+
+    // MARK: Keep awake, the app's own
+
+    private var keepAwake: some View {
+        let awake = model.awake
+        return section("Keep awake") {
+            keepAwakeRow(awake)
+            if awake.choice != .off {
+                let options = awake.options
+                subRow(String(localized: "Only while the screen is locked"), on: options.onlyLocked) { actions.awakeSet(.onlyLocked(!options.onlyLocked)) }
+                if !options.onlyLocked {
+                    subRow(String(localized: "Keep the display on too"), on: options.display) { actions.awakeSet(.display(!options.display)) }
+                }
+                subRow(String(localized: "Only while I’m the user on screen"), on: options.userOnScreen) { actions.awakeSet(.userOnScreen(!options.userOnScreen)) }
+                if awake.hasBattery { floorRow(options.floor) }
+            }
+        }
+    }
+
+    private func keepAwakeRow(_ awake: KeepAwake.Snapshot) -> some View {
+        let title = String(localized: "Keep the Mac awake")
+        let value = KeepAwake.Words.title(awake.choice)
+        let paused: Bool = if case .paused(.battery) = awake.state { true } else { false }
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Text(title).font(.ui(13)).foregroundStyle(t.fg)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                if awake.choice != .off {
+                    Button { actions.awakeChoose(.off) } label: {
+                        Text("Turn Off").font(.ui(12, .medium)).foregroundStyle(t.fg)
+                            .padding(.horizontal, 10).frame(height: 24)
+                            .background(t.control, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Menu {
+                    ForEach(Array(KeepAwake.Choice.menu.enumerated()), id: \.offset) { _, choice in
+                        if choice == .m15 || choice == .untilOff { Divider() }
+                        Toggle(KeepAwake.Words.title(choice), isOn: Binding(get: { choice == awake.choice }, set: { _ in actions.awakeChoose(choice) }))
+                    }
+                } label: { menuLabel(value) }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .accessibilityLabel(Text(verbatim: "\(title): \(value)"))
+            }
+            .frame(minHeight: 24)
+            if paused {
+                HStack(alignment: .top, spacing: 5) {
+                    Image(systemName: "exclamationmark.triangle").font(.system(size: 10)).foregroundStyle(t.amber).padding(.top, 1)
+                        .accessibilityHidden(true)
+                    Text(KeepAwake.Words.paused(floor: awake.options.floor)).font(.ui(11)).foregroundStyle(t.amber)
+                }
+            }
+            Text(KeepAwake.Words.caption(awake)).font(.ui(11)).lineSpacing(1.5)
+                .foregroundStyle(awake.isOn ? t.manual : t.fg2)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.trailing, 4)
+        }
+        .padding(EdgeInsets(top: 8, leading: 12, bottom: 9, trailing: 8))
+    }
+
+    private func menuLabel(_ text: String) -> some View {
+        HStack(spacing: 6) {
+            Text(text).font(.ui(12, .medium))
+            Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold)).opacity(0.7)
+        }
+        .foregroundStyle(t.fg)
+        .padding(.leading, 9).padding(.trailing, 6)
+        .frame(height: 24)
+        .background(t.control, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .contentShape(Rectangle())
+    }
+
+    private func subRow(_ label: String, on: Bool, flip: @escaping () -> Void) -> some View {
+        VStack(spacing: 0) {
+            t.sep.frame(height: 0.5).padding(.leading, 28)
+            HStack(spacing: 10) {
+                Text(label).font(.ui(13)).foregroundStyle(t.fg).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button(action: flip) {
+                    Capsule().fill(on ? t.manualButton : t.switchOff)
+                        .frame(width: 26, height: 15)
+                        .overlay(alignment: on ? .trailing : .leading) {
+                            Circle().fill(.white).frame(width: 11, height: 11).shadow(color: .black.opacity(0.28), radius: 1, y: 1).padding(2)
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(label)
+                .accessibilityValue(on ? String(localized: "On") : String(localized: "Off"))
+                .accessibilityAddTraits(.isToggle)
+            }
+            .padding(.leading, 28).padding(.trailing, 12)
+            .frame(minHeight: 34)
+        }
+    }
+
+    private func floorRow(_ floor: Int) -> some View {
+        let label = String(localized: "On battery, stop at")
+        let value = KeepAwake.Words.floor(floor)
+        return VStack(spacing: 0) {
+            t.sep.frame(height: 0.5).padding(.leading, 28)
+            HStack(spacing: 10) {
+                Text(label).font(.ui(13)).foregroundStyle(t.fg)
+                Spacer(minLength: 0)
+                Menu {
+                    ForEach(KeepAwake.Options.floors, id: \.self) { percent in
+                        Toggle(KeepAwake.Words.floor(percent), isOn: Binding(get: { percent == floor }, set: { _ in actions.awakeSet(.floor(percent)) }))
+                    }
+                } label: { menuLabel(value) }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .accessibilityLabel(Text(verbatim: "\(label): \(value)"))
+            }
+            .padding(.leading, 28).padding(.trailing, 8)
+            .frame(minHeight: 34)
         }
     }
 

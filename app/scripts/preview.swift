@@ -67,11 +67,11 @@ enum Preview {
     /// `handback`: who has the fans as the SMC reads them, for when no fancurve runs (`nil` changes).
     static func model(
         _ changes: [String: Any]?, _ smc: SMCSample, version: Int = 2, duration: ManualDuration = .untilSwitchBack, quiet: CallQuiet.Phase = .idle,
-        handback: FanHandback.Reading = .init(modes: [0, 0], ftst: 0)
+        handback: FanHandback.Reading = .init(modes: [0, 0], ftst: 0), awake: KeepAwake.Snapshot = KeepAwake.Snapshot()
     ) -> PanelModel {
         PanelModel.make(
             status: changes.flatMap { status($0, version: version) }, smc: smc, fallbackCurve: .standard, now: now, lastDuration: duration,
-            quiet: quiet, handback: handback)
+            quiet: quiet, handback: handback, awake: awake)
     }
 
     // MARK: A week of samples, after the design's own generator
@@ -758,6 +758,27 @@ enum Preview {
         shots.append(Shot(name: "energy-awake-blocked", model: blocked, tab: .energy))
         shots.append(Shot(name: "energy-hot-info", model: working, tab: .energy, preset: PanelPreset(energyInfo: true)))
         shots.append(Shot(name: "energy-hot-off", model: model(["keep_awake": ["enabled": false, "active": false]], sample), tab: .energy))
+        // Keep awake, the app's own: the states of the Energy tab, the Overview line each one says, and the cup in the menu bar.
+        let asleepAt = now.addingTimeInterval(3600)
+        let awakeStates: [(String, KeepAwake.Snapshot, [String: Any])] = [
+            ("on", KeepAwake.Snapshot(choice: .h1, state: .on, expires: asleepAt), [:]),
+            ("until-off", KeepAwake.Snapshot(choice: .untilOff, state: .on), [:]),
+            ("display", KeepAwake.Snapshot(choice: .h1, state: .on, expires: asleepAt, options: .init(display: true)), [:]),
+            ("not-user", KeepAwake.Snapshot(choice: .untilOff, state: .on, options: .init(userOnScreen: false)), [:]),
+            ("waiting", KeepAwake.Snapshot(choice: .untilOff, state: .waiting, options: .init(onlyLocked: true)), [:]),
+            ("paused", KeepAwake.Snapshot(choice: .h1, state: .paused(.battery), expires: asleepAt),
+             ["power_source": "battery", "profile_battery": "moderate"]),
+            ("paused-30", KeepAwake.Snapshot(choice: .untilOff, state: .paused(.battery), options: .init(floor: 30)),
+             ["power_source": "battery", "profile_battery": "moderate"]),
+            ("desktop", KeepAwake.Snapshot(choice: .h1, state: .on, expires: asleepAt, hasBattery: false), [:]),
+            ("desktop-display", KeepAwake.Snapshot(choice: .untilOff, state: .on, options: .init(display: true), hasBattery: false), [:]),
+        ]
+        shots.append(Shot(name: "energy-keep-awake-off", model: working, tab: .energy))
+        for (name, snapshot, changes) in awakeStates {
+            let shown = model(changes, sample, awake: snapshot)
+            shots.append(Shot(name: "energy-keep-awake-\(name)", model: shown, tab: .energy))
+            if ["on", "until-off", "waiting", "paused"].contains(name) { shots.append(Shot(name: "overview-keep-awake-\(name)", model: shown)) }
+        }
         let tenModel = model(["fans": tenFans], smc(tenRpm, manual: true, top: 85))
         var tenRings = Preview.rings
         tenRings.temps5s = tenRings.temps5s.map { record in
@@ -881,6 +902,16 @@ enum Preview {
             return
         }
         write(menuBar(overview.map(\.1.menu)), to: folder.appendingPathComponent("menu-bar.png"))
+        let cupOn = KeepAwake.Snapshot(choice: .h1, state: .on, expires: now.addingTimeInterval(3600))
+        let cups = [
+            model([:], sample, awake: cupOn).menu,
+            model(["average": 88.0, "reading": 89.0], smc([5777, 5777], manual: false, top: 89), awake: cupOn).menu,
+            model(["manual": ["active": true, "percent": 60, "until": NSNull()]], sample, awake: cupOn).menu,
+            model(nil, sample, awake: cupOn).menu,
+            { var state = model([:], sample, quiet: .quiet, awake: cupOn).menu; state.badge = true; return state }(),
+            model([:], sample, awake: KeepAwake.Snapshot(choice: .untilOff, state: .waiting)).menu,
+        ]
+        write(menuBar(cups), to: folder.appendingPathComponent("menu-bar-keep-awake.png"))
         var manualAsking = asking.menu
         manualAsking.hand = true
         manualAsking.tone = .blue
@@ -928,7 +959,8 @@ enum Preview {
         }
         let panels: [(String, PanelView)] = [
             ("overview", panel(working)),
-            ("energy", panel(working, .energy)),
+            ("energy", panel(model([:], smc([4012, 3994], manual: true, top: 85.0), awake: KeepAwake.Snapshot(
+                choice: .h1, state: .on, expires: now.addingTimeInterval(3600))), .energy)),
             ("history", panel(working, .history, week)),
             ("processes", panel(working, .processes, overTime)),
             ("overview-by-hand", panel(manual)),
@@ -1173,6 +1205,7 @@ enum Preview {
                 let title = MenuBarLabel.title(state, dark: dark, plain: text)
                 var image = MenuBarLabel.image(state, title: title)
                 if state.warning { image = MenuBarLabel.warningImage?.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [text])) }
+                else if image?.isTemplate == true { image = image?.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [text])) }
                 let imageWidth = image.map { 13 * $0.size.width / max($0.size.height, 1) } ?? 0
                 let width = title.size().width + (image == nil ? 0 : imageWidth + 4)
                 let x = cell.width * Double(column) + (cell.width - width) / 2

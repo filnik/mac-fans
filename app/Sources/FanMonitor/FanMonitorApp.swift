@@ -360,5 +360,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         savePanel.makeKey()
     }
 
+    func applicationWillTerminate(_ notification: Notification) { store.shutdown() }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }

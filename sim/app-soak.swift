@@ -80,6 +80,9 @@ struct AppSoak {
         let store = MonitorStore(sample: { _ in Samples.smc(manual: false) }, detector: audio, client: client, defaults: defaults,
                                  handback: { FanHandback.Reading(modes: [0, 0], ftst: 0) })
         let controller = GuardController(defaults: defaults, worker: GuardWorker(makeSampler: mySampler))
+        // Keep awake on a fake Mac, and the real backend's observers without an assertion: nothing may be left after each cycle.
+        let fakeMac = FakeAwakeBackend(), realMac = KeepAwake.LiveBackend()
+        let awake = KeepAwake.Controller(backend: fakeMac, defaults: defaults)
         let sparkle = SparkleController()
         sparkle.start()
         precondition(!sparkle.settings.available)
@@ -118,6 +121,21 @@ struct AppSoak {
                 try await client.command("auto")
                 announceAvailability(unstarted.updater)
                 controller.set(.warnAll, false)
+            }
+            if tick % 32 == 0 {
+                awake.choose(.h1)
+                awake.set(.display(true))
+                fakeMac.reading = KeepAwake.Reading(locked: tick % 64 == 0, onBattery: true, percent: tick % 128 == 0 ? 10 : 80)
+                fakeMac.send()
+                awake.choose(.untilOff)
+                awake.shutdown()
+                awake.choose(.off)
+                precondition(fakeMac.clean)
+                realMac.start {}
+                realMac.arm(at: Date.now.addingTimeInterval(60))
+                realMac.stop()
+                realMac.arm(at: nil)
+                precondition(realMac.handles.observing == 0 && realMac.handles.assertionsHeld == 0)
             }
             clock = Double(tick)
             if tick % 128 == 0 { microphone.change?(.use(MicrophoneUse(app: "Fixture"))) }

@@ -65,6 +65,8 @@ final class MonitorStore {
         heldBefore: defaults.bool(forKey: Self.heldKey),
         persistHeld: { [defaults] in defaults.set($0, forKey: Self.heldKey) },
         perform: { [weak self] in self?.perform($0) })
+    /// Keep awake, the app's own. Its observers and assertions exist only while it is on.
+    let awake: KeepAwake.Controller
     /// Whether the quiet was held until it was turned off (Stay Quiet, Quiet Fans with no call) when the app last ran.
     static let heldKey = "quietHeld"
     /// Commands go to fancurve one at a time, in the order they were sent: the exchange itself runs off the main thread.
@@ -85,8 +87,10 @@ final class MonitorStore {
          detector: any CallDetecting = MicrophoneWatcher(), rings: any MonitorRings = RingReader(),
          client: DaemonClient = DaemonClient(), defaults: UserDefaults = .standard,
          loadStatus: @escaping (Date, Date?) -> FancurveStatus? = { FancurveStatus.load(now: $0, wokeAt: $1) },
-         handback: @escaping @Sendable () async -> FanHandback.Reading = MonitorStore.readHandback) {
+         handback: @escaping @Sendable () async -> FanHandback.Reading = MonitorStore.readHandback,
+         awake backend: any KeepAwake.Backend = KeepAwake.LiveBackend()) {
         self.defaults = defaults
+        awake = KeepAwake.Controller(backend: backend, defaults: defaults)
         notifier = EventNotifier(notified: defaults.object(forKey: EventNotifier.defaultsKey) as? Int)
         self.client = client
         self.loadStatus = loadStatus
@@ -116,6 +120,8 @@ final class MonitorStore {
             },
             backToProfile: { [weak self] in self?.send(DaemonClient.auto) },
             setKeepAwake: { [weak self] on in self?.send(DaemonClient.keepAwake(on)) },
+            awakeChoose: { [weak self] in self?.awake.choose($0) },
+            awakeSet: { [weak self] in self?.awake.set($0) },
             setEnergyMode: { [weak self] source, mode in self?.send(DaemonClient.energyMode(source, mode)) },
             askQuit: { [weak self] process, kind in self?.ask(process, kind) },
             answer: { [weak self] sheet, action in self?.answer(sheet, action) },
@@ -184,6 +190,8 @@ final class MonitorStore {
     }
 
     func start() {
+        awake.onChange = { [weak self] in self?.publish(.now) }
+        awake.restore()
         calls.onChange = { [weak self] in self?.publish(.now) }
         calls.start()
         // A panel change can wake the sleeping loop. A read already in flight observes it on return.
@@ -209,6 +217,7 @@ final class MonitorStore {
     /// The Mac woke: read the status at once. Until fancurve's first cycle the file is the one from before the sleep,
     /// which counts as fancurve waking for `FancurveStatus.wakeGrace`, not as fancurve stopped.
     func didWake(now: Date = .now) {
+        awake.reevaluate()
         wokeAt = runningAtSleep ?? (status != nil) ? now : nil
         runningAtSleep = nil
         lastSample = .distantPast
@@ -216,6 +225,9 @@ final class MonitorStore {
     }
 
     func willSleep() { runningAtSleep = status != nil }
+
+    /// The app quits: Keep awake lets go of every assertion and observer. Its choice stays saved.
+    func shutdown() { awake.shutdown() }
 
     func setPanelOpen(_ open: Bool) {
         guard open != panelOpen else { return }
@@ -267,7 +279,7 @@ final class MonitorStore {
         if status?.isSafetyMaximum != true { manualEnded = nil }
         model = PanelModel.make(
             status: status, smc: smc, fallbackCurve: curve, now: now, manualEnded: manualEnded, lastDuration: lastDuration,
-            call: calls.card, calls: calls.setting, quiet: calls.machine.phase, handback: handbackNow)
+            call: calls.card, calls: calls.setting, quiet: calls.machine.phase, handback: handbackNow, awake: awake.snapshot)
         onChange?()
     }
 

@@ -51,9 +51,9 @@ Where each choice is kept matters when you update or remove the app: the service
   [Profiles and the curve](fans.md) explains each profile. A profile sets the temperatures, the same on every Mac;
   its speeds follow each fan's limits ([each fan's speeds](fans.md#each-fans-speeds)).
 
-**Keep the Mac awake while it's hot** and **Energy mode** are in the panel's **Energy** tab, not in Settings: see
-[the Energy tab](menu-bar-and-panel.md#energy), [keep awake](behaviours.md#keep-the-mac-awake-while-its-hot) and
-[energy mode](behaviours.md#energy-mode).
+**Keep awake**, **Keep the Mac awake while it's hot** and **Energy mode** are in the panel's **Energy** tab, not in
+Settings: see [the Energy tab](menu-bar-and-panel.md#energy), [Keep the Mac awake](behaviours.md#keep-the-mac-awake),
+[the hot rule](behaviours.md#keep-the-mac-awake-while-its-hot) and [energy mode](behaviours.md#energy-mode).
 
 ## Processes
 
