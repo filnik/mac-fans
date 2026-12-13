@@ -72,7 +72,10 @@ at work, done, or nobody to name, on a cool chip and after a profile change (plu
 the one-hour format and keep-awake on battery), and the selected energy mode across calls, source changes, refusals, external edits and restarts,
 also on a Mac without High Power, whose fake `pmset` has only `lowpowermode`.
 A five-second hang checks fan and socket progress. Further scenarios exercise migration from older settings and
-history files, interruption during ring migration, and fan-first handback on SIGTERM. `install.sh`'s check of the
+history files, interruption during ring migration, and fan-first handback on SIGTERM. `lid` reads the lid, the
+battery, the console user and the boot session from fakes, and checks the verified sleep and L3's record; `dev` builds
+the daemon with `-DDEV_PROBES` and runs its commands (root and the trusted app only) and the lid ladder, with no SMC
+write. `install.sh`'s check of the
 folders on the way to the programs runs on temporary folders and on the real `/usr/local/libexec`. The `fans` program
 runs on the same fake SMC. The slowest stop (ten fans that don't answer) is measured and compared with the time
 launchd allows in the two plists. Last, `uninstall.sh` itself runs on a fake disk with a fake `launchctl`, `pmset`
@@ -91,6 +94,9 @@ Run `./check.sh` before committing. Enable the included pre-commit hook once per
 A finding names the file, line and kind. Append `leak-guard: allow` and a short reason on the same line for
 a reviewed false positive. Sensitive filenames are always reported. Add private literal strings, one per line,
 to `.git/info/leak-patterns`. The guard also uses Gitleaks when installed.
+
+Every run also builds the release daemon and fails if it holds the dev build's commands or paths (`-DDEV_PROBES`,
+`scripts/dev-daemon.sh`, see `PROTOCOL.md`, "The dev build").
 
 `./check.sh --all` also scans the working files a commit could hold (tracked, or untracked and not ignored) and
 patches on every local Git ref. Files Git ignores, such as build output, are not read: a forced add puts one in

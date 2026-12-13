@@ -623,6 +623,212 @@ int awake_step(Awake *a, int allowed, int avg_ok, float avg, double now) {
   return a->active;
 }
 
+// --- The lid closed: the ladder and the guard --------------------------------------------------------------------
+// "Stay awake on power" with the lid closed (lid_step) and the guard for a closed Mac that another app keeps awake
+// (guard_step), as pure decisions. The release daemon only reads and publishes their inputs: the actions come with
+// phases 4 and 5 of the Energy plan. The dev build (DEV_PROBES) runs them on the real readings.
+// They only ever make the fans louder (lid_profile, lid_act): Max cooling and failed sensors keep their maximum.
+enum { LID_UNKNOWN = -1, LID_OPEN, LID_CLOSED };
+enum { LID_L0, LID_L1, LID_L2, LID_L3 };
+enum { LID_ACT_NONE, LID_ACT_LOW_POWER, LID_ACT_SLEEP, LID_ACT_SHUTDOWN, LID_ACT_RESTORE };
+enum { BATT_EVERY = 10 };  // seconds between battery readings
+enum { LID_L1_AVG_S = 60, LID_L1_FAN_S = 120, LID_L2_TRIP_S = 60, LID_L2_FAN_S = 300, LID_L2_FROM_L1_S = 600, LID_L3_MAX_S = 180 };
+// °C. The battery limits are fixed, never settings; each counts on two readings BATT_EVERY s apart (BattPair).
+typedef struct {
+  float arm_chip, arm_batt, l1_avg, l1_batt, l1_fan_chip, l2_trip, l2_spike, l2_batt, l2_fan_chip, l3_batt, l3_rising;
+} LidLimits;
+// trip: the threshold chosen for L2 (80, 85 or 90). test: owner test R6's limits ("dev thresholds test").
+LidLimits lid_limits(int trip, int test) {
+  LidLimits l = {80, 38, 85, 40, 80, (float)trip, 100, 45, 85, 55, 50};
+  if (test) { l.l1_batt = 30; l.l2_batt = 31; l.l2_trip = 60; l.l3_batt = 32; l.l3_rising = 32; }
+  return l;
+}
+// The last two battery readings: a limit counts once both reach it. A reading that is not plausible starts over.
+typedef struct { float last, prev; int n; } BattPair;
+void batt_push(BattPair *b, int ok, float v) {
+  if (!ok) { b->n = 0; return; }
+  b->prev = b->last; b->last = v;
+  if (b->n < 2) b->n++;
+}
+int batt_over(const BattPair *b, float limit) { return b->n == 2 && b->prev >= limit && b->last >= limit; }
+int batt_rising(const BattPair *b) { return b->n == 2 && b->last > b->prev; }
+// Seconds cond has held without a break, -1 when it does not hold; *since keeps when it started (0 = it does not hold).
+static double lasting(double *since, int cond, double now) {
+  if (!cond) { *since = 0; return -1; }
+  if (*since == 0) *since = now;
+  return now - *since;
+}
+
+// One cycle's readings. lease: the app's lease is alive; console: its user is the console user. sleep_disabled and
+// batt as read (-1, BATT_ODD: not readable). batt_new: the battery was read in this cycle. marker: the boot marker of
+// mechanism A is written (1 under mechanism B). sleep_l3: the sleep path is ready for L3 (sleep_l3_ready). sleep_asking:
+// a sleep try is under way (sleep_asking); none at L2 with the lid closed (it went through and the Mac woke still closed,
+// sleep_went): the ladder asks again.
+typedef struct {
+  double now;
+  int lid, enabled, on_ac, lease, console, sleep_disabled, marker;
+  int chip_ok, avg_ok, sensors_failed, max_cooling, fans_max;
+  float chip, avg;  // this cycle's hottest reading and the moving average
+  int batt, batt_new;
+  float batt_c;
+  int sleep_l3, sleep_asking;
+} LidIn;
+// armed: with the lid open, everything is there to stay awake once it closes. regime: the lid closed while armed.
+// latched: L2 fired; nothing arms again until the lid opens. reason: why the last level came (an English code).
+typedef struct {
+  int armed, regime, level, latched, spikes;
+  const char *reason;
+  double avg_since, trip_since, fans_since, maxc_since, l1_at;
+  BattPair b;
+} Lid;
+// The ladder, once per cycle: the action to take now (LID_ACT_*), only when the level changes. L1 Low Power, L2 sleep
+// (fans at maximum until it sleeps, lid_hold_max), L3 /sbin/shutdown, only after the sleep path failed.
+int lid_step(Lid *s, const LidIn *in, const LidLimits *l) {
+  double now = in->now;
+  if (in->batt_new) batt_push(&s->b, in->batt == BATT_OK, in->batt_c);
+  if (in->lid == LID_OPEN) {
+    int was = s->level > LID_L0 || s->latched;
+    s->regime = s->latched = s->spikes = 0; s->level = LID_L0; s->reason = NULL;
+    s->avg_since = s->trip_since = s->fans_since = s->maxc_since = s->l1_at = 0;
+    s->armed = in->enabled && in->on_ac && in->lease && in->console && in->sleep_disabled == 0 && in->marker &&
+               in->chip_ok && in->avg_ok && !in->sensors_failed && in->batt == BATT_OK && in->avg < l->arm_chip &&
+               in->batt_c < l->arm_batt;
+    return was ? LID_ACT_RESTORE : LID_ACT_NONE;
+  }
+  if (!s->regime && (!s->armed || in->lid == LID_UNKNOWN)) { s->armed = 0; return LID_ACT_NONE; }  // macOS decides
+  s->regime = 1;
+  int lost = in->lid == LID_UNKNOWN || !in->chip_ok || in->sensors_failed || in->batt != BATT_OK || in->sleep_disabled < 0;
+  int hot = in->avg_ok && in->avg >= l->l1_avg, over = in->avg_ok && in->avg >= l->l2_trip;
+  double avg_s = lasting(&s->avg_since, hot, now), trip_s = lasting(&s->trip_since, over, now);
+  double fans_s = lasting(&s->fans_since, in->fans_max, now), maxc_s = lasting(&s->maxc_since, in->max_cooling, now);
+  s->spikes = in->chip_ok && in->chip >= l->l2_spike ? s->spikes + 1 : 0;
+  if (s->level >= LID_L2) {
+    if (s->level == LID_L2 && in->lid == LID_CLOSED && !in->sleep_asking) return LID_ACT_SLEEP;
+    if (s->level > LID_L2 || !in->sleep_l3) return LID_ACT_NONE;
+    const char *r = batt_over(&s->b, l->l3_batt) ? "battery" : batt_over(&s->b, l->l3_rising) && batt_rising(&s->b) ? "battery_rising"
+                    : maxc_s >= LID_L3_MAX_S ? "max_cooling" : NULL;
+    if (!r) return LID_ACT_NONE;
+    s->level = LID_L3; s->reason = r;
+    return LID_ACT_SHUTDOWN;
+  }
+  const char *r = in->lid == LID_UNKNOWN ? "lid_unknown" : lost ? "reading_lost" : !in->enabled ? "turned_off"
+                  : !in->on_ac ? "unplugged" : !in->lease ? "lease_expired" : !in->console ? "console_left"
+                  : in->sleep_disabled ? "sleep_disabled" : in->max_cooling ? "max_cooling" : s->spikes >= 2 ? "spike"
+                  : trip_s >= LID_L2_TRIP_S ? "trip" : batt_over(&s->b, l->l2_batt) ? "battery"
+                  : fans_s >= LID_L2_FAN_S && in->avg_ok && in->avg >= l->l2_fan_chip ? "fans_at_max"
+                  : s->level == LID_L1 && now - s->l1_at >= LID_L2_FROM_L1_S ? "l1_too_long" : NULL;
+  if (r) { s->level = LID_L2; s->latched = 1; s->reason = r; return LID_ACT_SLEEP; }
+  if (s->level == LID_L1) return LID_ACT_NONE;
+  r = avg_s >= LID_L1_AVG_S ? "average" : batt_over(&s->b, l->l1_batt) ? "battery"
+      : fans_s >= LID_L1_FAN_S && in->avg_ok && in->avg >= l->l1_fan_chip ? "fans_at_max" : NULL;
+  if (!r) return LID_ACT_NONE;
+  s->level = LID_L1; s->l1_at = now; s->reason = r;
+  return LID_ACT_LOW_POWER;
+}
+// From L2 until the Mac sleeps, with the lid not known open: the fans at their maximum.
+int lid_hold_max(const Lid *s, int lid) { return s->level >= LID_L2 && lid != LID_OPEN; }
+// D6: in the regime the heat rule lets go only without an external display (external_display: in doubt, none).
+int lid_heat_released(const Lid *s, int lid, int external) { return s->regime && lid == LID_CLOSED && !external; }
+// In the regime Apple and Moderate run the aggressive curve.
+int lid_profile(int profile, int regime) { return regime && (profile == P_APPLE || profile == P_MODERATE) ? P_AGGRESSIVE : profile; }
+// After decide(), which gets the regime as it gets DarkWake (manual and quiet suspended): it only raises, to ACT_MAX.
+int lid_act(int act, int hold_max) { return hold_max ? ACT_MAX : act; }
+// The mode Low Power replaced comes back with the lid open and normal temperatures (decision 4).
+int lid_restore_due(int lid, int avg_ok, float avg, int batt, float batt_c) {
+  return lid == LID_OPEN && avg_ok && avg < 80 && (batt == BATT_NONE || (batt == BATT_OK && batt_c < 38));
+}
+
+// The verified sleep path: IOPMSleepSystem, then the Mac must be asleep within SLEEP_VERIFY s, or it asks again. After
+// SLEEP_THERMAL_AFTER s a sleep for heat asks with the reason "Dark Wake Thermal Emergency". Two failures within
+// SLEEP_FAIL_WINDOW s, or one not permitted, make L3 possible (sleep_l3_ready).
+enum { SLEEP_VERIFY = 15, SLEEP_THERMAL_AFTER = 90, SLEEP_FAIL_WINDOW = 90 };
+enum { SLEEP_NONE, SLEEP_NORMAL, SLEEP_THERMAL };
+enum { SLEEP_ACCEPTED, SLEEP_REFUSED, SLEEP_NOT_PERMITTED };
+typedef struct { double first, last, failed; int heat, pending, tries, fails, ready; } SleepTry;
+void sleep_start(SleepTry *t, int heat, double now) { *t = (SleepTry){.first = now, .heat = heat}; }
+static void sleep_fail(SleepTry *t, double now) {
+  if (t->failed > 0 && now - t->failed <= SLEEP_FAIL_WINDOW) t->ready = 1;
+  t->failed = now; t->fails++;
+}
+// Whether to ask now, and how (SLEEP_*). first = 0: no sleep is wanted.
+int sleep_due(SleepTry *t, double now) {
+  if (t->first == 0 || (t->last > 0 && now - t->last < SLEEP_VERIFY)) return SLEEP_NONE;
+  if (t->pending) { t->pending = 0; sleep_fail(t, now); }  // accepted, and still awake SLEEP_VERIFY s later
+  t->last = now; t->tries++;
+  return t->heat && now - t->first >= SLEEP_THERMAL_AFTER ? SLEEP_THERMAL : SLEEP_NORMAL;
+}
+void sleep_returned(SleepTry *t, int result, double now) {
+  if (result == SLEEP_ACCEPTED) { t->pending = 1; return; }
+  if (result == SLEEP_NOT_PERMITTED) t->ready = 1;
+  sleep_fail(t, now);
+}
+int sleep_l3_ready(const SleepTry *t) { return t->ready; }
+int sleep_asking(const SleepTry *t) { return t->first != 0; }
+// The Mac is going to sleep: the try is over. At wake, still closed at L2, the ladder starts a new one (lid_step).
+void sleep_went(SleepTry *t) { *t = (SleepTry){0}; }
+
+// The guard (S14): the lid closed, the Mac awake because of another app (others), no external display. It asks at
+// GUARD_ASK_AVG for 60 s or at the battery's L1 limit; GUARD_ASK_S s later, unanswered, Low Power (with notifications
+// off no question goes out, and Low Power comes all the same); sleep at GUARD_SLEEP_AVG or the battery's L2 limit, or
+// on the answer "sleep"; L3 as the ladder's. "Keep" holds it until the lid opens, but the battery limits always count.
+// A lid that cannot be read is not closed: the guard does not act.
+enum { GUARD_NONE, GUARD_ASK, GUARD_LOW_POWER, GUARD_SLEEP, GUARD_SHUTDOWN };
+enum { ANSWER_NONE, ANSWER_KEEP, ANSWER_SLEEP };
+enum { GUARD_ASK_S = 20, GUARD_HOT_S = 60 };
+static const float GUARD_ASK_AVG = 85, GUARD_SLEEP_AVG = 90;
+typedef struct {
+  double now;
+  int lid, others, external, enabled, notify, answer, avg_ok, batt, batt_new, max_cooling, sleep_l3, sleep_asking;
+  float avg, batt_c;
+} GuardIn;
+// acted: GUARD_* reached in this closing of the lid; held: the answer was "keep".
+typedef struct { int acted, held; double asking_since, hot_since, maxc_since; const char *reason; BattPair b; } Guard;
+int guard_step(Guard *g, const GuardIn *in, const LidLimits *l) {
+  double now = in->now;
+  if (in->batt_new) batt_push(&g->b, in->batt == BATT_OK, in->batt_c);
+  if (in->lid == LID_OPEN) g->held = g->acted = 0;
+  if (!in->enabled || in->lid != LID_CLOSED || !in->others || in->external) {
+    g->asking_since = g->hot_since = g->maxc_since = 0;
+    if (g->acted < GUARD_LOW_POWER) g->acted = 0;
+    return GUARD_NONE;
+  }
+  double hot_s = lasting(&g->hot_since, in->avg_ok && in->avg >= GUARD_ASK_AVG, now);
+  double maxc_s = lasting(&g->maxc_since, in->max_cooling, now);
+  if (g->acted >= GUARD_SLEEP) {
+    if (g->acted == GUARD_SLEEP && !in->sleep_asking) return GUARD_SLEEP;  // as the ladder: woke still closed, asks again
+    if (g->acted > GUARD_SLEEP || !in->sleep_l3) return GUARD_NONE;
+    const char *r = batt_over(&g->b, l->l3_batt) ? "battery" : batt_over(&g->b, l->l3_rising) && batt_rising(&g->b) ? "battery_rising"
+                    : !g->held && maxc_s >= LID_L3_MAX_S ? "max_cooling" : NULL;
+    if (!r) return GUARD_NONE;
+    g->acted = GUARD_SHUTDOWN; g->reason = r;
+    return GUARD_SHUTDOWN;
+  }
+  int asked = g->acted == GUARD_ASK || g->acted == GUARD_LOW_POWER;
+  if (asked && in->answer == ANSWER_KEEP) { g->held = 1; g->asking_since = 0; }
+  const char *r = batt_over(&g->b, l->l2_batt) ? "battery" : g->held ? NULL : asked && in->answer == ANSWER_SLEEP ? "answer"
+                  : in->avg_ok && in->avg >= GUARD_SLEEP_AVG ? "average" : NULL;
+  if (r) { g->acted = GUARD_SLEEP; g->asking_since = 0; g->reason = r; return GUARD_SLEEP; }
+  if (g->held) return GUARD_NONE;
+  if (g->acted == GUARD_ASK && now - g->asking_since >= GUARD_ASK_S) { g->acted = GUARD_LOW_POWER; return GUARD_LOW_POWER; }
+  if (g->acted) return GUARD_NONE;
+  r = hot_s >= GUARD_HOT_S ? "average" : batt_over(&g->b, l->l1_batt) ? "battery" : NULL;
+  if (!r) return GUARD_NONE;
+  g->acted = GUARD_ASK; g->asking_since = now; g->reason = r;
+  return in->notify ? GUARD_ASK : GUARD_NONE;
+}
+
+// The record L3 leaves before /sbin/shutdown, for the notification after the next login: one text line of exactly
+// L3_RECORD bytes, "shutdown <unix seconds> <reason>", padded with spaces, '\n' last, no NUL. The file is overwritten.
+enum { L3_RECORD = 128 };
+void l3_record(char out[L3_RECORD], long long when, const char *reason) {
+  int n = snprintf(out, L3_RECORD, "shutdown %lld ", when);
+  if (n < 0 || n >= L3_RECORD) n = 0;
+  for (const char *p = reason; p && *p && n < L3_RECORD - 1; p++)
+    out[n++] = (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') ? *p : '_';
+  memset(out + n, ' ', (size_t)(L3_RECORD - 1 - n));
+  out[L3_RECORD - 1] = '\n';
+}
+
 // --- Settings and power mode ---------------------------------------------------------------------------------------
 // Index 0 = charger, 1 = battery.
 // A saved mode belongs to a call. A user choice belongs to macOS once confirmed.
@@ -630,7 +836,12 @@ int awake_step(Awake *a, int allowed, int avg_ok, float avg, double now) {
 // call_powermode: the mode the call holds on a source whose saved mode it keeps (0 or 1, -1 none), written before
 // pmset is: after a restart quiet's Low Power is not taken for somebody's choice.
 typedef struct { int profile[2], keep_awake, saved_powermode[2], user_powermode[2], pending[2], call_powermode[2]; } Settings;
-static const Settings SETTINGS_DEFAULT = {{P_MODERATE, P_MODERATE}, 1, {-1, -1}, {-1, -1}, {0, 0}, {-1, -1}};
+#ifdef DEV_PROBES
+enum { KEEP_AWAKE_DEFAULT = 0 };  // the dev build: the heat rule off, not to confuse the owner's tests
+#else
+enum { KEEP_AWAKE_DEFAULT = 1 };
+#endif
+static const Settings SETTINGS_DEFAULT = {{P_MODERATE, P_MODERATE}, KEEP_AWAKE_DEFAULT, {-1, -1}, {-1, -1}, {0, 0}, {-1, -1}};
 
 static void settings_set(Settings *s, const char *key, const char *val, int legacy[2]) {
   int src = !strcmp(key, "profile_battery") || !strcmp(key, "saved_powermode_battery") || !strcmp(key, "user_powermode_battery") ||
@@ -762,8 +973,14 @@ static int planned_mode(const Settings *set, int i, int call, int cur, int low, 
 // One ASCII line per connection, at most REQ_MAX bytes including the newline. Anything that is not exactly an
 // expected command is refused: whoever writes here can be any process on the Mac.
 enum { REQ_MAX = 256 };
+#ifdef DEV_PROBES
+enum { CMD_PROFILE, CMD_MANUAL, CMD_AUTO, CMD_KEEP_AWAKE, CMD_PROCS, CMD_QUIET, CMD_ENERGY, CMD_DEV };
+enum { TOK_MAX = 4 };
+#else
 enum { CMD_PROFILE, CMD_MANUAL, CMD_AUTO, CMD_KEEP_AWAKE, CMD_PROCS, CMD_QUIET, CMD_ENERGY };
-// source: 0 charger, 1 battery, 2 both ("energy-mode all"); mode: the powermode of "energy-mode".
+enum { TOK_MAX = 3 };
+#endif
+// source: 0 charger, 1 battery, 2 both ("energy-mode all"), or the dev command (DEV_*); mode: the powermode of "energy-mode".
 typedef struct { int kind, source, profile, percent, seconds, on, mode; } Command;
 
 // From the bytes received so far: 1 = complete line, *n long without the newline; 0 = more needed; -1 = refuse
@@ -789,10 +1006,30 @@ static int parse_uint(const char *s, int max, int *out) {
   return 0;
 }
 
+#ifdef DEV_PROBES
+// The dev build's commands (PROTOCOL.md, "The dev build"): "dev lid ac N|off", "dev sleep [emergency]", and the switches
+// below, with on = their second word. 0 if fine.
+enum { DEV_LID, DEV_SLEEP, DEV_THRESHOLDS, DEV_REFUSED, DEV_L3 };
+static int dev_parse(char **t, int n, Command *c) {
+  static const char *const two[][3] = {{"thresholds", "normal", "test"}, {"sleep-refused", "off", "on"}, {"l3", "log", "real"}};
+  if (n == 3 && !strcmp(t[0], "lid") && !strcmp(t[1], "ac")) {
+    c->source = DEV_LID;
+    return strcmp(t[2], "off") && (parse_uint(t[2], 86400, &c->seconds) || !c->seconds);
+  }
+  if (n >= 1 && n <= 2 && !strcmp(t[0], "sleep")) { c->source = DEV_SLEEP; c->on = n == 2; return n == 2 && strcmp(t[1], "emergency"); }
+  for (int i = 0; n == 2 && i < 3; i++)
+    if (!strcmp(t[0], two[i][0]) && (!strcmp(t[1], two[i][1]) || !strcmp(t[1], two[i][2]))) {
+      c->source = DEV_THRESHOLDS + i; c->on = !strcmp(t[1], two[i][2]);
+      return 0;
+    }
+  return -1;
+}
+#endif
+
 // The line (without newline) into a command. NULL if fine, otherwise the reason for refusing. Words separated by a
 // single space, no spaces at the start or end, printable ASCII only.
 const char *parse_command(const char *line, size_t len, Command *c) {
-  char buf[REQ_MAX], *tok[3];
+  char buf[REQ_MAX], *tok[TOK_MAX];
   int n = 0;
   if (len >= REQ_MAX) return "too long";
   for (size_t i = 0; i < len; i++) if ((unsigned char)line[i] < 0x20 || (unsigned char)line[i] > 0x7e) return "malformed";
@@ -800,7 +1037,7 @@ const char *parse_command(const char *line, size_t len, Command *c) {
   tok[n++] = buf;
   for (char *p = buf; *p; p++)
     if (*p == ' ') {
-      if (n == 3) return "malformed";
+      if (n == TOK_MAX) return "malformed";
       *p = 0; tok[n++] = p + 1;
     }
   for (int i = 0; i < n; i++) if (!*tok[i]) return "malformed";
@@ -830,6 +1067,11 @@ const char *parse_command(const char *line, size_t len, Command *c) {
   } else if (!strcmp(tok[0], "auto") || !strcmp(tok[0], "procs")) {
     if (n != 1) return "malformed";
     c->kind = tok[0][0] == 'a' ? CMD_AUTO : CMD_PROCS;
+#ifdef DEV_PROBES
+  } else if (!strcmp(tok[0], "dev")) {
+    if (dev_parse(tok + 1, n - 1, c)) return "bad value";
+    c->kind = CMD_DEV;
+#endif
   } else return "unknown command";
   return NULL;
 }
@@ -1294,6 +1536,8 @@ typedef struct {
   int fans_by;           // BY_*: who has the fans while fancurve does not drive the ones it would
   double fans_by_until;  // BY_MACOS: Unix time the pause ends (take.until); 0: not known
   unsigned nobody;       // BY_NOBODY: the fans nobody drives, one bit each (unheld)
+  int batt; float batt_c;  // the battery's temperature (BATT_*): published only when BATT_OK
+  int lid_shown, lid, causes_sleep, sleep_disabled;  // lid_shown: the Mac has a lid; the others 1, 0 or -1 not readable
 } Status;
 
 // What level asks of fan f in the state: the curve's rpm on that fan's limits (level_rpm), as apply writes it. NAN for
@@ -1310,9 +1554,10 @@ static float status_fan0(const Status *st, const Curve *c, int level) {
   return isnan(v) ? c->rpm[level] : v;
 }
 
+static const char *json_tri(int v) { return v < 0 ? "null" : v ? "true" : "false"; }
 // Returns the length, -1 if buf is too small. write_status gives it 4 KB: the longest status, ten fans not turning, in
-// error and driven by nobody, with five-digit levels (rpm_fans) and a responsible process whose name is all escapes, is 2423 bytes
-// (test: "the longest status", which allows 2600). A fan with no_limits is shorter: null levels. On a Mac without fans (nfans = 0) no curve is in charge: "curve"
+// error and driven by nobody, with five-digit levels (rpm_fans), a responsible process whose name is all escapes, the
+// battery and the lid, is 2510 bytes (test: "the longest status", which allows 2700). A fan with no_limits is shorter: null levels. On a Mac without fans (nfans = 0) no curve is in charge: "curve"
 // null, "reason" "apple", "fans" empty.
 int status_json(char *buf, size_t n, const Status *st) {
   const State *s = st->s;
@@ -1438,6 +1683,10 @@ int status_json(char *buf, size_t n, const Status *st) {
     }
     ADD("},");
   }
+  if (st->batt == BATT_OK) ADD("\"battery_temp\":%.1f,", st->batt_c);
+  if (st->lid_shown)
+    ADD("\"lid\":{\"closed\":%s,\"causes_sleep\":%s,\"sleep_disabled\":%s},", json_tri(st->lid), json_tri(st->causes_sleep),
+        json_tri(st->sleep_disabled));
   char version[48];
   if (json_string(version, sizeof version, FANCURVE_VERSION) < 0) return -1;
   ADD("\"service\":{\"version\":%s,\"build\":%d},", version, (int)(FANCURVE_BUILD));
@@ -1871,10 +2120,309 @@ static void test_awake(void) {
   assert(!awake_allowed(0, 0, 0, 80) && !awake_allowed(1, 1, 0, 80) && !awake_allowed(1, 1, 1, 80));
 }
 
+// A Mac ready to arm: on the charger, a live lease from the console user, cool, with sane readings.
+static LidIn lid_ready(double now) {
+  return (LidIn){.now = now, .lid = LID_OPEN, .enabled = 1, .on_ac = 1, .lease = 1, .console = 1, .marker = 1,
+                 .chip_ok = 1, .avg_ok = 1, .chip = 60, .avg = 60, .batt = BATT_OK, .batt_new = 1, .batt_c = 29};
+}
+// Armed with the lid open at time 0, then closed at 10: the regime.
+static void lid_closed(Lid *s, LidIn *in, const LidLimits *l) {
+  memset(s, 0, sizeof *s);
+  *in = lid_ready(0);
+  assert(lid_step(s, in, l) == LID_ACT_NONE && s->armed && !s->regime);
+  in->now = 10; in->lid = LID_CLOSED;
+  assert(lid_step(s, in, l) == LID_ACT_NONE && s->regime && s->level == LID_L0);
+}
+// Steps of 5 s from in->now up to until, the battery read every BATT_EVERY s; the first action that is not NONE.
+static int lid_run(Lid *s, LidIn *in, const LidLimits *l, double until) {
+  int act = LID_ACT_NONE;
+  while (in->now < until && act == LID_ACT_NONE) {
+    in->now += 5; in->batt_new = (long long)in->now % BATT_EVERY == 0;
+    act = lid_step(s, in, l);
+  }
+  if (act == LID_ACT_SLEEP) in->sleep_asking = 1;  // as the caller does: sleep_start
+  if (act == LID_ACT_RESTORE) in->sleep_asking = 0;
+  return act;
+}
+
+static void test_lid(void) {
+  LidLimits l = lid_limits(90, 0), t = lid_limits(90, 1);
+  Lid s; LidIn in;
+  // arming wants every condition at once; any one missing keeps it off
+  for (int c = 0; c < 13; c++) {
+    memset(&s, 0, sizeof s); in = lid_ready(0);
+    switch (c) {
+    case 0: in.enabled = 0; break;
+    case 1: in.on_ac = 0; break;
+    case 2: in.lease = 0; break;
+    case 3: in.console = 0; break;
+    case 4: in.sleep_disabled = 1; break;
+    case 5: in.sleep_disabled = -1; break;
+    case 6: in.marker = 0; break;
+    case 7: in.chip_ok = 0; break;
+    case 8: in.avg_ok = 0; break;
+    case 9: in.batt = BATT_NONE; break;   // a Mac without a battery sensor never arms (K4)
+    case 10: in.batt = BATT_ODD; break;
+    case 11: in.avg = 80; break;           // the chip under 80 °C
+    case 12: in.batt_c = 38; break;        // the battery under 38 °C
+    }
+    assert(lid_step(&s, &in, &l) == LID_ACT_NONE && !s.armed);
+    in.now = 5; in.lid = LID_CLOSED;       // closed without arming: macOS decides, nothing happens
+    assert(lid_step(&s, &in, &l) == LID_ACT_NONE && !s.regime && s.level == LID_L0);
+  }
+  // a lid that cannot be read never starts the regime, and disarms
+  memset(&s, 0, sizeof s); in = lid_ready(0);
+  assert(lid_step(&s, &in, &l) == LID_ACT_NONE && s.armed);
+  in.lid = LID_UNKNOWN; assert(lid_step(&s, &in, &l) == LID_ACT_NONE && !s.armed && !s.regime);
+  in.lid = LID_CLOSED; assert(lid_step(&s, &in, &l) == LID_ACT_NONE && !s.regime);
+  // in the regime, cool and quiet: nothing for an hour
+  lid_closed(&s, &in, &l);
+  assert(lid_run(&s, &in, &l, 3600) == LID_ACT_NONE && s.level == LID_L0);
+  // L1: the average at 85 °C for 60 s from its first reading there (15 s), not 55
+  lid_closed(&s, &in, &l); in.avg = 85;
+  assert(lid_run(&s, &in, &l, 70) == LID_ACT_NONE && lid_run(&s, &in, &l, 75) == LID_ACT_LOW_POWER);
+  assert(s.level == LID_L1 && !strcmp(s.reason, "average") && !lid_hold_max(&s, LID_CLOSED));
+  // L1 for ten minutes: L2, latched
+  in.avg = 84;
+  assert(lid_run(&s, &in, &l, 75 + 595) == LID_ACT_NONE && lid_run(&s, &in, &l, 75 + 600) == LID_ACT_SLEEP);
+  assert(s.level == LID_L2 && s.latched && !strcmp(s.reason, "l1_too_long") && lid_hold_max(&s, LID_CLOSED));
+  // the latch holds while the lid stays closed, whatever cools; opening it clears it, and the mode comes back
+  in.avg = 50; assert(lid_run(&s, &in, &l, 2000) == LID_ACT_NONE && s.latched && s.level == LID_L2);
+  in.lid = LID_OPEN; in.now += 5;
+  assert(lid_step(&s, &in, &l) == LID_ACT_RESTORE && !s.latched && s.level == LID_L0 && s.armed && !lid_hold_max(&s, LID_OPEN));
+  assert(lid_step(&s, &in, &l) == LID_ACT_NONE);
+  // L1 from the battery: two readings at 40 °C, 10 s apart; one alone is not enough
+  lid_closed(&s, &in, &l); in.batt_c = 40;
+  in.now = 20; in.batt_new = 1; assert(lid_step(&s, &in, &l) == LID_ACT_NONE);
+  in.now = 25; in.batt_new = 0; assert(lid_step(&s, &in, &l) == LID_ACT_NONE);
+  in.now = 30; in.batt_new = 1; assert(lid_step(&s, &in, &l) == LID_ACT_LOW_POWER && !strcmp(s.reason, "battery"));
+  lid_closed(&s, &in, &l); in.batt_c = 40;
+  in.now = 20; in.batt_new = 1; lid_step(&s, &in, &l);
+  in.batt_c = 39; in.now = 30; assert(lid_step(&s, &in, &l) == LID_ACT_NONE);
+  // L1 from the fans: at maximum for 120 s with the chip at 80 °C
+  lid_closed(&s, &in, &l); in.fans_max = 1; in.avg = 80;
+  assert(lid_run(&s, &in, &l, 15 + 115) == LID_ACT_NONE && lid_run(&s, &in, &l, 15 + 120) == LID_ACT_LOW_POWER);
+  assert(!strcmp(s.reason, "fans_at_max"));
+  lid_closed(&s, &in, &l); in.fans_max = 1; in.avg = 79;
+  assert(lid_run(&s, &in, &l, 10 + 290) == LID_ACT_NONE);
+  // L2, each on its own, from L0: at the first reading (15 s), or when its count is done
+  for (int c = 0; c < 15; c++) {
+    lid_closed(&s, &in, &l);
+    const char *want = NULL;
+    double when = 15;
+    switch (c) {
+    case 0: in.on_ac = 0; want = "unplugged"; break;
+    case 1: in.lease = 0; want = "lease_expired"; break;
+    case 2: in.console = 0; want = "console_left"; break;
+    case 3: in.sleep_disabled = 1; want = "sleep_disabled"; break;
+    case 4: in.sleep_disabled = -1; want = "reading_lost"; break;
+    case 5: in.chip_ok = 0; want = "reading_lost"; break;
+    case 6: in.sensors_failed = 1; want = "reading_lost"; break;
+    case 7: in.batt = BATT_ODD; want = "reading_lost"; break;
+    case 8: in.lid = LID_UNKNOWN; want = "lid_unknown"; break;
+    case 9: in.max_cooling = 1; want = "max_cooling"; break;
+    case 10: in.chip = 100; when = 20; want = "spike"; break;  // twice in a row
+    case 11: in.avg = 90; when = 15 + 60; want = "trip"; break;
+    case 12: in.batt_c = 45; when = 30; want = "battery"; break;  // read at 20 and 30
+    case 13: in.fans_max = 1; in.avg = 85; when = 15 + 300; want = "fans_at_max"; break;  // L1 comes first, at 75
+    case 14: in.enabled = 0; want = "turned_off"; break;
+    }
+    int act;
+    do act = lid_run(&s, &in, &l, when); while (act == LID_ACT_LOW_POWER);
+    assert(act == LID_ACT_SLEEP && s.latched && s.level == LID_L2 && !strcmp(s.reason, want) && in.now == when);
+  }
+  // a reading under the limits does not count: one spike, the trip for 55 s, fans at max 295 s at 85 °C
+  lid_closed(&s, &in, &l); in.chip = 100; in.now += 5; assert(lid_step(&s, &in, &l) == LID_ACT_NONE);
+  in.chip = 99; assert(lid_run(&s, &in, &l, 100) == LID_ACT_NONE);
+  lid_closed(&s, &in, &l); in.avg = 90; assert(lid_run(&s, &in, &l, 70) == LID_ACT_NONE);  // L1 (60 s at 85) waits too
+  // a restart of the average (DarkWake) is not a lost reading
+  lid_closed(&s, &in, &l); in.avg_ok = 0; assert(lid_run(&s, &in, &l, 600) == LID_ACT_NONE);
+  // the trip follows the setting: 80 °C fires where 90 does not
+  LidLimits l80 = lid_limits(80, 0);
+  lid_closed(&s, &in, &l80); in.avg = 80; assert(lid_run(&s, &in, &l80, 75) == LID_ACT_SLEEP && !strcmp(s.reason, "trip"));
+  // L3 only after the sleep path failed, and only with the battery at 55, at 50 and rising, or Max cooling for 180 s
+  lid_closed(&s, &in, &l); in.batt_c = 55;
+  assert(lid_run(&s, &in, &l, 30) == LID_ACT_SLEEP && lid_run(&s, &in, &l, 600) == LID_ACT_NONE && s.level == LID_L2);
+  in.sleep_l3 = 1; assert(lid_run(&s, &in, &l, 620) == LID_ACT_SHUTDOWN && s.level == LID_L3 && !strcmp(s.reason, "battery"));
+  assert(lid_run(&s, &in, &l, 700) == LID_ACT_NONE && s.level == LID_L3);  // once
+  lid_closed(&s, &in, &l); in.batt_c = 50; in.sleep_l3 = 1;
+  assert(lid_run(&s, &in, &l, 30) == LID_ACT_SLEEP && lid_run(&s, &in, &l, 200) == LID_ACT_NONE);  // 50, not rising
+  in.batt_c = 51; assert(lid_run(&s, &in, &l, 220) == LID_ACT_SHUTDOWN && !strcmp(s.reason, "battery_rising"));
+  lid_closed(&s, &in, &l); in.max_cooling = 1;
+  assert(lid_run(&s, &in, &l, 20) == LID_ACT_SLEEP);
+  in.sleep_l3 = 1;
+  assert(lid_run(&s, &in, &l, 15 + 175) == LID_ACT_NONE && lid_run(&s, &in, &l, 15 + 180) == LID_ACT_SHUTDOWN);
+  assert(!strcmp(s.reason, "max_cooling"));
+  // L2, the sleep goes through, the Mac wakes with the lid still closed and hot: a new try at once; when it fails, L3
+  SleepTry w = {0};
+  lid_closed(&s, &in, &l); in.batt_c = 55;
+  assert(lid_run(&s, &in, &l, 30) == LID_ACT_SLEEP && in.sleep_asking && lid_run(&s, &in, &l, 60) == LID_ACT_NONE);
+  sleep_start(&w, 1, in.now); assert(sleep_due(&w, in.now) == SLEEP_NORMAL); sleep_returned(&w, SLEEP_ACCEPTED, in.now);
+  sleep_went(&w); in.sleep_asking = sleep_asking(&w); in.sleep_l3 = sleep_l3_ready(&w);
+  assert(!in.sleep_asking && !in.sleep_l3 && s.level == LID_L2);
+  in.now += 3600;
+  assert(lid_run(&s, &in, &l, in.now + 5) == LID_ACT_SLEEP && s.level == LID_L2 && !strcmp(s.reason, "battery"));
+  sleep_start(&w, 1, in.now);
+  for (double at = in.now; !sleep_l3_ready(&w); at += 5) if (sleep_due(&w, at) != SLEEP_NONE) sleep_returned(&w, SLEEP_REFUSED, at);
+  in.sleep_asking = sleep_asking(&w); in.sleep_l3 = sleep_l3_ready(&w);
+  assert(in.sleep_asking && lid_run(&s, &in, &l, in.now + 30) == LID_ACT_SHUTDOWN && s.level == LID_L3);
+  assert(lid_run(&s, &in, &l, in.now + 600) == LID_ACT_NONE);  // L3 asks no more sleeps
+  // after the wake a lid that cannot be read is not closed: no new try; once it reads closed again, the try
+  lid_closed(&s, &in, &l); in.batt_c = 55;
+  assert(lid_run(&s, &in, &l, 30) == LID_ACT_SLEEP);
+  in.sleep_asking = 0; in.lid = LID_UNKNOWN; assert(lid_run(&s, &in, &l, 300) == LID_ACT_NONE && s.level == LID_L2);
+  in.lid = LID_CLOSED; assert(lid_run(&s, &in, &l, 305) == LID_ACT_SLEEP);
+  in.sleep_asking = in.sleep_l3 = 0;
+  // R6's low limits: L1 at a battery of 30 °C, L2 at 31 °C or an average of 60 °C, L3 at 32 °C
+  assert(t.l1_batt == 30 && t.l2_batt == 31 && t.l2_trip == 60 && t.l3_batt == 32 && t.arm_batt == l.arm_batt);
+  lid_closed(&s, &in, &t); in.batt_c = 30; assert(lid_run(&s, &in, &t, 30) == LID_ACT_LOW_POWER);
+  in.batt_c = 31; assert(lid_run(&s, &in, &t, 60) == LID_ACT_SLEEP && !strcmp(s.reason, "battery"));
+  in.batt_c = 32; in.sleep_l3 = 1; assert(lid_run(&s, &in, &t, 90) == LID_ACT_SHUTDOWN);
+  lid_closed(&s, &in, &t); in.avg = 60; assert(lid_run(&s, &in, &t, 70) == LID_ACT_SLEEP && !strcmp(s.reason, "trip"));
+  // the fans: in the regime Apple and Moderate run the aggressive curve, Aggressive stays; outside, nothing changes
+  assert(lid_profile(P_APPLE, 1) == P_AGGRESSIVE && lid_profile(P_MODERATE, 1) == P_AGGRESSIVE && lid_profile(P_AGGRESSIVE, 1) == P_AGGRESSIVE);
+  assert(lid_profile(P_APPLE, 0) == P_APPLE && lid_profile(P_MODERATE, 0) == P_MODERATE);
+  // lid_act only raises: every act becomes the maximum from L2, and the maximum is never lowered
+  for (int a = ACT_APPLE; a <= ACT_MANUAL; a++) assert(lid_act(a, 1) == ACT_MAX && lid_act(a, 0) == a);
+  // the regime goes to decide() as DarkWake does: manual and quiet suspended, Max cooling and failed sensors still win
+  Manual m = {0}; State st; double now = 0; int ended = EV_NONE;
+  start(&st, &AGGRESSIVE, now); warm_up(&st, 70, &now);
+  manual_on(&m, 20, 0, now, 0);
+  assert(decide(&m, &st, 1, 1, 1, now, &ended) == ACT_CURVE && m.active);
+  st.emergency = 1; assert(lid_act(decide(&m, &st, 1, 1, 1, now, &ended), 0) == ACT_MAX);
+  st.emergency = 0; st.fails = MAX_FAILS; assert(lid_act(decide(&m, &st, 1, 1, 1, now, &ended), 0) == ACT_MAX);
+  // D6: the heat rule lets go in the regime only with the lid closed and no external display
+  lid_closed(&s, &in, &l);
+  assert(lid_heat_released(&s, LID_CLOSED, 0) && !lid_heat_released(&s, LID_CLOSED, 1) && !lid_heat_released(&s, LID_UNKNOWN, 0));
+  memset(&s, 0, sizeof s); assert(!lid_heat_released(&s, LID_CLOSED, 0));
+  // Low Power gives way with the lid open, under 80 °C and a battery under 38 °C (or none)
+  assert(lid_restore_due(LID_OPEN, 1, 79, BATT_OK, 37) && lid_restore_due(LID_OPEN, 1, 79, BATT_NONE, 0));
+  assert(!lid_restore_due(LID_CLOSED, 1, 60, BATT_OK, 30) && !lid_restore_due(LID_UNKNOWN, 1, 60, BATT_OK, 30));
+  assert(!lid_restore_due(LID_OPEN, 1, 80, BATT_OK, 30) && !lid_restore_due(LID_OPEN, 1, 60, BATT_OK, 38));
+  assert(!lid_restore_due(LID_OPEN, 0, 60, BATT_OK, 30) && !lid_restore_due(LID_OPEN, 1, 60, BATT_ODD, 30));
+}
+
+static void test_sleep_path(void) {
+  SleepTry t = {0};
+  assert(sleep_due(&t, 100) == SLEEP_NONE);  // nothing wanted
+  // asked at once; accepted and asleep: no second try (the caller ends the try at sleep)
+  sleep_start(&t, 1, 100);
+  assert(sleep_due(&t, 100) == SLEEP_NORMAL && t.tries == 1);
+  sleep_returned(&t, SLEEP_ACCEPTED, 100);
+  assert(sleep_due(&t, 114) == SLEEP_NONE && !sleep_l3_ready(&t));
+  // still awake 15 s later: one failure, and it asks again; a second failure within 90 s makes L3 possible
+  assert(sleep_due(&t, 115) == SLEEP_NORMAL && t.fails == 1 && !sleep_l3_ready(&t));
+  sleep_returned(&t, SLEEP_ACCEPTED, 115);
+  assert(sleep_due(&t, 130) == SLEEP_NORMAL && t.fails == 2 && sleep_l3_ready(&t));
+  // for heat, after 90 s the thermal emergency reason; never for another reason
+  sleep_start(&t, 1, 1000);
+  for (double now = 1000; now < 1090; now += SLEEP_VERIFY) { assert(sleep_due(&t, now) == SLEEP_NORMAL); sleep_returned(&t, SLEEP_ACCEPTED, now); }
+  assert(sleep_due(&t, 1090) == SLEEP_THERMAL);
+  sleep_start(&t, 0, 1000);
+  for (double now = 1000; now <= 1300; now += SLEEP_VERIFY) { assert(sleep_due(&t, now) == SLEEP_NORMAL); sleep_returned(&t, SLEEP_ACCEPTED, now); }
+  // refused calls fail at once; two of them more than 90 s apart are not enough
+  sleep_start(&t, 1, 1000);
+  assert(sleep_due(&t, 1000) == SLEEP_NORMAL); sleep_returned(&t, SLEEP_REFUSED, 1000);
+  assert(sleep_due(&t, 1091) == SLEEP_THERMAL); sleep_returned(&t, SLEEP_REFUSED, 1091);
+  assert(!sleep_l3_ready(&t) && t.fails == 2);
+  assert(sleep_due(&t, 1106) == SLEEP_THERMAL); sleep_returned(&t, SLEEP_REFUSED, 1106);
+  assert(sleep_l3_ready(&t));
+  // not permitted: L3 possible at the first answer
+  sleep_start(&t, 1, 1000);
+  assert(sleep_due(&t, 1000) == SLEEP_NORMAL); sleep_returned(&t, SLEEP_NOT_PERMITTED, 1000);
+  assert(sleep_l3_ready(&t));
+  // the L3 record: always L3_RECORD bytes, one line, whatever the reason
+  char rec[L3_RECORD], big[400];
+  l3_record(rec, 1765600000, "battery");
+  assert(!memcmp(rec, "shutdown 1765600000 battery ", 28) && rec[L3_RECORD - 1] == '\n' && !memchr(rec, 0, L3_RECORD));
+  memset(big, 'x', sizeof big - 1); big[sizeof big - 1] = 0; big[3] = ' '; big[4] = '/';
+  l3_record(rec, 1765600000, big);
+  assert(rec[L3_RECORD - 1] == '\n' && rec[L3_RECORD - 2] == 'x' && !memchr(rec, 0, L3_RECORD) && !memchr(rec, '/', L3_RECORD));
+  assert(memchr(rec, '\n', L3_RECORD) == rec + L3_RECORD - 1);
+  l3_record(rec, 0, NULL);
+  assert(!memcmp(rec, "shutdown 0  ", 12) && rec[L3_RECORD - 1] == '\n');
+}
+
+static GuardIn guard_hot(double now) {
+  return (GuardIn){.now = now, .lid = LID_CLOSED, .others = 1, .enabled = 1, .notify = 1, .avg_ok = 1, .avg = 60,
+                   .batt = BATT_OK, .batt_new = 1, .batt_c = 30};
+}
+static int guard_run(Guard *g, GuardIn *in, const LidLimits *l, double until) {
+  int act = GUARD_NONE;
+  while (in->now < until && act == GUARD_NONE) {
+    in->now += 5; in->batt_new = (long long)in->now % BATT_EVERY == 0;
+    act = guard_step(g, in, l);
+    in->answer = ANSWER_NONE;
+  }
+  if (act == GUARD_SLEEP) in->sleep_asking = 1;  // as the caller does: sleep_start
+  return act;
+}
+
+static void test_guard(void) {
+  LidLimits l = lid_limits(90, 0);
+  Guard g = {0}; GuardIn in;
+  // it acts only with the lid closed, the Mac awake because of others, no external display, and the guard on
+  for (int c = 0; c < 5; c++) {
+    memset(&g, 0, sizeof g); in = guard_hot(0); in.avg = 95;
+    if (c == 0) in.lid = LID_OPEN;
+    if (c == 1) in.lid = LID_UNKNOWN;
+    if (c == 2) in.others = 0;
+    if (c == 3) in.external = 1;
+    if (c == 4) in.enabled = 0;
+    assert(guard_run(&g, &in, &l, 600) == GUARD_NONE && g.acted == GUARD_NONE);
+  }
+  // it asks at 85 °C for 60 s; unanswered, Low Power 20 s later; then sleep at 90 °C
+  memset(&g, 0, sizeof g); in = guard_hot(0); in.avg = 85;
+  assert(guard_run(&g, &in, &l, 60) == GUARD_NONE && guard_run(&g, &in, &l, 65) == GUARD_ASK && !strcmp(g.reason, "average"));
+  assert(guard_run(&g, &in, &l, 80) == GUARD_NONE && guard_run(&g, &in, &l, 85) == GUARD_LOW_POWER);
+  assert(guard_run(&g, &in, &l, 600) == GUARD_NONE);
+  in.avg = 90; assert(guard_run(&g, &in, &l, 610) == GUARD_SLEEP && !strcmp(g.reason, "average"));
+  // with notifications off nothing is asked, and Low Power comes all the same after 20 s
+  memset(&g, 0, sizeof g); in = guard_hot(0); in.avg = 85; in.notify = 0;
+  assert(guard_run(&g, &in, &l, 80) == GUARD_NONE && g.acted == GUARD_ASK && guard_run(&g, &in, &l, 85) == GUARD_LOW_POWER);
+  // the battery: asks at 40 °C, sleeps at 45 °C, two readings each
+  memset(&g, 0, sizeof g); in = guard_hot(0); in.batt_c = 40;
+  assert(guard_run(&g, &in, &l, 20) == GUARD_ASK && !strcmp(g.reason, "battery"));
+  in.batt_c = 45; assert(guard_run(&g, &in, &l, 40) == GUARD_SLEEP && !strcmp(g.reason, "battery"));
+  // the answer "sleep" sleeps at once
+  memset(&g, 0, sizeof g); in = guard_hot(0); in.avg = 86;
+  assert(guard_run(&g, &in, &l, 65) == GUARD_ASK);
+  in.answer = ANSWER_SLEEP; in.now += 5; assert(guard_step(&g, &in, &l) == GUARD_SLEEP && !strcmp(g.reason, "answer"));
+  // "keep": no Low Power, no sleep at 95 °C, until the lid opens; but the battery limits always count
+  memset(&g, 0, sizeof g); in = guard_hot(0); in.avg = 86;
+  assert(guard_run(&g, &in, &l, 65) == GUARD_ASK);
+  in.answer = ANSWER_KEEP; in.now += 5; assert(guard_step(&g, &in, &l) == GUARD_NONE && g.held);
+  in.avg = 95; assert(guard_run(&g, &in, &l, 3600) == GUARD_NONE);
+  in.max_cooling = 1; in.sleep_l3 = 1; assert(guard_run(&g, &in, &l, 3600 + 300) == GUARD_NONE);
+  in.max_cooling = 0; in.sleep_l3 = 0;
+  in.batt_c = 45; assert(guard_run(&g, &in, &l, 3600 + 330) == GUARD_SLEEP && !strcmp(g.reason, "battery"));
+  in.batt_c = 55; in.sleep_l3 = 1; assert(guard_run(&g, &in, &l, 3600 + 360) == GUARD_SHUTDOWN && !strcmp(g.reason, "battery"));
+  // the lid opens: everything starts over, "keep" included
+  in.lid = LID_OPEN; in.now += 5; assert(guard_step(&g, &in, &l) == GUARD_NONE && !g.held && g.acted == GUARD_NONE);
+  // an answer that came before any question changes nothing
+  memset(&g, 0, sizeof g); in = guard_hot(0); in.answer = ANSWER_SLEEP;
+  in.now = 5; assert(guard_step(&g, &in, &l) == GUARD_NONE && g.acted == GUARD_NONE);
+  // L3 after a failed sleep, as the ladder's: Max cooling for 180 s
+  memset(&g, 0, sizeof g); in = guard_hot(0); in.avg = 90;
+  assert(guard_run(&g, &in, &l, 10) == GUARD_SLEEP);
+  in.max_cooling = 1; in.sleep_l3 = 1;
+  assert(guard_run(&g, &in, &l, 10 + 175) == GUARD_NONE && guard_run(&g, &in, &l, 10 + 180) == GUARD_SHUTDOWN);
+  // the sleep goes through and the Mac wakes still closed, the other app still holding it: the guard asks again
+  memset(&g, 0, sizeof g); in = guard_hot(0); in.avg = 90;
+  assert(guard_run(&g, &in, &l, 10) == GUARD_SLEEP && in.sleep_asking && guard_run(&g, &in, &l, 60) == GUARD_NONE);
+  in.sleep_asking = 0; in.now += 3600; assert(guard_run(&g, &in, &l, in.now + 5) == GUARD_SLEEP && g.acted == GUARD_SLEEP);
+  // cooling down before the question goes out: nothing; the other app letting go: it starts over
+  memset(&g, 0, sizeof g); in = guard_hot(0); in.avg = 86;
+  assert(guard_run(&g, &in, &l, 55) == GUARD_NONE);
+  in.avg = 84; assert(guard_run(&g, &in, &l, 600) == GUARD_NONE);
+  in.avg = 86; assert(guard_run(&g, &in, &l, 660) == GUARD_NONE && guard_run(&g, &in, &l, 665) == GUARD_ASK);
+  in.others = 0; in.now += 5; assert(guard_step(&g, &in, &l) == GUARD_NONE && g.acted == GUARD_NONE);
+}
+
 static void test_settings(void) {
   Settings s; char buf[512];
   settings_parse("", &s);
-  assert(s.profile[0] == P_MODERATE && s.profile[1] == P_MODERATE && s.keep_awake == 1);  // the safeguards apply on battery too
+  assert(s.profile[0] == P_MODERATE && s.profile[1] == P_MODERATE && s.keep_awake == KEEP_AWAKE_DEFAULT);  // the safeguards apply on battery too
   assert(s.saved_powermode[0] == -1 && s.saved_powermode[1] == -1);
   settings_parse("profile_ac=aggressive\nprofile_battery=low-power\nkeep_awake=0\nsaved_powermode_ac=2\n"
                  "saved_powermode_battery=0\n", &s);
@@ -1888,10 +2436,10 @@ static void test_settings(void) {
   size_t n = strlen(junk);
   memset(junk + n, 'x', 400); strcpy(junk + n + 400, "\nprofile_battery=high-power");
   settings_parse(junk, &s);
-  assert(s.profile[0] == P_MODERATE && s.profile[1] == P_APPLE && s.keep_awake == 1);
+  assert(s.profile[0] == P_MODERATE && s.profile[1] == P_APPLE && s.keep_awake == KEEP_AWAKE_DEFAULT);
   assert(s.saved_powermode[0] == -1 && s.saved_powermode[1] == -1);
   settings_parse("keep_awake=0 \nprofile_ac= apple\n", &s);  // no spaces tolerated
-  assert(s.keep_awake == 1 && s.profile[0] == P_MODERATE);
+  assert(s.keep_awake == KEEP_AWAKE_DEFAULT && s.profile[0] == P_MODERATE);
   // The mode chosen with "energy-mode" has its own two keys, -1 when missing.
   assert(s.user_powermode[0] == -1 && s.user_powermode[1] == -1);
   settings_parse("user_powermode_ac=2\nuser_powermode_battery=0\nsaved_powermode_ac=1\n", &s);
@@ -2013,6 +2561,20 @@ static void test_commands(void) {
   assert(parse_command("auto\0x", 6, &c));  // a NUL in the middle does not shorten the line
   char big[400]; memset(big, 'a', sizeof big);
   assert(!strcmp(parse_command(big, 256, &c), "too long") && !strcmp(parse_command(big, 255, &c), "unknown command"));
+#ifdef DEV_PROBES
+  // The dev build's commands
+  assert(!cmd_err("dev lid ac 600", &c) && c.kind == CMD_DEV && c.source == DEV_LID && c.seconds == 600);
+  assert(!cmd_err("dev lid ac off", &c) && c.seconds == 0 && !cmd_err("dev sleep", &c) && c.source == DEV_SLEEP && !c.on);
+  assert(!cmd_err("dev sleep emergency", &c) && c.on && !cmd_err("dev thresholds test", &c) && c.source == DEV_THRESHOLDS && c.on);
+  assert(!cmd_err("dev sleep-refused off", &c) && c.source == DEV_REFUSED && !c.on);
+  assert(!cmd_err("dev l3 real", &c) && c.source == DEV_L3 && c.on && !cmd_err("dev l3 log", &c) && !c.on);
+  const char *bad_dev[] = {"dev", "dev lid", "dev lid ac", "dev lid ac 0", "dev lid ac 86401", "dev lid battery 60", "dev sleep now",
+                           "dev thresholds", "dev l3 maybe", "dev lid ac 60 x", "dev x", "dev sleep emergency x"};
+  for (size_t i = 0; i < sizeof bad_dev / sizeof *bad_dev; i++) assert(cmd_err(bad_dev[i], &c));
+#else
+  // The dev build's commands do not exist here (four words are too many words)
+  assert(!strcmp(cmd_err("dev l3 log", &c), "unknown command") && !strcmp(cmd_err("dev lid ac 60", &c), "malformed"));
+#endif
   // manual requested during an emergency: refused; the other commands go through
   State hot = {.emergency = 1}, cool = {0};
   assert(!cmd_err("manual 50 0", &c) && !strcmp(command_refusal(&c, &hot, 2), "max-cooling") && !command_refusal(&c, &cool, 2));
@@ -2844,8 +3406,10 @@ int main(void) {
     w.energy_error = "powermode 2 not in effect on battery"; w.pending = pend; w.battery_low = 1;
     w.ev_seq = 4294967295u; w.ev_type = EV_MANUAL_OFF_MAX; w.ev_time = 1.5e9;
     w.fans_by = BY_NOBODY; w.nobody = (1u << FAN_MAX_COUNT) - 1;  // (10 Dec) and nobody drives any of them
+    w.batt = BATT_OK; w.batt_c = 89.94f; w.lid_shown = 1; w.lid = 0; w.causes_sleep = 0; w.sleep_disabled = 0;  // (13 Dec)
     int len = status_json(big, sizeof big, &w);
-    assert(len > 0 && len < 2600 && strstr(big, "\"rpm_fans\":[[0,8655,11078,13848,16618,-1],"));
+    assert(len > 0 && len < 2700 && strstr(big, "\"rpm_fans\":[[0,8655,11078,13848,16618,-1],"));
+    assert(strstr(big, "\"battery_temp\":89.9,\"lid\":{\"closed\":false,\"causes_sleep\":false,\"sleep_disabled\":false},\"service\":"));
     assert(strstr(big, "{\"by_apple\":true,\"error\":true,\"by_nobody\":true,\"not_turning\":true}],\"fans_by\":\"nobody\","));
     // the pause's end is shorter than ten by_nobody: macos never comes with them
     w.fans_by = BY_MACOS; w.fans_by_until = 99999999999.9;
@@ -2952,6 +3516,7 @@ int main(void) {
   // state for the app: null average while measuring, failed reading without a sensor
   char js[2048]; int apple[2] = {0, 1}, err[2] = {0, 0};
   Settings set = SETTINGS_DEFAULT; Manual man = {0}; Quiet qt = {0};
+  set.keep_awake = 1;  // the release default, in the dev build too
   // (9 Dec) fans with the reference maximum, the 16" M2 to M5's: the levels are the curves' rpm, as before 9 Dec
   float ref_lim[FAN_MAX_COUNT][2];
   for (int f = 0; f < FAN_MAX_COUNT; f++) { ref_lim[f][0] = 1200 + 100 * (f % 2); ref_lim[f][1] = REF_MAX; }
@@ -3083,6 +3648,9 @@ int main(void) {
   test_manual();
   test_quiet();
   test_awake();
+  test_lid();
+  test_sleep_path();
+  test_guard();
   test_settings();
   test_commands();
   test_rings();
@@ -3101,6 +3669,7 @@ int main(void) {
 #include <IOKit/ps/IOPowerSources.h>
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
+#include <SystemConfiguration/SCDynamicStoreCopySpecific.h>
 #include <bsm/libbsm.h>
 #include <dispatch/dispatch.h>
 #include <fcntl.h>
@@ -3126,9 +3695,31 @@ int main(void) {
 // CFSTR and CFEqual live in CoreFoundation: it is requested from the linker here, so "-framework IOKit" is enough to build.
 __asm__(".linker_option \"-framework\", \"CoreFoundation\"");
 __asm__(".linker_option \"-lbsm\"");  // audit_token_to_pid and the like
+__asm__(".linker_option \"-framework\", \"SystemConfiguration\"");  // the console user
 
 // Where the files live. Changed only at compile time (the test simulator does it), never from the environment: a root
 // service does not let whoever launches it say where to write.
+// The dev build (scripts/dev-daemon.sh) runs beside the installed daemon: its own files and lock, and no fan written.
+#ifdef DEV_PROBES
+#define DRIVES 0
+#ifndef RUN_DIR
+#define RUN_DIR "/var/run/fancurve-dev"
+#endif
+#ifndef DB_DIR
+#define DB_DIR "/var/db/fancurve-dev"
+#endif
+#ifndef SETTINGS_DIR
+#define SETTINGS_DIR "/Library/Application Support/fancurve-dev"
+#endif
+#ifndef LOG_PATH
+#define LOG_PATH "/var/log/fancurve-dev.log"
+#endif
+#ifndef ERR_PATH
+#define ERR_PATH "/var/log/fancurve-dev.err"
+#endif
+#else
+#define DRIVES 1
+#endif
 #ifndef RUN_DIR
 #define RUN_DIR "/var/run"
 #endif
@@ -3349,7 +3940,7 @@ static void events_resume(void) {
 }
 
 // --- Settings ----------------------------------------------------------------------------------------------------
-static Settings settings = {{P_MODERATE, P_MODERATE}, 1, {-1, -1}, {-1, -1}, {0, 0}, {-1, -1}};  // = SETTINGS_DEFAULT (settings_load puts it back)
+static Settings settings = {{P_MODERATE, P_MODERATE}, KEEP_AWAKE_DEFAULT, {-1, -1}, {-1, -1}, {0, 0}, {-1, -1}};  // = SETTINGS_DEFAULT (settings_load puts it back)
 static int settings_save(void);
 static int energy_settings_dirty;
 static void settings_load(void) {
@@ -3536,6 +4127,7 @@ static void stuck_hold(void) {
 // in manual at maximum with Ftst at 0 they are only loud, for the moment it takes to release them.
 static int give_back_now(void) {
   int bad = 0, pending = 0;
+  if (!DRIVES) return 0;
   if (ftst_stuck && fan_ftst_clear()) { stuck_hold(); return -1; }
   for (int f = 0; f < nfans; f++) { held[f] = 0; if (fan_auto(f)) pending |= 1 << f; }
   if (fan_ftst_clear()) {
@@ -3567,6 +4159,7 @@ static int last_tries(int ok) {
 // At startup: Ftst is not proven 0 and every fan is in manual at its maximum. It is what a daemon stopped with Ftst
 // stuck leaves behind (it exits with an error and launchd starts the next one): the hold goes on from there.
 static int stuck_at_start(void) {
+  if (!DRIVES) return 0;
   int v = fan_ftst();
   if (!nfans || v == 0 || v == FTST_ABSENT) return 0;
   for (int f = 0; f < nfans; f++) {
@@ -3877,6 +4470,12 @@ static int status_failed;
 // next cycle: sleep, wake and stop set it back to BY_NONE, so a status written between cycles (energy_publish, the
 // power command) never carries one from before them.
 static int cur_by;
+// The lid, the battery and the session as lid_poll last read them (see "The lid, the battery and the session").
+static int lid_now = LID_UNKNOWN, lid_has, lid_causes = -1, sleep_off = -1, batt_now = BATT_NONE, ext_now;
+static int console_uid = -1;  // -1: nobody at the console, or the login window
+static float batt_now_c;
+static double lid_polled = -1;
+static char boot_id[48];  // kern.bootsessionuuid, for phase 4's marker; empty when it cannot be read
 static void write_status(const char *state) {
   char js[4096];
   double now = mono(), wall_now = wall();
@@ -3895,7 +4494,9 @@ static void write_status(const char *state) {
                .limits = fan_limits, .fans_by = by, .nobody = (unsigned)unheld,
                // the pause is on the monotonic clock, which counts sleep: as Unix time for the app. A command ends it
                // (take.until 0) before the next cycle: then no time
-               .fans_by_until = by == BY_MACOS && take.until > now ? wall_now + (take.until - now) : 0};
+               .fans_by_until = by == BY_MACOS && take.until > now ? wall_now + (take.until - now) : 0,
+               .batt = batt_now, .batt_c = batt_now_c, .lid_shown = lid_has, .lid = lid_now, .causes_sleep = lid_causes,
+               .sleep_disabled = sleep_off};
   int n = status_json(js, sizeof js, &st);
   static double failed_at;
   if (n <= 0) errno = EOVERFLOW;
@@ -3931,7 +4532,7 @@ static char pass_error[64];
 static int pm_takes(int source, int target) { return energy_top[source] > 0 && target >= 0 && target <= energy_top[source]; }
 static int pm_start(int source, int target) {
   int fd[2];
-  if (source >= 0 && !pm_takes(source, target)) return -1;
+  if (source >= 0 && (!DRIVES || !pm_takes(source, target))) return -1;
   if (pipe(fd)) return -1;
   if (fcntl(fd[0], F_SETFL, O_NONBLOCK) < 0) { close(fd[0]); close(fd[1]); return -1; }
   posix_spawn_file_actions_t fa;
@@ -4387,6 +4988,230 @@ static void caps_watch_poll(void) {
   caps_watch_from = NULL;
 }
 
+// --- The lid, the battery and the session ------------------------------------------------------------------------
+// Phase 3 of the Energy plan: what phases 4 and 5 will act on, read every BATT_EVERY s by the cycle (lid_poll),
+// published in the status and logged when it changes. The release daemon acts on none of it. Never logged: the
+// console user's name and the boot session id.
+#ifndef IOPMCopySystemPowerSettings
+extern CFDictionaryRef IOPMCopySystemPowerSettings(void);  // private, in IOKit: pmset's settings, with SleepDisabled
+#endif
+#ifndef IOPMSleepSystemWithOptions
+extern IOReturn IOPMSleepSystemWithOptions(io_connect_t fb, CFDictionaryRef options);  // private, in IOKit
+#endif
+
+static int registry_flag(io_registry_entry_t e, CFStringRef key) {
+  CFTypeRef v = IORegistryEntryCreateCFProperty(e, key, kCFAllocatorDefault, 0);
+  int r = v && CFGetTypeID(v) == CFBooleanGetTypeID() ? CFBooleanGetValue(v) : -1;
+  if (v) CFRelease(v);
+  return r;
+}
+// AppleClamshellState first, MSLD only where the root domain does not publish it. Both readable and different twice
+// in a row: not known (once: the last value, a lid caught moving). has: the Mac has a lid by either. causes:
+// AppleClamshellCausesSleep, which turns No with anyone's sleep mask (xnu): alone it does not mean an external display.
+static int lid_read(int *has, int *causes, int *disagree) {
+  static int differed;
+  io_service_t root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"));
+  int cs = root ? registry_flag(root, CFSTR(kAppleClamshellStateKey)) : -1;
+  *causes = root ? registry_flag(root, CFSTR(kAppleClamshellCausesSleepKey)) : -1;
+  if (root) IOObjectRelease(root);
+  int smc = lid_msld();
+  *has = cs >= 0 || smc != LID_SMC_NONE;
+  *disagree = cs >= 0 && smc >= 0 && cs != smc;
+  differed = *disagree ? 1 + (differed > 0) : 0;
+  if (*disagree) return differed > 1 ? LID_UNKNOWN : lid_now;
+  return cs >= 0 ? cs : smc >= 0 ? smc : LID_UNKNOWN;
+}
+// pmset disablesleep: 1, 0 (also when the settings do not name it), -1 when the settings cannot be read or are odd.
+static int sleep_disabled_read(void) {
+  CFDictionaryRef d = IOPMCopySystemPowerSettings();
+  int r = -1, n;
+  if (d && CFGetTypeID(d) == CFDictionaryGetTypeID()) {
+    CFTypeRef v = CFDictionaryGetValue(d, CFSTR("SleepDisabled"));
+    if (!v) r = 0;
+    else if (CFGetTypeID(v) == CFBooleanGetTypeID()) r = CFBooleanGetValue(v);
+    else if (CFGetTypeID(v) == CFNumberGetTypeID() && CFNumberGetValue(v, kCFNumberIntType, &n)) r = n != 0;
+  }
+  if (d) CFRelease(d);
+  return r;
+}
+// The console user's uid; -1 for nobody or the login window. The name is only compared, never kept.
+static int console_read(void) {
+  uid_t uid = 0; gid_t gid = 0;
+  CFStringRef name = SCDynamicStoreCopyConsoleUser(NULL, &uid, &gid);
+  int r = name && CFGetTypeID(name) == CFStringGetTypeID() && !CFEqual(name, CFSTR("loginwindow")) ? (int)uid : -1;
+  if (name) CFRelease(name);
+  return r;
+}
+static int boot_read(char *out, size_t n) {
+  size_t len = n - 1;
+  memset(out, 0, n);
+  if (sysctlbyname("kern.bootsessionuuid", out, &len, NULL, 0) || len < 2 || len >= n) { out[0] = 0; return -1; }
+  return 0;
+}
+// PROVISIONAL until owner test R1b: an external display is an IOMobileFramebufferShim with "external" true and
+// DisplayAttributes (the M5's four empty ports of 13 Dec 2026 have none). Anything missing or odd reads as no external
+// display, the safe side the plan names (D6).
+static int external_display(void) {
+  io_iterator_t it = 0;
+  int found = 0;
+  if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOMobileFramebufferShim"), &it) != KERN_SUCCESS) return 0;
+  for (io_object_t e; (e = IOIteratorNext(it)) != 0;) {
+    if (!found && registry_flag(e, CFSTR("external")) == 1) {
+      CFTypeRef a = IORegistryEntryCreateCFProperty(e, CFSTR("DisplayAttributes"), kCFAllocatorDefault, 0);
+      found = a != NULL;
+      if (a) CFRelease(a);
+    }
+    IOObjectRelease(e);
+  }
+  IOObjectRelease(it);
+  return found;
+}
+static const char *flag_text(int v) { return v < 0 ? "not readable" : v ? "yes" : "no"; }
+// With smc_lock, from the cycle: every BATT_EVERY s. Each reading gets a line when it changes, all of them at the first.
+static int lid_poll(double now) {
+  if (lid_polled >= 0 && now - lid_polled < BATT_EVERY && now >= lid_polled) return 0;
+  int first = lid_polled < 0, has, causes, disagree;
+  lid_polled = now;
+  int lid = lid_read(&has, &causes, &disagree), off = sleep_disabled_read(), uid = console_read();
+  float c = 0; char key[5] = "";
+  int b = battery_temp(&c, key), ext = lid == LID_CLOSED ? external_display() : 0;
+  if (first || has != lid_has || (has && lid != lid_now))
+    logf_("lid: %s", !has ? "none on this Mac" : lid == LID_CLOSED ? "closed" : lid == LID_OPEN ? "open"
+                     : disagree ? "not known (AppleClamshellState and MSLD disagree)" : "not readable");
+  if (has && (first || causes != lid_causes)) logf_("AppleClamshellCausesSleep: %s", flag_text(causes));
+  if (first || off != sleep_off) logf_("sleep disabled (pmset disablesleep): %s", flag_text(off));
+  if (first || (uid >= 0) != (console_uid >= 0) || uid != console_uid)
+    logf_("console user: %s", uid < 0 ? "nobody" : first || console_uid < 0 ? "present" : "changed");
+  if (first || b != batt_now)
+    logf_("battery temperature: %s", b == BATT_OK ? key : b == BATT_NONE ? "none on this Mac" : "NOT readable (no plausible value)");
+  if (lid == LID_CLOSED && ext != ext_now) logf_("external display with the lid closed: %s (provisional reading)", ext ? "yes" : "no");
+  lid_now = lid; lid_has = has; lid_causes = causes; sleep_off = off; console_uid = uid; batt_now = b; ext_now = ext;
+  if (b == BATT_OK) batt_now_c = c;
+  return 1;
+}
+
+// The verified sleep (Energy plan §1.6): IOPMSleepSystem, and the cycle checks that the Mac did sleep (sleep_due) and
+// asks again, after SLEEP_THERMAL_AFTER s of heat with the reason "Dark Wake Thermal Emergency". The release daemon
+// has no caller yet (phase 4); the dev build and the sim do.
+__attribute__((unused)) static int sleep_call(int how) {
+  io_connect_t fb = IOPMFindPowerManagement(MACH_PORT_NULL);
+  if (!fb) return SLEEP_REFUSED;
+  IOReturn r = kIOReturnNoMemory;
+  if (how == SLEEP_THERMAL) {
+    const void *k[] = {CFSTR("Sleep Reason")}, *v[] = {CFSTR("Dark Wake Thermal Emergency")};
+    CFDictionaryRef opt = CFDictionaryCreate(NULL, k, v, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (opt) { r = IOPMSleepSystemWithOptions(fb, opt); CFRelease(opt); }
+  } else r = IOPMSleepSystem(fb);
+  IOServiceClose(fb);
+  return r == kIOReturnSuccess ? SLEEP_ACCEPTED : r == kIOReturnNotPermitted ? SLEEP_NOT_PERMITTED : SLEEP_REFUSED;
+}
+// L3's record before /sbin/shutdown: always L3_RECORD bytes, the file replaced whole and synced (the cap: one record).
+__attribute__((unused)) static int l3_write(const char *reason) {
+  char rec[L3_RECORD];
+  l3_record(rec, (long long)wall(), reason);
+  return replace_file(DB_DIR, DB_DIR "/last-shutdown", DB_DIR "/last-shutdown.tmp", rec, sizeof rec, 1);
+}
+
+#ifdef DEV_PROBES
+// The dev build (owner tests R6 and R7): the ladder runs on the real readings and asks for the sleep for real; Low Power
+// is only logged, and L3 writes its record and a line ("dev l3 real": /sbin/shutdown). The guard is only logged.
+// dlog: lines that only this build writes, which DaemonLog.swift does not list.
+#define dlog logf_
+static struct {
+  double lease_until; int lease_uid, uid, test, refuse, refused, real, guard_said;
+  Lid lid; Guard guard; SleepTry sleep;
+} dev = {.lease_uid = -1, .uid = -1};
+static const char *const LID_ACT_TEXT[] = {"none", "L1: Low Power (logged only)", "L2: sleep", "L3: shutdown", "back to L0"};
+static const char *const GUARD_TEXT[] = {"none", "ask", "Low Power", "sleep", "shutdown"};
+static int heat_reason(const char *r) {
+  static const char *const heat[] = {"max_cooling", "spike", "trip", "battery", "fans_at_max", "l1_too_long"};
+  for (size_t i = 0; r && i < sizeof heat / sizeof *heat; i++) if (!strcmp(r, heat[i])) return 1;
+  return 0;
+}
+static void dev_l3(const char *reason) {
+  if (l3_write(reason)) dlog("dev: L3 record NOT written");
+  if (!dev.real) { dlog("L3 would run /sbin/shutdown -h now (%s)", reason); return; }
+  dlog("L3 runs /sbin/shutdown -h now (%s)", reason);
+  posix_spawn_file_actions_t fa;
+  posix_spawnattr_t at;
+  posix_spawn_file_actions_init(&fa);
+  posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+  posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
+  posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+  posix_spawnattr_init(&at);
+  posix_spawnattr_setflags(&at, POSIX_SPAWN_CLOEXEC_DEFAULT);
+  char *argv[] = {"/sbin/shutdown", "-h", "now", NULL}, *envp[] = {NULL};
+  pid_t pid; int st;
+  int rc = posix_spawn(&pid, "/sbin/shutdown", &fa, &at, argv, envp);
+  posix_spawn_file_actions_destroy(&fa); posix_spawnattr_destroy(&at);
+  if (rc) { dlog("dev: /sbin/shutdown could NOT be started"); return; }
+  while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+}
+static int dev_sleep_call(int how) {
+  if (dev.refuse && dev.refused < 2) { dev.refused++; return SLEEP_REFUSED; }  // "dev sleep-refused on": two refusals
+  return sleep_call(how);
+}
+// With smc_lock, every cycle; polled: the readings were taken in this cycle (lid_poll).
+static void dev_step(double now, int polled, int source, float t, int act) {
+  int lease = dev.lease_until > now;
+  LidIn in = {.now = now, .lid = lid_now, .enabled = dev.lease_until > 0, .on_ac = source == 0, .lease = lease,
+              .console = console_uid >= 0 && (dev.lease_uid == 0 || dev.lease_uid == console_uid),
+              .sleep_disabled = sleep_off, .marker = 1, .chip_ok = t >= 0, .avg_ok = !warming(&ctl),
+              .sensors_failed = ctl.fails >= MAX_FAILS, .max_cooling = ctl.emergency, .fans_max = act == ACT_MAX,
+              .chip = t, .avg = ctl.avg, .batt = batt_now, .batt_new = polled, .batt_c = batt_now_c,
+              .sleep_l3 = sleep_l3_ready(&dev.sleep), .sleep_asking = sleep_asking(&dev.sleep)};
+  LidLimits l = lid_limits(85, dev.test);
+  int a = lid_step(&dev.lid, &in, &l);
+  if (a != LID_ACT_NONE) dlog("dev: lid ladder %s (%s)", LID_ACT_TEXT[a], dev.lid.reason ? dev.lid.reason : "lid open");
+  if (a == LID_ACT_SLEEP) sleep_start(&dev.sleep, heat_reason(dev.lid.reason), now);
+  if (a == LID_ACT_RESTORE) dev.sleep = (SleepTry){0};
+  if (a == LID_ACT_SHUTDOWN) dev_l3(dev.lid.reason);
+  GuardIn g = {.now = now, .lid = lid_now, .others = !dev.lid.regime, .external = ext_now, .enabled = 1, .avg_ok = in.avg_ok,
+               .batt = batt_now, .batt_new = polled, .max_cooling = ctl.emergency, .sleep_l3 = 0, .sleep_asking = 1,
+               .avg = ctl.avg, .batt_c = batt_now_c};  // the shadow guard asks for no sleep
+  guard_step(&dev.guard, &g, &l);
+  if (dev.guard.acted != dev.guard_said) {
+    dlog("dev: the guard would act: %s (%s)", GUARD_TEXT[dev.guard.acted], dev.guard.acted && dev.guard.reason ? dev.guard.reason : "-");
+    dev.guard_said = dev.guard.acted;
+  }
+  int how = sleep_due(&dev.sleep, now), ready = sleep_l3_ready(&dev.sleep);
+  if (how == SLEEP_NONE) return;
+  int r = dev_sleep_call(how);
+  dlog("dev: sleep asked%s: %s", how == SLEEP_THERMAL ? " (Dark Wake Thermal Emergency)" : "",
+       r == SLEEP_ACCEPTED ? "accepted" : r == SLEEP_NOT_PERMITTED ? "NOT permitted" : "refused");
+  sleep_returned(&dev.sleep, r, now);
+  if (!ready && sleep_l3_ready(&dev.sleep)) dlog("dev: the sleep path failed: L3 possible");
+}
+static const char *dev_command(const Command *c) {
+  double now = mono();
+  switch (c->source) {
+  case DEV_LID:
+    dev.lease_until = c->seconds ? now + c->seconds : 0; dev.lease_uid = c->seconds ? dev.uid : -1;
+    if (c->seconds) dlog("dev: lid lease on AC for %d s (uid %s)", c->seconds, dev.uid == 0 ? "root" : "of the client");
+    else dlog("dev: lid lease off");
+    break;
+  case DEV_SLEEP:
+    sleep_start(&dev.sleep, c->on, now);
+    if (c->on) dev.sleep.first = now - SLEEP_THERMAL_AFTER;
+    dlog(c->on ? "dev: sleep asked by hand, for heat" : "dev: sleep asked by hand");
+    break;
+  case DEV_THRESHOLDS:
+    dev.test = c->on;
+    dlog(c->on ? "dev: thresholds test (L1 battery 30 °C, L2 battery 31 °C or average 60 °C, L3 battery 32 °C)" : "dev: thresholds normal");
+    break;
+  case DEV_REFUSED:
+    dev.refuse = c->on; dev.refused = 0;
+    dlog(c->on ? "dev: the next two sleeps are refused on purpose" : "dev: sleeps are asked for real");
+    break;
+  case DEV_L3:
+    dev.real = c->on;
+    dlog(c->on ? "dev: L3 runs /sbin/shutdown for real" : "dev: L3 only logs");
+    break;
+  }
+  return NULL;
+}
+#endif
+
 static void on_power(void *ref, io_service_t svc, uint32_t msg, void *arg) {
   (void)ref; (void)svc;
   if (msg == kIOMessageCanSystemSleep) {
@@ -4417,6 +5242,10 @@ static void on_power(void *ref, io_service_t svc, uint32_t msg, void *arg) {
           : ftst_stuck ? "the Mac is going to sleep: Ftst cannot be cleared, fans left in manual at maximum"
           : "the Mac is going to sleep: could NOT give all the fans back to Apple");
     awake_release(0); awake = (Awake){0};
+#ifdef DEV_PROBES
+    if (sleep_asking(&dev.sleep)) dlog("dev: the Mac is going to sleep: the sleep asked went through");
+    sleep_went(&dev.sleep);
+#endif
     event(EV_SLEEP, 0);
     write_status("asleep");
     pthread_mutex_unlock(&smc_lock);
@@ -4600,7 +5429,7 @@ static int cycle(void) {
   // (release_all); if Ftst cannot be cleared they stay in manual at maximum, in error, and it retries every cycle.
   // While that lasts (ftst_stuck) nothing else moves the fans: not the curve, not manual, not a restart. And with
   // the maximum needed, Ftst is not even retried: cleared, the fans would go to Apple only to be taken again.
-  int ftst = nfans ? fan_ftst() : FTST_ABSENT, unl = ftst != 0 && ftst != FTST_ABSENT;
+  int ftst = DRIVES && nfans ? fan_ftst() : FTST_ABSENT, unl = ftst != 0 && ftst != FTST_ABSENT;
   // (10 Dec 2026) With Ftst fancurve drives all the fans or none: at 1 macOS drives none, and a fan that never had
   // plausible limits cannot be put in manual. So while there is one (unfit) no fan is taken, not even at max cooling
   // or with failed sensors: no unlock, no write, macOS keeps them all and handles a hot Mac itself; the fans show as
@@ -4630,7 +5459,7 @@ static int cycle(void) {
     // It stays in manual: nothing is handed back or switched for it, so it is never left to nobody, Ftst or not. When
     // the fans go to Apple (yielded, giving, ACT_APPLE) its run ends instead (stall_after, give_back).
     fst[f].want = 0; fst[f].ours = 0;
-    int r = giving ? (gave ? -1 : 1) : apply(f, yielded ? ACT_APPLE : act, value, c, ctl.level, unl, &fan_apple[f], &asked, &fst[f]);
+    int r = !DRIVES ? 0 : giving ? (gave ? -1 : 1) : apply(f, yielded ? ACT_APPLE : act, value, c, ctl.level, unl, &fan_apple[f], &asked, &fst[f]);
     // Refused (-2): wait for macOS to let go. With Ftst not proven 0 a fan in error also starts the wait.
     if (!giving && (r == -2 || (r < 0 && unl))) refused = 1;
     // With Ftst not proven 0 every fan has to be driven by somebody: by us, in manual with the target (or at least
@@ -4661,7 +5490,7 @@ static int cycle(void) {
     logf_("with Ftst at 1 a fan does not take the target, or its mode cannot be read or set: giving all of them back to Apple (Ftst to 0) and retrying%s", more);
   }
   if (low) give_back();
-  if (nfans && !yielded) take_after(act, refused, ftst, now);
+  if (DRIVES && nfans && !yielded) take_after(act, refused, ftst, now);
   // After take_after, which may have just given the fans back for the 10 minutes: from this status on they are macOS's.
   // Never at maximum (take.until 0 there), never with the Apple profile, level 0 or quiet (ACT_APPLE: not asked).
   // limits: with Ftst a fan without plausible limits keeps every fan with Apple; without Ftst only when no fan has
@@ -4696,6 +5525,12 @@ static int cycle(void) {
   battery_low = ask_charge && !allowed;
   if (awake_step(&awake, allowed, !warming(&ctl), ctl.avg, now)) awake_take(ctl.avg);
   else awake_release(allowed);
+
+#ifdef DEV_PROBES
+  dev_step(now, lid_poll(now), source, t, act);
+#else
+  lid_poll(now);
+#endif
 
   // History: one sample per cycle; until the average is ready, the one of the restart readings applies.
   float ac[FAN_MAX_COUNT];
@@ -5055,6 +5890,10 @@ static const char *command(const Command *c) {
       event(EV_QUIET_OFF, 0); energy_due = 1;
     }
     return NULL;
+#ifdef DEV_PROBES
+  case CMD_DEV:
+    return dev_command(c);
+#endif
   }
   // An accepted command comes from the app, that is from someone at the Mac: if the full-wake notification had been
   // lost, manual does not stay suspended forever. And if macOS was not giving up the fans, it tries again now.
@@ -5069,6 +5908,10 @@ static const char *command(const Command *c) {
 // The command of a client that may change things. 1 if it changed something.
 static int client_run(Client *c) {
   pthread_mutex_lock(&smc_lock);
+#ifdef DEV_PROBES
+  uid_t uid; gid_t gid;
+  dev.uid = getpeereid(c->fd, &uid, &gid) ? -1 : (int)uid;
+#endif
   int was_quiet = quiet.active;
   const char *err = command_refusal(&c->cmd, &ctl, nfans);
   if (!err) err = command(&c->cmd);
@@ -5228,6 +6071,9 @@ int main(int argc, char **argv) {
     return 0;
   }
 
+#ifdef DEV_PROBES
+  mkdir(RUN_DIR, 0755);
+#endif
   // A single copy: the service and a copy started by hand would fight over the fans every 5 s.
   // It exits with an error, so launchd retries every 10 s and takes the hand copy's place when it ends.
   int lock = open(RUN_DIR "/fancurve.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
@@ -5266,6 +6112,7 @@ int main(int argc, char **argv) {
   max_temp(which);
   smc_summary(found, sizeof found);
   logf_("SMC: %s", found);
+  logf_("boot session id: %s", boot_read(boot_id, sizeof boot_id) ? "NOT readable" : "readable");
   limits_check(1);
   if ((ftst_stuck = stuck_at_start())) logf_("start: Ftst is not 0 and the fans are in manual at maximum: holding them there until Ftst clears");
   // A daemon that starts inside a DarkWake saw no sleep: launchd restarts it after a crash, or after it left because

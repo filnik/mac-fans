@@ -24,6 +24,17 @@ struct FancurveStatusTests {
         #expect(status.profileRunsFans)
     }
 
+    @Test func `reads the battery temperature and the lid and an older daemon has neither`() throws {
+        let read = try #require(Samples.status(Samples.v2([
+            "battery_temp": 31.5, "lid": ["closed": true, "causes_sleep": false, "sleep_disabled": NSNull()],
+        ]))?.v2)
+        #expect(read.batteryTemp == 31.5 && read.lid == .init(closed: true, causesSleep: false, sleepDisabled: nil))
+        let older = try #require(Samples.status(Samples.v2())?.v2)
+        #expect(older.batteryTemp == nil && older.lid == nil)
+        let odd = try #require(Samples.status(Samples.v2(["lid": ["closed": "yes", "causes_sleep": 1]]))?.v2)
+        #expect(odd.lid == .init())
+    }
+
     @Test func `parses version 2`() throws {
         let until = Samples.now.timeIntervalSince1970 + 900
         let status = try #require(Samples.status(Samples.v2([

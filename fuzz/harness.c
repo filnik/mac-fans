@@ -24,6 +24,7 @@
 #include <IOKit/ps/IOPowerSources.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
 #include <Security/Security.h>
+#include <SystemConfiguration/SCDynamicStoreCopySpecific.h>
 #include <bsm/libbsm.h>
 #include <ctype.h>
 #include <dispatch/dispatch.h>
@@ -213,6 +214,13 @@ static int fz_forbidden(const char *what) { fz_fail("the harness reached %s: it 
 #define IOServiceMatching(x) NULL
 #define IOServiceOpen(s, t, ty, c) ((kern_return_t)fz_forbidden("IOKit"))
 #define IORegisterForSystemPower(a, b, c, d) ((void)(d), (io_connect_t)fz_forbidden("IOKit"))
+#define IOServiceGetMatchingServices(port, match, it) (*(it) = 0, (kern_return_t)fz_forbidden("IOKit"))
+#define IOIteratorNext(it) ((io_object_t)fz_forbidden("IOKit"))
+#define IOPMCopySystemPowerSettings() ((CFDictionaryRef)(intptr_t)fz_forbidden("the power settings"))
+#define SCDynamicStoreCopyConsoleUser(store, uid, gid) ((void)(uid), (void)(gid), (CFStringRef)(intptr_t)fz_forbidden("the console user"))
+#define IOPMFindPowerManagement(port) ((io_connect_t)fz_forbidden("a sleep"))
+#define IOPMSleepSystem(fb) ((IOReturn)fz_forbidden("a sleep"))
+#define IOPMSleepSystemWithOptions(fb, opt) ((IOReturn)fz_forbidden("a sleep"))
 #define IOPMAssertionCreateWithName(a, b, c, d) ((IOReturn)fz_forbidden("a power assertion"))
 #define posix_spawn(pid, path, fa, at, argv, envp) (*(pid) = 0, (void)(argv), (void)(envp), fz_forbidden("posix_spawn"))
 #define read(fd, buf, n) fz_read(fd, buf, n)
@@ -252,9 +260,14 @@ static uint32_t fz_hash(const uint8_t *d, size_t n) {
 }
 // Everything a command may change, as one number.
 static uint32_t state_hash(void) {
-  struct { Settings set; int man, pct, quiet, dark; double until; } v;
+  struct { Settings set; int man, pct, quiet, dark; double until; int dev[6]; } v;
   memset(&v, 0, sizeof v);
   v.set = settings; v.man = manual.active; v.pct = manual.percent; v.quiet = quiet.active; v.dark = dark_wake; v.until = take.until;
+#ifdef DEV_PROBES
+  // the dev build's switches, without the times and the uid, which differ between root and the app
+  int d[6] = {dev.lease_until > 0, dev.test, dev.refuse, dev.real, dev.sleep.first != 0, dev.sleep.heat};
+  memcpy(v.dev, d, sizeof d);
+#endif
   return fz_hash((const uint8_t *)&v, sizeof v);
 }
 // The daemon as it is right after start on a Mac with two fans, with nobody connected. variant picks the states in
@@ -284,6 +297,9 @@ static void fz_reset(unsigned variant) {
   energy_cur[0] = energy_cur[1] = (variant & 4) || (variant & 8) ? -1 : 0;
   energy_yield[0] = energy_yield[1] = 0;
   cur_profile = -1; cur_battery = 0; dark_wake = 0; energy_due = 0;
+#ifdef DEV_PROBES
+  memset(&dev, 0, sizeof dev); dev.lease_uid = dev.uid = -1;
+#endif
 }
 static int fz_connect(int uid) {
   if (fz_nconn == FZ_CONNS) return -1;
@@ -416,6 +432,18 @@ static void canonical(const Command *c, char *out, size_t n) {
   case CMD_PROCS: snprintf(out, n, "procs"); break;
   case CMD_QUIET: if (c->seconds) snprintf(out, n, "quiet %d", c->seconds); else snprintf(out, n, "quiet off"); break;
   case CMD_ENERGY: snprintf(out, n, "energy-mode %s %d", src[c->source], c->mode); break;
+#ifdef DEV_PROBES
+  case CMD_DEV: {
+    static const char *const two[][2] = {{"thresholds normal", "thresholds test"}, {"sleep-refused off", "sleep-refused on"}, {"l3 log", "l3 real"}};
+    if (c->on < 0 || c->on > 1) fz_fail("dev with on = %d", c->on);
+    if (c->source == DEV_LID && c->seconds) snprintf(out, n, "dev lid ac %d", c->seconds);
+    else if (c->source == DEV_LID) snprintf(out, n, "dev lid ac off");
+    else if (c->source == DEV_SLEEP) snprintf(out, n, c->on ? "dev sleep emergency" : "dev sleep");
+    else if (c->source >= DEV_THRESHOLDS && c->source <= DEV_L3) snprintf(out, n, "dev %s", two[c->source - DEV_THRESHOLDS][c->on]);
+    else fz_fail("dev subcommand %d", c->source);
+    break;
+  }
+#endif
   default: fz_fail("parse_command gave kind %d, which the harness does not know: add it to canonical()", c->kind);
   }
 }
@@ -431,6 +459,9 @@ static void check_command(const uint8_t *line, size_t len) {
     if (c.kind == CMD_MANUAL && (c.percent < 0 || c.percent > 100 || c.seconds < 0 || c.seconds > 86400)) fz_fail("manual out of range");
     if (c.kind == CMD_QUIET && c.seconds && (c.seconds < QUIET_MIN || c.seconds > QUIET_MAX)) fz_fail("quiet out of range");
     if (c.kind == CMD_ENERGY && (c.mode < 0 || c.mode > 2 || c.source < 0 || c.source > 2)) fz_fail("energy-mode out of range");
+#ifdef DEV_PROBES
+    if (c.kind == CMD_DEV && (c.seconds < 0 || c.seconds > 86400)) fz_fail("dev lid out of range");
+#endif
   }
   free(copy);
 }

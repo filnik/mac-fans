@@ -1,6 +1,7 @@
 #!/bin/bash
 # The checks a commit must pass. .githooks/pre-commit runs this; by hand: ./check.sh [--all|--soak]
-#   always                         staged leak guard, guard fixtures, daemon units, simulator and fuzz corpus
+#   always                         staged leak guard, guard fixtures, daemon units, simulator, fuzz corpus, and a release
+#                                  daemon without the dev build's commands
 #   fancurve.c or smc.h staged     30 s of fuzzing (fuzz/run.sh)
 #   anything under app/ staged     swift build && swift test
 #   --all                          also scan the working tree and history, and run every test
@@ -52,11 +53,22 @@ simulator() {
   TMPDIR="$own" SIM_KEEP= bash sim/run.sh && rmdir "$own"
 }
 app_tests() { (cd app && swift build && swift test); }
+# The release daemon holds none of the dev build's commands, lines or paths (DEV_PROBES, scripts/dev-daemon.sh), and no
+# release or install script turns it on.
+release_has_no_dev() {
+  local pat='fancurve-dev|sleep-refused|dev: |L3 would run' found
+  cc -O2 -framework IOKit -o "$T/fancurve-release" fancurve.c && cc -O2 -DDEV_PROBES -framework IOKit -o "$T/fancurve-dev" fancurve.c || return 1
+  strings -a "$T/fancurve-dev" | grep -Eq "$pat" || { echo "ERROR: the pattern no longer finds the dev build's strings"; return 1; }
+  found=$(strings -a "$T/fancurve-release" | grep -E "$pat") && { echo "ERROR: the release daemon contains: $found"; return 1; }
+  found=$(grep -n DEV_PROBES install.sh app/scripts/*.sh) && { echo "ERROR: DEV_PROBES in a release or install script: $found"; return 1; }
+  return 0
+}
 
 step "leak guard fixtures" python3 -B tests/test_leak_guard.py
 step "daemon unit tests" unit_tests
 step "simulator (sim/run.sh)" simulator
 step "fuzz corpus under ASan/UBSan" bash fuzz/run.sh replay
+step "release daemon has no dev probes" release_has_no_dev
 if staged '^(fancurve\.c|smc\.h)$'; then step "fuzzing, 30 s" bash fuzz/run.sh fuzz 30; fi
 if staged '^(app/|tests/test_appcast\.py$)'; then step "Sparkle appcast fixtures" python3 -B tests/test_appcast.py; fi
 if staged '^app/'; then step "app: swift build && swift test" app_tests; fi

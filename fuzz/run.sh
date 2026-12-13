@@ -1,7 +1,7 @@
 #!/bin/bash
 # Fuzzing of what fancurve reads as root from other processes (see harness.c). Nothing here touches the SMC, pmset,
 # the installed service or a real socket; it needs no sudo. Apple's clang has no libFuzzer, so the fuzzer is driver.c.
-#   fuzz/run.sh replay            every committed input once under ASan and UBSan: seconds, same result every time
+#   fuzz/run.sh replay            every committed input once under ASan and UBSan, line and sock also on the dev build
 #   fuzz/run.sh fuzz [SECONDS]    fuzz every target on one core, SECONDS in all (default 30); findings in $FUZZ_DIR/out
 #   fuzz/run.sh min TARGET FILE   shrink a failing input to FILE.min
 #   fuzz/run.sh keep              add what the last fuzz run found to fuzz/corpus, without the inputs that add no coverage
@@ -30,7 +30,10 @@ build() {
 case "${1:-}" in
   replay)
     build fuzz -fsanitize-coverage=inline-8bit-counters
-    for t in $TARGETS; do "$B/fuzz" replay "$t" "$B/work" "$HERE/corpus/$t"; done ;;
+    for t in $TARGETS; do "$B/fuzz" replay "$t" "$B/work" "$HERE/corpus/$t"; done
+    # the dev build (-DDEV_PROBES, scripts/dev-daemon.sh): its commands through the parser and the socket
+    build fuzz-dev -fsanitize-coverage=inline-8bit-counters -DDEV_PROBES
+    for t in line sock; do echo "dev build:"; "$B/fuzz-dev" replay "$t" "$B/work" "$HERE/corpus/$t"; done ;;
   fuzz)
     build fuzz -fsanitize-coverage=inline-8bit-counters
     total="${2:-30}"; rc=0

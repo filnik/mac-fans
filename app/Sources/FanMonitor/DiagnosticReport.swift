@@ -354,6 +354,7 @@ enum DiagnosticReport {
             "descent": .object(["reason": .code]),
             "energy_override": .object(["ac": override, "battery": override]),
             "keep_awake_blocked": .code, "energy_mode_pending": modes,
+            "battery_temp": .number, "lid": .object(["closed": .flag, "causes_sleep": .flag, "sleep_disabled": .flag]),
             "service": .object(["version": .text(DaemonLog.version), "build": .number]),
             "event": .object(["seq": .number, "type": .code, "time": .number]),
         ]

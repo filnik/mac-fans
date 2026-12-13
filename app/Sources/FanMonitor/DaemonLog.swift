@@ -30,6 +30,8 @@ enum DaemonLog {
         + #"; live sensors -?\d{1,4} of -?\d{1,4} \(off -?\d{1,4}, faulty -?\d{1,4}\)"#
     /// IOPMrootDomain's System Capabilities as fancurve writes them (caps_text).
     private static let capabilities = #"\d{1,10}, graphics (?:on|off)|not readable"#
+    /// A reading of the lid or of pmset (flag_text).
+    private static let yesNo = "yes|no|not readable"
     /// " (N more times in the last M min)" after a line that would repeat (repeat_more), or nothing.
     private static let more = #"(?: \(\d{1,7} more times in the last \d{1,7} min\))?"#
     /// Why the first read after a start did what it did with a source's power mode (energy_start_line).
@@ -191,6 +193,13 @@ enum DaemonLog {
         ("start: Ftst is not 0 and the fans are in manual at maximum: holding them there until Ftst clears", []),
         ("start: System Capabilities %s: Power Nap rules until the full wake", [capabilities]),
         ("start: System Capabilities %s: full wake rules", [capabilities]),
+        ("boot session id: %s", ["readable|NOT readable"]),
+        ("lid: %s", [#"none on this Mac|closed|open|not known \(AppleClamshellState and MSLD disagree\)|not readable"#]),
+        ("AppleClamshellCausesSleep: %s", [yesNo]),
+        ("sleep disabled (pmset disablesleep): %s", [yesNo]),
+        ("console user: %s", ["nobody|present|changed"]),
+        ("battery temperature: %s", [#"TB[0-2]T|B0AT|none on this Mac|NOT readable \(no plausible value\)"#]),
+        ("external display with the lid closed: %s (provisional reading)", ["yes|no"]),
         ("fancurve.err was %lld bytes: it is now fancurve.err.old and a new one starts", []),
         ("fancurve.err was %lld bytes and could not become fancurve.err.old (%s): emptied", [systemError]),
         ("%s was %lld bytes: it is now %s.old and a new one starts", [#"fancurve\.log"#, #"fancurve\.log"#]),

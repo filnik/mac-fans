@@ -27,6 +27,15 @@ static double cli_now(void) {
   return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
 
+// What a MacBook has besides the fans: the battery's temperature and the lid as the SMC says (none on desktops).
+static void show_body(void) {
+  float t = 0; char k[5] = "";
+  int b = battery_temp(&t, k), lid = lid_msld();
+  if (b == BATT_OK) printf("battery %.1f C (%s)\n", t, k);
+  else printf("battery temperature: %s\n", b == BATT_NONE ? "none (no TB0T, TB1T, TB2T or B0AT)" : "NOT readable (no plausible value)");
+  printf("lid (MSLD): %s\n", lid == 1 ? "closed" : lid == 0 ? "open" : lid == LID_SMC_NONE ? "no key" : "NOT readable");
+}
+
 static void show(int n) {
   for (int f = 0; f < n; f++) {
     float ac = -1, tg = -1, mn = -1, mx = -1;
@@ -42,6 +51,7 @@ static void show(int n) {
   else if (ftst == FTST_ABSENT) printf("mode key %s, without Ftst\n", k);
   else if (ftst == FTST_UNREADABLE) printf("mode key %s, Ftst NOT readable\n", k);
   else printf("mode key %s, Ftst = %d%s\n", k, ftst, ftst ? " (unlock active: macOS does not drive the fans)" : "");
+  show_body();
 }
 
 // The fan is in manual with a target of ours: a number, at least want (minus the re-read margin) and inside its limits.
@@ -134,7 +144,7 @@ int main(int c, char **v) {
   int n = fan_count();
   if (n < 0) { fprintf(stderr, "fan count not readable\n"); return 1; }
   // Without fans "auto" is fine as it is: uninstall.sh uses it to check that they went back to Apple.
-  if (n == 0) { fprintf(stderr, "this Mac has no fans\n"); return c >= 2 && strcmp(v[1], "auto") ? 1 : 0; }
+  if (n == 0) { if (c < 2) show_body(); fprintf(stderr, "this Mac has no fans\n"); return c >= 2 && strcmp(v[1], "auto") ? 1 : 0; }
   if (c < 2) { show(n); return 0; }
 
   float want = 0;

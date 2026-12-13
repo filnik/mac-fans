@@ -12,6 +12,7 @@
 #include <IOKit/ps/IOPowerSources.h>
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
+#include <SystemConfiguration/SCDynamicStoreCopySpecific.h>
 #include <dispatch/dispatch.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -125,6 +126,51 @@ static int sim_rename(const char *from, const char *to);
 // is a DarkWake; < 0: the property cannot be read. sim_no_log_old: the log cannot become fancurve.log.old.
 static volatile int sim_caps = 15, sim_no_log_old;
 static CFTypeRef sim_capabilities(void) { int v = sim_caps; return v < 0 ? NULL : CFNumberCreate(NULL, kCFNumberIntType, &v); }
+// The lid, pmset, the console, the boot and the displays ("lid"). Lid flags: -1 absent, 0 No, 1 Yes, 2 an odd type.
+// sim_sleep_off: -2 no settings, -1 not named, 0/1, 2 odd. sim_console: -1 nobody, -2 the login window, else a uid.
+// sim_ext: 0 no framebuffer, 1 an external one with a display, 2 an external port without one.
+static volatile int sim_clamshell = -1, sim_causes = -1, sim_sleep_off = -1, sim_console = 501, sim_boot_ok = 1, sim_ext;
+static volatile int sim_fb_next, sim_sleeps, sim_sleep_result = kIOReturnSuccess, sim_pm_none;
+static char sim_sleep_reason[64];
+static CFTypeRef sim_flag(int v) { return v < 0 ? NULL : v > 1 ? CFStringCreateWithCString(NULL, "odd", kCFStringEncodingUTF8) : CFRetain(v ? kCFBooleanTrue : kCFBooleanFalse); }
+static CFTypeRef sim_registry(io_registry_entry_t e, CFStringRef key) {
+  if (CFEqual(key, CFSTR("System Capabilities"))) return sim_capabilities();
+  if (CFEqual(key, CFSTR(kAppleClamshellStateKey))) return sim_flag(sim_clamshell);
+  if (CFEqual(key, CFSTR(kAppleClamshellCausesSleepKey))) return sim_flag(sim_causes);
+  if (e == 101 && CFEqual(key, CFSTR("external"))) return sim_flag(sim_ext > 0);
+  if (e == 101 && CFEqual(key, CFSTR("DisplayAttributes")) && sim_ext == 1) return CFDictionaryCreate(NULL, NULL, NULL, 0, NULL, NULL);
+  return NULL;
+}
+static kern_return_t sim_matching_services(io_iterator_t *it) { *it = 100; sim_fb_next = sim_ext ? 101 : 0; return KERN_SUCCESS; }
+static io_object_t sim_iterator_next(void) { int e = sim_fb_next; sim_fb_next = 0; return (io_object_t)e; }
+static CFDictionaryRef sim_pm_settings(void) {
+  int v = sim_sleep_off;
+  if (v == -2) return NULL;
+  CFTypeRef f = v == -1 ? NULL : sim_flag(v);
+  const void *k[] = {CFSTR("SleepDisabled")}, *val[] = {f};
+  CFDictionaryRef d = CFDictionaryCreate(NULL, k, val, f ? 1 : 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  if (f) CFRelease(f);
+  return d;
+}
+static CFStringRef sim_console_user(uid_t *uid, gid_t *gid) {
+  int v = sim_console;
+  if (v == -1) return NULL;
+  *uid = v == -2 ? 0 : (uid_t)v; *gid = 20;
+  return CFStringCreateWithCString(NULL, v == -2 ? "loginwindow" : "someone", kCFStringEncodingUTF8);
+}
+static int sim_sysctlbyname(const char *name, void *out, size_t *len, void *in, size_t inlen) {
+  static const char id[] = "00000000-1111-2222-3333-444444444444";
+  if (in || inlen || strcmp(name, "kern.bootsessionuuid") || !sim_boot_ok) { errno = ENOENT; return -1; }
+  if (*len < sizeof id) { errno = ENOMEM; return -1; }
+  memcpy(out, id, sizeof id); *len = sizeof id;
+  return 0;
+}
+static IOReturn sim_sleep_system(CFDictionaryRef opt) {
+  CFStringRef r = opt ? CFDictionaryGetValue(opt, CFSTR("Sleep Reason")) : NULL;
+  if (!r || !CFStringGetCString(r, sim_sleep_reason, sizeof sim_sleep_reason, kCFStringEncodingUTF8)) strcpy(sim_sleep_reason, "-");
+  sim_sleeps++;
+  return sim_sleep_result;
+}
 static int sim_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *at,
                      char *const argv[], char *const envp[]);
 
@@ -156,6 +202,15 @@ static Key keys_m1pro[] = {
   {"F1Ac", "flt ", 4, {0}}, {"F1Tg", "flt ", 4, {0}}, {"F1Mn", "flt ", 4, {0}}, {"F1Mx", "flt ", 4, {0}}, {"F1Md", "ui8 ", 1, {0}},
   {"Tp01", "flt ", 4, {0}}, {"Tp05", "flt ", 4, {0}}, {"Te05", "flt ", 4, {0}, 0, -6}, {"Tg05", "flt ", 4, {0}, 0, -2},
   {"TCMb", "flt ", 4, {0}}, {"TaLP", "flt ", 4, {0}},
+};
+// The M5 with a battery (TB0T, TB1T, B0AT) and the lid key MSLD ("lid"). B0AT is implausible: the hottest plausible counts.
+static Key keys_lid[] = {
+  {"#KEY", "ui32", 4, {0, 0, 0, 0}}, {"FNum", "ui8 ", 1, {2}},
+  {"F0Ac", "flt ", 4, {0}}, {"F0Tg", "flt ", 4, {0}}, {"F0Mn", "flt ", 4, {0}}, {"F0Mx", "flt ", 4, {0}}, {"F0md", "ui8 ", 1, {0}},
+  {"F1Ac", "flt ", 4, {0}}, {"F1Tg", "flt ", 4, {0}}, {"F1Mn", "flt ", 4, {0}}, {"F1Mx", "flt ", 4, {0}}, {"F1md", "ui8 ", 1, {0}},
+  {"Tp01", "flt ", 4, {0}}, {"Tp05", "flt ", 4, {0}}, {"Tg0f", "flt ", 4, {0}}, {"TVD0", "flt ", 4, {0}}, {"TCMb", "flt ", 4, {0}},
+  {"TVMX", "flt ", 4, {0}}, {"TaLP", "flt ", 4, {0}},
+  {"TB0T", "flt ", 4, {0}, 1, 30}, {"TB1T", "flt ", 4, {0}, 1, 31.5f}, {"B0AT", "flt ", 4, {0}, 1, 120}, {"MSLD", "ui8 ", 1, {0}},
 };
 // 13" MacBook Pro M1: one fan, mode in F0Md, no Ftst; sensors in quads (a, b, x, z), two Tg keys
 // stuck at 0, and Th/Ts keys hotter that fancurve does not read.
@@ -312,7 +367,15 @@ static CFTypeRef sim_ps_info(void) {
 #define PEER_SIGNED(t) sim_signed(t)
 #define LOG_PATH RUN_DIR "/fancurve.log"
 #define ERR_PATH RUN_DIR "/fancurve.err"
-#define IORegistryEntryCreateCFProperty(entry, key, allocator, options) sim_capabilities()
+#define IORegistryEntryCreateCFProperty(entry, key, allocator, options) sim_registry(entry, key)
+#define IOServiceGetMatchingServices(port, match, it) sim_matching_services(it)
+#define IOIteratorNext(it) sim_iterator_next()
+#define IOPMCopySystemPowerSettings() sim_pm_settings()
+#define SCDynamicStoreCopyConsoleUser(store, uid, gid) sim_console_user(uid, gid)
+#define sysctlbyname sim_sysctlbyname
+#define IOPMFindPowerManagement(port) (sim_pm_none ? 0 : 1)
+#define IOPMSleepSystem(fb) sim_sleep_system(NULL)
+#define IOPMSleepSystemWithOptions(fb, opt) sim_sleep_system(opt)
 #define IOPSGetProvidingPowerSourceType(x) (sim_source_unknown ? (CFStringRef)NULL : sim_battery ? CFSTR("Battery Power") : CFSTR("AC Power"))
 #define IOPSCopyPowerSourcesInfo() sim_ps_info()
 #define IOPSCopyPowerSourcesList(info) CFRetain(info)
@@ -354,6 +417,7 @@ static int sim_thread_create(pthread_t *thread, const pthread_attr_t *attr, void
 #include "fancurve.c"
 #undef pthread_create
 #undef main
+#undef sysctlbyname
 // The fans CLI on the same fake SMC and clock (the "cli" scenarios).
 #define main fans_main
 #include "fans.c"
@@ -2669,9 +2733,98 @@ static void test_restart(pthread_t th) {
 
 // The development Mac: fans that appear late, a fan that refuses at maximum, a mode key that takes no write, a
 // power source that cannot be read.
+// Energy plan phase 3: the lid, the battery and the session, read every 10 s, in the status and in the log on change.
+// The release daemon acts on none of them; the verified sleep and L3's record are called here directly.
+static void test_lid(pthread_t th) {
+  wait_s(12);
+  CHECK(has("\"battery_temp\":31.5,\"lid\":{\"closed\":false,\"causes_sleep\":true,\"sleep_disabled\":false},"));
+  CHECK(logged("lid: open") == 1 && logged("AppleClamshellCausesSleep: yes") == 1 && logged("battery temperature: TB1T") == 1 &&
+        logged("sleep disabled (pmset disablesleep): no") == 1 && logged("console user: present") == 1 &&
+        logged("boot session id: readable") == 1 && console_uid == 501 && strlen(boot_id) == 36);
+  CHECK(!logged("someone") && !logged("00000000-1111"));  // neither the user's name nor the boot id reaches the log
+  // closed, with an external display: AppleClamshellCausesSleep goes No (also with anyone's sleep mask)
+  sim_clamshell = 1; key_named("MSLD")->b[0] = 1; sim_causes = 0; sim_ext = 1; wait_s(11);
+  CHECK(logged("lid: closed") == 1 && logged("AppleClamshellCausesSleep: no") == 1 &&
+        logged("external display with the lid closed: yes (provisional reading)") == 1 && has("\"lid\":{\"closed\":true,\"causes_sleep\":false,"));
+  sim_ext = 2; wait_s(10);  // a port without a display is no external display
+  CHECK(logged("external display with the lid closed: no (provisional reading)") == 1);
+  // the registry and MSLD disagree: once is a lid caught moving, twice is not known
+  sim_clamshell = 0; wait_s(10);
+  CHECK(has("\"closed\":true") && !logged("lid: not known"));
+  wait_s(10);
+  CHECK(logged("lid: not known (AppleClamshellState and MSLD disagree)") == 1 && has("\"lid\":{\"closed\":null,"));
+  // AppleClamshellState absent: MSLD alone; then MSLD odd
+  sim_clamshell = -1; key_named("MSLD")->b[0] = 0; wait_s(10);
+  CHECK(logged("lid: open") == 2 && has("\"closed\":false"));
+  key_named("MSLD")->b[0] = 7; wait_s(10);
+  CHECK(logged("lid: not readable") == 1 && has("\"closed\":null"));
+  // pmset odd, then on; the login window is nobody; the battery keys all implausible
+  sim_sleep_off = 2; sim_console = -2; wait_s(10);
+  CHECK(logged("sleep disabled (pmset disablesleep): not readable") == 1 && has("\"sleep_disabled\":null}") &&
+        logged("console user: nobody") == 1 && console_uid == -1);
+  sim_sleep_off = 1; sim_console = 502; key_named("TB0T")->value = key_named("TB1T")->value = 95; wait_s(10);
+  CHECK(logged("sleep disabled (pmset disablesleep): yes") == 1 && has("\"sleep_disabled\":true}") && console_uid == 502 &&
+        logged("battery temperature: NOT readable (no plausible value)") == 1 && !has("battery_temp"));
+  // the verified sleep: plain, then with the thermal reason; refused and not permitted are told apart
+  CHECK(sleep_call(SLEEP_NORMAL) == SLEEP_ACCEPTED && sim_sleeps == 1 && !strcmp(sim_sleep_reason, "-"));
+  CHECK(sleep_call(SLEEP_THERMAL) == SLEEP_ACCEPTED && sim_sleeps == 2 && !strcmp(sim_sleep_reason, "Dark Wake Thermal Emergency"));
+  sim_sleep_result = kIOReturnNotPermitted; CHECK(sleep_call(SLEEP_NORMAL) == SLEEP_NOT_PERMITTED);
+  sim_sleep_result = kIOReturnError; CHECK(sleep_call(SLEEP_NORMAL) == SLEEP_REFUSED);
+  sim_pm_none = 1; CHECK(sleep_call(SLEEP_NORMAL) == SLEEP_REFUSED && sim_sleeps == 4);
+  // L3's record: one record of L3_RECORD bytes, replaced whole, however long the reason
+  char longer[400]; memset(longer, 'a', sizeof longer - 1); longer[sizeof longer - 1] = 0;
+  struct stat sb;
+  CHECK(l3_write("battery_l3") == 0 && stat(DB_DIR "/last-shutdown", &sb) == 0 && sb.st_size == L3_RECORD);
+  CHECK(l3_write(longer) == 0 && stat(DB_DIR "/last-shutdown", &sb) == 0 && sb.st_size == L3_RECORD);
+  term(th);
+}
+#ifdef DEV_PROBES
+// The dev build ("dev", built with -DDEV_PROBES): never an SMC write; the dev commands from root and the trusted app only;
+// the ladder on the readings with R6's limits: L1 logged, L2 asks for the sleep, which goes through; the Mac wakes with
+// the lid still closed and hot: a new try at once (none came before the fix), refused twice on purpose, so L3 writes its
+// line and record; later the thermal reason. In the regime the guard stays out; with no lease it says what it would do.
+static void test_dev(pthread_t th) {
+  wait_s(12);
+  CHECK(has("\"keep_awake\":{\"enabled\":false") && !strcmp(ask("dev thresholds test"), "ok\n") && logged("dev: thresholds test") == 1);
+  set_unsigned(1);
+  CHECK(!strcmp(ask("dev l3 real"), "error permission denied\n") && !logged("dev: L3 runs"));
+  set_unsigned(0);
+  CHECK(!strcmp(ask("dev lid ac 0"), "error bad value\n") && !strcmp(ask("dev x"), "error bad value\n"));
+  sim_peer = 0; CHECK(!strcmp(ask("dev lid ac 600"), "ok\n")); sim_peer = getuid();
+  wait_s(11);  // armed with the lid open: battery at 30.5 °C, under 38
+  sim_clamshell = 1; key_named("MSLD")->b[0] = 1; wait_s(11);
+  CHECK(logged("dev: lid ladder L1: Low Power (logged only) (battery)") == 1 && !sim_sleeps);
+  key_named("TB1T")->value = 31.5; wait_s(21);
+  CHECK(logged("dev: lid ladder L2: sleep (battery)") == 1 && logged("dev: sleep asked: accepted") >= 1 && sim_sleeps >= 1);
+  on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+  CHECK(logged("dev: the Mac is going to sleep: the sleep asked went through") == 1 && has("\"state\":\"asleep\""));
+  sim_peer = 0; CHECK(!strcmp(ask("dev sleep-refused on"), "ok\n")); sim_peer = getuid();
+  sim_slept += 600; wait_s(3);  // the daemon sees the wake on its clocks, before the notification
+  CHECK(logged("dev: lid ladder L2: sleep (battery)") == 2 && logged("dev: sleep asked: refused") == 1 && !logged("dev: the guard would act"));
+  on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL); wait_s(25);
+  CHECK(logged("dev: sleep asked: refused") == 2 && logged("dev: the sleep path failed: L3 possible") == 1);
+  key_named("TB1T")->value = 32.5; wait_s(21);
+  char rec[L3_RECORD + 1] = "";
+  FILE *f = fopen(DB_DIR "/last-shutdown", "r");
+  if (f) { rec[fread(rec, 1, L3_RECORD, f)] = 0; fclose(f); }
+  CHECK(logged("L3 would run /sbin/shutdown -h now (battery)") == 1 && strlen(rec) == L3_RECORD && !strncmp(rec, "shutdown ", 9));
+  wait_s(60);
+  CHECK(logged("dev: sleep asked (Dark Wake Thermal Emergency): accepted") >= 1 && !strcmp(sim_sleep_reason, "Dark Wake Thermal Emergency"));
+  sim_clamshell = 0; key_named("MSLD")->b[0] = 0; wait_s(11);
+  CHECK(logged("dev: lid ladder back to L0 (lid open)") == 1);
+  sim_peer = 0; CHECK(!strcmp(ask("dev lid ac off"), "ok\n")); sim_peer = getuid();
+  sim_clamshell = 1; key_named("MSLD")->b[0] = 1; wait_s(11);
+  CHECK(logged("dev: the guard would act: sleep (battery)") == 1 && logged("dev: lid ladder") == 5);
+  term(th);
+  CHECK(sim_smc_writes == 0);
+}
+#endif
 static void test_m5x(pthread_t th) {
   // F14. the SMC showed one fan at startup: the second is found within a minute and driven
-  wait_s(12); sim_temp = 80; wait_s(65);
+  wait_s(12);
+  // no battery keys and no lid: neither in the status, one line each at the start
+  CHECK(logged("battery temperature: none on this Mac") == 1 && logged("lid: none on this Mac") == 1 && !has("battery_temp") && !has("\"lid\":"));
+  sim_temp = 80; wait_s(65);
   CHECK(md(0) == 1 && md(1) == 0 && has("\"fans\":[{\"by_apple\":false,\"error\":false}]"));
   sim_fans = 2; wait_s(70);
   CHECK(logged("fans found: 2") == 1 && md(1) == 1 && tg(1) == 3200 && has(BOTH_OK));
@@ -3594,6 +3747,10 @@ int main(int argc, char **argv) {
   if (machine && !strcmp(machine, "energy-crash-call")) energy_crash_call_fixture();
   if (machine && !strncmp(machine, "logcap", 6)) logcap_fixture(!strcmp(machine, "logcap-fail"));
   if (machine && !strcmp(machine, "m5x")) sim_fans = 1;
+  if (machine && !strcmp(machine, "lid")) { sim_table(keys_lid, sizeof keys_lid / sizeof *keys_lid); sim_clamshell = 0; sim_causes = 1; }
+  if (machine && !strcmp(machine, "dev")) {
+    sim_table(keys_lid, sizeof keys_lid / sizeof *keys_lid); sim_clamshell = 0; sim_causes = 1; key_named("TB1T")->value = 30.5;
+  }
   if (machine && !strcmp(machine, "term")) sim_temp = 90;  // fans on the curve: the stop has them to hand back
   if (machine && !strcmp(machine, "restart")) {  // what a daemon stopped with Ftst stuck leaves behind
     key_named("Ftst")->b[0] = 1; key_named("F0Md")->b[0] = key_named("F1Md")->b[0] = 1;
@@ -3671,6 +3828,10 @@ int main(int argc, char **argv) {
     else if (!strcmp(machine, "stuck2")) test_stuck2(th);
     else if (!strcmp(machine, "restart")) test_restart(th);
     else if (!strcmp(machine, "m5x")) test_m5x(th);
+    else if (!strcmp(machine, "lid")) test_lid(th);
+#ifdef DEV_PROBES
+    else if (!strcmp(machine, "dev")) test_dev(th);
+#endif
     else if (!strcmp(machine, "stop10")) test_stop10(th);
     else if (!strcmp(machine, "lowtg")) test_lowtg(th);
     else if (!strcmp(machine, "sensors")) test_sensors(th);

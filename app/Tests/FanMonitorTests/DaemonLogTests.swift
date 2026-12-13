@@ -323,6 +323,18 @@ struct DaemonLogTests {
         }
     }
 
+    @Test func `the lid and battery and session lines are known and never carry a name or an id`() {
+        for line in ["lid: closed", "lid: not known (AppleClamshellState and MSLD disagree)", "AppleClamshellCausesSleep: no",
+                     "sleep disabled (pmset disablesleep): not readable", "console user: present", "battery temperature: TB1T",
+                     "battery temperature: NOT readable (no plausible value)", "boot session id: readable",
+                     "external display with the lid closed: yes (provisional reading)"] {
+            #expect(DaemonLog.isKnown("13/12 09:00:01 " + line), "\(line)")
+        }
+        #expect(!DaemonLog.isKnown("13/12 09:00:01 console user: alice"))
+        #expect(!DaemonLog.isKnown("13/12 09:00:01 boot session id: 00000000-1111-2222-3333-444444444444"))
+        #expect(!DaemonLog.isKnown("13/12 09:00:01 battery temperature: Tp01"))
+    }
+
     /// (7 Dec) fancurve's new lines go in the report next to the old ones that older services still write; the lines that
     /// name the process behind the heat never do.
     @Test func `old and new daemon lines are known and the process behind the heat stays out`() {

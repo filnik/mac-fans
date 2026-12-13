@@ -392,6 +392,20 @@ struct DiagnosticReportTests {
         #expect(full.contains(#""energy_high_power":{}"#) && !full.contains("alice"))
     }
 
+    @Test func `the battery temperature and the lid reach the report as a number and flags only`() async throws {
+        var object = try #require(try JSONSerialization.jsonObject(with: Data(statusJSON.utf8)) as? [String: Any])
+        object["battery_temp"] = 31.5
+        object["lid"] = ["closed": true, "causes_sleep": false, "sleep_disabled": NSNull()]
+        var status = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        var full = DiagnosticReport.text(await DiagnosticReport.gather(sources(status: status), selectedCrash: nil), description: "")
+        #expect(full.contains(#""battery_temp":31.5"#) && full.contains(#""lid":{"causes_sleep":false,"closed":true,"sleep_disabled":null}"#))
+        object["battery_temp"] = "alice"
+        object["lid"] = ["closed": "bob", "causes_sleep": 1, "console": "carol"]  // not a number, not flags, not a field: left out
+        status = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        full = DiagnosticReport.text(await DiagnosticReport.gather(sources(status: status), selectedCrash: nil), description: "")
+        #expect(full.contains(#""lid":{}"#) && !full.contains("battery_temp") && !full.contains("alice") && !full.contains("bob") && !full.contains("carol"))
+    }
+
     @Test func `a crash keeps the words crash reports use for its fields`() throws {
         func parsed(_ exception: String, _ termination: String) throws -> CrashSummary {
             try #require(CrashSummary.parse("{}\n{\"exception\":\(exception),\"termination\":\(termination)}", process: "FanMonitor", date: now))

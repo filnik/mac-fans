@@ -22,7 +22,7 @@
 # coasts after a stop that reads 0 rpm, on the 16" M1 Pro of 9 Dec 2026 and on the M4 laptop with Ftst ("stall",
 # "stall-m4"), the levels on each fan's own limits on that M1 Pro, and limits that are not plausible or cannot be read
 # ("levels", "levels-bad"), the M4 laptop with a fan whose limits are not plausible ("m4-limits") and the M1 whose one fan
-# has none ("m1-limits"), the fans CLI on the fake SMC ("cli", "cli5"), and uninstall.sh:
+# has none ("m1-limits"), the lid, the battery, the session, the verified sleep and L3's record ("lid"), the dev build's commands and ladder ("dev"), the fans CLI on the fake SMC ("cli", "cli5"), and uninstall.sh:
 # its power-mode restore and the whole script on a fake disk. It does not touch the system and needs no sudo, but it
 # must be able to open a Unix socket.
 #   sim/run.sh            (the work folder $W is removed when the run passes; a failing run keeps it and prints it)
@@ -42,13 +42,18 @@ cc -O1 -Wall -Wextra -Wno-unused-value -I"$F" -DRUN_DIR="\"$W/run\"" -DDB_DIR="\
 cc -O1 -w -I"$F" -DRUN_DIR="\"$W/o/run\"" -DDB_DIR="\"$W/o/db\"" -DSETTINGS_DIR="\"$W/o/set\"" \
    -DPMSET="\"$W/pmset-fake-o\"" -framework IOKit -o "$W/sim-other" "$F/sim/sim.c" || exit 1
 # quiet2, ringkill2, energy2, release2, choice2, lowpower2, term2 and term3 are the restart after the one before: they start from the folders that left.
-for M in m4 stuck lowtg ftst stuck2 restart m1 air nomode refuse m5x sensors pm-stall pm-timeout pm-stop quiet quiet2 descent first-step awake-wait ring ringkill ringkill2 energy energy2 release release2 choice choice2 lowpower lowpower2 lowpower-flip migrate-0 migrate-1 migrate-2 migrate-3 m6 m6mini neo neofan fans10 stop10 term term2 term3 term-owned term-owned-restart no-power-notifications wake-start wake-unsure energy-crash energy-crash-call day day-faults errcap errcap-link errcap-dir errcap-small errcap-fallback logcap logcap-fail stall stall-m4 levels levels-bad m4-limits m1-limits peer cli cli5; do
+for M in m4 stuck lowtg ftst stuck2 restart m1 air nomode refuse m5x sensors pm-stall pm-timeout pm-stop quiet quiet2 descent first-step awake-wait ring ringkill ringkill2 energy energy2 release release2 choice choice2 lowpower lowpower2 lowpower-flip migrate-0 migrate-1 migrate-2 migrate-3 m6 m6mini neo neofan fans10 stop10 term term2 term3 term-owned term-owned-restart no-power-notifications wake-start wake-unsure energy-crash energy-crash-call day day-faults errcap errcap-link errcap-dir errcap-small errcap-fallback logcap logcap-fail stall stall-m4 levels levels-bad m4-limits m1-limits peer lid cli cli5; do
   case $M in quiet2|ringkill2|energy2|release2|choice2|lowpower2|term2|term3|term-owned-restart) ;; *) rm -rf "$W/o" && mkdir -p "$W/o/run" "$W/o/db" "$W/o/set" || exit 1;; esac
   "$W/sim-other" $M; RC=$?
   cp "$W/o/run/fancurve.log" "$W/$M.log" 2>/dev/null
   [ $M != stop10 ] || cp "$W/o/run/stop_seconds" "$W/stop10.seconds" 2>/dev/null
   [ $RC = 0 ] || { echo "--- log"; tail -60 "$W/$M.log"; exit 1; }
 done
+# The dev build (-DDEV_PROBES, scripts/dev-daemon.sh): its one scenario, in folders of its own.
+cc -O1 -w -I"$F" -DDEV_PROBES -DRUN_DIR="\"$W/d/run\"" -DDB_DIR="\"$W/d/db\"" -DSETTINGS_DIR="\"$W/d/set\"" \
+   -DPMSET="\"$W/pmset-fake-o\"" -framework IOKit -o "$W/sim-dev" "$F/sim/sim.c" || exit 1
+mkdir -p "$W/d/run" "$W/d/db" "$W/d/set" || exit 1
+"$W/sim-dev" dev || { echo "--- log"; tail -60 "$W/d/run/fancurve.log"; exit 1; }
 # Who is Fan Monitor: the real check of a client's code signature (peer_signed), which the scenarios above replace
 # with a fake. One client, copies of it signed ad-hoc in different ways, and for each what install.sh --trust-app
 # would write (dr, the same line of install.sh): only the build that was named, on the hardened runtime and with no

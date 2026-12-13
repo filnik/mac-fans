@@ -84,8 +84,12 @@ static inline int smc_read(uint32_t key, uint8_t buf[32], SMCKeyInfo *ki) {
   return 0;
 }
 
-// Writes only if the key exists with the expected type and size.
+// Writes only if the key exists with the expected type and size. The dev build (-DDEV_PROBES) never writes the SMC.
 static inline int smc_write(const char *name, const char *type, const void *v, uint32_t n) {
+#ifdef DEV_PROBES
+  (void)name; (void)type; (void)v; (void)n;
+  return -1;
+#endif
   SMCKeyInfo ki;
   if (smc_info(smc_key(name), &ki) || ki.dataSize != n || ki.dataType != smc_key(type)) return -1;
   SMCKeyData in = {0}, out = {0};
@@ -107,6 +111,36 @@ static inline int smc_u8(const char *name, int *out) {
   if (smc_read(smc_key(name), b, &ki) || ki.dataSize != 1) return -1;
   *out = b[0];
   return 0;
+}
+
+// Battery temperature in °C: the hottest plausible one of TB0T, TB1T, TB2T (MacBooks, one per cell or pack, flt; how
+// many varies by model) and B0AT (some models). B0AT counts only as flt: its 2-byte form (deci-kelvin?) is absent until
+// owner test R1 says what it holds. Desktops (mini, Studio, iMac) have none of them. A reading is plausible above 0 and
+// below 90 °C. BATT_OK fills out (and key, the one read); BATT_NONE: no key exists; BATT_ODD: a key exists but none
+// gives a plausible float (wrong type or size, NaN, out of range, a read that fails).
+enum { BATT_ODD = -1, BATT_NONE = 0, BATT_OK = 1 };
+static inline int battery_temp(float *out, char key[5]) {
+  static const char *const keys[] = {"TB0T", "TB1T", "TB2T", "B0AT"};
+  int seen = 0, ok = 0;
+  for (int i = 0; i < 4; i++) {
+    float v;
+    if (smc_float(keys[i], &v)) { seen |= smc_result != SMC_NOT_FOUND; continue; }
+    seen = 1;
+    if (!isfinite(v) || v <= 0 || v >= 90 || (ok && v <= *out)) continue;
+    *out = v; ok = 1;
+    if (key) memcpy(key, keys[i], 5);
+  }
+  return ok ? BATT_OK : seen ? BATT_ODD : BATT_NONE;
+}
+
+// The lid from the SMC, MSLD (1 byte: 1 closed, 0 open), seen on M1 to M5 MacBooks; desktops do not have it. LID_SMC_NONE:
+// no such key; LID_SMC_ODD: present with another size or a value other than 0 and 1. fancurve trusts the root domain's
+// AppleClamshellState first: this is its fallback and its cross-check.
+enum { LID_SMC_ODD = -2, LID_SMC_NONE = -1 };
+static inline int lid_msld(void) {
+  uint8_t b[32]; SMCKeyInfo ki;
+  if (smc_read(smc_key("MSLD"), b, &ki)) return smc_result == SMC_NOT_FOUND ? LID_SMC_NONE : LID_SMC_ODD;
+  return ki.dataSize == 1 && b[0] <= 1 ? b[0] : LID_SMC_ODD;
 }
 
 // Number of SMC keys (#KEY, 32-bit big-endian integer); -1 if not readable.

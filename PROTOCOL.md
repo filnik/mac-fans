@@ -509,6 +509,57 @@ Power Nap). At 20 % or less, or when the charge cannot be read, the assertion is
 `"keep_awake_blocked": "battery_low"`. A power source that cannot be read counts as the battery for this rule (it
 used to count as the power adapter, and a Mac at 10 % was kept awake): `power_source` still says `ac`.
 
+## The lid closed
+
+Phase 3 of the Energy plan: the readings the closed-lid ladder and the guard will act on, and the pieces they will
+use. The release daemon acts on none of them yet.
+- Every 10 s, from the cycle: the lid and `AppleClamshellCausesSleep`, `SleepDisabled`, the console user (only its
+  uid, compared; the name is never kept or logged; nobody and the login window are the same), the battery
+  temperature and, with the lid closed, whether an external display is connected. The boot session id
+  (`kern.bootsessionuuid`) is read at start, for phase 4's marker; the log says only whether it could be read. Each
+  reading gets one log line when it changes, and all of them at the start.
+- The external display is **provisional** until owner test R1b: an `IOMobileFramebufferShim` with `external` true and
+  `DisplayAttributes`. Anything missing or odd reads as no external display, the side on which the heat rule stays
+  (decision D6). It is logged only, never in the status.
+- The verified sleep: `IOPMSleepSystem`, then the daemon checks within 15 s that the Mac slept and asks again; after
+  90 s of heat it asks with the sleep reason `Dark Wake Thermal Emergency`. A sleep that went through ends the try: if
+  the Mac wakes with the lid still closed at L2 (or after the guard's sleep), a new try starts at once, so L3 stays
+  reachable. Written, no caller in the release daemon.
+- L3's record `/var/db/fancurve/last-shutdown`: before L3 runs `/sbin/shutdown -h now`, one line `shutdown <unix time>
+  <reason>` with the reason in `[a-z0-9_]`, space-padded to exactly 128 bytes with `\n` last, the file replaced whole
+  and synced. Its cap: one record, 128 bytes. Written, no caller in the release daemon.
+
+### The dev build
+
+`scripts/dev-daemon.sh build` compiles `build/dev/fancurve-dev` with `-DDEV_PROBES`, for the owner tests R6 and R7;
+`sudo scripts/dev-daemon.sh start` runs it in the foreground from a copy only root can change. It runs next to the
+installed service and never drives the fans: `smc_write` refuses every write at compile time, and the cycle reads no
+`Ftst`, moves no fan and gives none back, at sleep included. It writes no power mode. Its own paths:
+`/var/run/fancurve-dev/` (socket, status, lock), `/var/db/fancurve-dev/`, `/Library/Application Support/fancurve-dev/`
+and `/var/log/fancurve-dev.log` / `.err`; `keep_awake` is off by default. A dev app reaches it with `FANCURVE_SOCKET`,
+`FANCURVE_STATUS`, `FANCURVE_DB` and `FANCURVE_SETTINGS`. `trust-app APP` writes `client-requirement` in the dev
+settings folder as `install.sh --trust-app` does; `cmd "LINE"` sends one line with `nc -U`; `clean` removes the dev
+folders, logs and build.
+
+It adds `dev` commands, from root or the trusted app only, answered `ok` or `error <reason>` (`bad value` for a
+`dev` line it does not know):
+
+| Command | Effect |
+|---------|--------|
+| `dev lid ac <seconds>` | the lid lease, as the app will ask for it (1 to 86400). It counts while someone is at the console and the sender is root or that user |
+| `dev lid ac off` | ends the lease |
+| `dev sleep` / `dev sleep emergency` | the verified sleep now, plain or at once with the thermal reason |
+| `dev thresholds test` / `normal` | R6's low limits (L1 battery 30 °C; L2 battery 31 °C or average 60 °C; L3 battery 32 °C), or the plan's with L2 at 85 °C |
+| `dev sleep-refused on` / `off` | the next two sleeps count as refused by macOS, enough to make L3 possible |
+| `dev l3 log` / `real` | L3 logs `L3 would run /sbin/shutdown -h now (<reason>)` (the default) or runs it |
+
+The ladder of the dev build logs each level (L1's Low Power is only logged), asks for the verified sleep at L2 and at
+L3 writes its record and logs or runs the shutdown. The guard only logs what it would do; until phase 5 reads who
+holds the Mac awake, it counts any time awake with the lid closed outside the ladder. Its lines start with `dev:` or
+`L3`, and the app does not list them. `check.sh` fails if a release binary holds these strings or the dev paths, or a
+release or install script passes `DEV_PROBES`. The release daemon answers a `dev` command `error unknown command`, or
+`error malformed` when it has four words.
+
 ## Socket `/var/run/fancurve.sock`
 
 - The Unix stream socket has mode 0666. Everyone may read the status and use `procs`.
@@ -602,6 +653,8 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
  "energy_override": {"ac": null, "battery": null},
  "energy_mode_pending": {"ac": 2, "battery": null},
  "keep_awake_blocked": null,
+ "battery_temp": 31.5,
+ "lid": {"closed": false, "causes_sleep": true, "sleep_disabled": false},
  "service": {"version": "0.1.0", "build": 1},
  "event": {"seq": 3, "type": "manual_off_max_cooling", "time": 1796209975.7}}
 ```
@@ -651,6 +704,17 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
   `build` lower than its own (or no `service`) has an older service installed.
 - `keep_awake_blocked` (new): `null`, or `"battery_low"` when the Mac would be kept awake (setting on, on battery
   or with a power source that cannot be read) but the battery is at 20 % or less or its charge cannot be read.
+- `battery_temp` (new, 13 Dec 2026; optional): the battery's temperature in °C, one decimal: the hottest plausible
+  reading (above 0 and below 90) of `TB0T`, `TB1T`, `TB2T` and `B0AT`. Absent on a Mac without those keys, when
+  none reads a plausible value, and in older daemons. Read every 10 s; nothing acts on it yet (see The lid closed).
+- `lid` (new, 13 Dec 2026; optional): absent on a Mac without a lid and in older daemons. Each field is `true`,
+  `false` or `null` when it cannot be read; read every 10 s, informative only (see The lid closed).
+  - `closed`: `AppleClamshellState` from the root domain, or the SMC key `MSLD` where the root domain does not
+    publish it. When both read and disagree on two readings in a row it is `null`; on the first, the last value.
+  - `causes_sleep`: `AppleClamshellCausesSleep`. It turns `false` with an external display, and also whenever any
+    process holds a sleep mask (xnu): alone it does not mean an external display.
+  - `sleep_disabled`: `SleepDisabled` in the system power settings (`pmset disablesleep`); `false` when they do not
+    name it.
 - `fans`: one object per fan, none on a Mac without fans. `error` is true when the daemon could not command that
   fan: a failed write, macOS not yielding it, or (every fan) an `Ftst` that cannot be read or cleared (see Fans on
   other Macs). `not_turning` (new, 9 Dec 2026; optional): `true` while the daemon holds that fan in manual and it

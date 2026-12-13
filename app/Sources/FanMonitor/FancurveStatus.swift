@@ -389,6 +389,25 @@ struct StatusV2: Decodable, Sendable, Equatable {
             process = reason == .noProcess ? nil : try? container?.decode(Process.self, forKey: .process)
         }
     }
+    /// The lid as fancurve reads it every 10 s; each field nil when it cannot be read (PROTOCOL.md, The lid closed).
+    struct Lid: Decodable, Sendable, Equatable {
+        var closed: Bool?
+        /// AppleClamshellCausesSleep: false also while any process holds a sleep mask, not only with a display.
+        var causesSleep: Bool?
+        /// pmset disablesleep.
+        var sleepDisabled: Bool?
+
+        private enum CodingKeys: String, CodingKey { case closed, causesSleep, sleepDisabled }
+        init(closed: Bool? = nil, causesSleep: Bool? = nil, sleepDisabled: Bool? = nil) {
+            (self.closed, self.causesSleep, self.sleepDisabled) = (closed, causesSleep, sleepDisabled)
+        }
+        init(from decoder: Decoder) throws {
+            let container = try? decoder.container(keyedBy: CodingKeys.self)
+            closed = try? container?.decode(Bool.self, forKey: .closed)
+            causesSleep = try? container?.decode(Bool.self, forKey: .causesSleep)
+            sleepDisabled = try? container?.decode(Bool.self, forKey: .sleepDisabled)
+        }
+    }
     /// Who holds a power source's energy mode in place of the user's choice.
     struct EnergyOverride: Decodable, Sendable, Equatable {
         struct Owner: Decodable, Sendable, Equatable {
@@ -448,6 +467,10 @@ struct StatusV2: Decodable, Sendable, Equatable {
     var energyOverride: EnergyOverride?
     /// "battery_low": the Mac would be kept awake, but the battery is at 20 % or less.
     var keepAwakeBlocked: String?
+    /// °C, the hottest plausible battery sensor; absent without one and in daemons from before 13 Dec 2026.
+    var batteryTemp: Double?
+    /// Absent on a Mac without a lid and in daemons from before 13 Dec 2026.
+    var lid: Lid?
 
     var isDark: Bool { dark == true }
     var keepAwakeBatteryLow: Bool { keepAwakeBlocked == "battery_low" }
