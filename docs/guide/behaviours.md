@@ -89,6 +89,40 @@ called Safari.
 How long the notification stays on screen, and whether its buttons show without pointing at it, is the alert style
 you chose for Fan Monitor in System Settings › Notifications: **Persistent** keeps it until you answer.
 
+## The charger
+
+The **Energy** tab, **Power**, on a Mac with a battery. Fan Monitor reads what the Mac uses, what the charger gives and
+what the battery takes or gives from the battery's own registry entry, without the fan service and without any
+permission. It shows whole watts and says one of these:
+
+| The line says | When |
+|---|---|
+| **The charger covers the Mac with room to spare.** | plugged in, and nothing below applies |
+| **Charging paused at 80% (Optimized Battery Charging). The charger covers the Mac.** | the battery is not charging on purpose, for example held at 80%. Not a warning. At another charge it says **Charging paused at 70%.** |
+| **Charged. The charger covers the Mac.** | the battery is full |
+| **The charger is near its maximum.** | for 60 seconds the charger has given at least 90% of what it and the cable agreed on, and the battery is not draining |
+| **Not enough: the battery drains while plugged in.** | plugged in, and the battery gives more than 1 W on average over 60 seconds. It clears after 60 seconds without draining |
+| **On battery: the Mac uses 12 W.** | not plugged in |
+| **Power reading unavailable.** | the Mac gave no usable numbers |
+
+When two hold at once the worse wins: **Not enough**, then **The charger is near its maximum**, then the rest. A Mac
+with no battery, or one that gives no power readings, has no Power card, no plug and no notification.
+
+**Not enough** adds **Use a charger of at least 60 W, and a cable rated for it.** The size is the next standard one
+(30, 35, 45, 60, 65, 70, 96, 100 or 140 W) at or above the Mac's highest use in the last 10 minutes plus 10%; above
+140 W it says 140 W. A cable that is rated for less than the charger limits the charger: **of 30 W** is what they agreed
+on, not what is printed on the box.
+
+While **Not enough** holds, a small plug shows in the menu bar after the number, **Overview** says **The charger
+isn't enough: the battery is draining**, and after 2 minutes of it a notification says **The charger isn't enough**
+with the real numbers: **The battery drains while the Mac is plugged in: it uses 45 W and the charger gives 30 W. Use a
+charger of at least 60 W.** It comes once each time you plug in; clicking it opens the Energy tab. **Settings ›
+General › Notifications › Notify when the charger isn't enough** turns it off; it is on by default.
+
+It reads every 2 seconds while the Energy tab is on screen. Otherwise it reads every 30 seconds, and only while the Mac
+is plugged in, and once more whenever the power source changes. On battery with the panel closed it reads nothing.
+The charger's serial number, maker and model are never read into anything Fan Monitor keeps, logs or reports.
+
 ## Keep the Mac awake
 
 The **Energy** tab, **Keep awake**, **Keep the Mac awake**: **Off**, **15 minutes**, **1 hour**, **2 hours** or **Until I

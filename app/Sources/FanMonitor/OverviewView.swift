@@ -63,6 +63,7 @@ struct OverviewView: View {
                 Text(sentence).font(.ui(12)).lineSpacing(1.5).foregroundStyle(t.fg2).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 12)
+        case .chargerNotEnough: toEnergy(Charger.symbol, Charger.Words.line)
         case .keepAwakeOn(let until):
             let snapshot = KeepAwake.Snapshot(state: .on, expires: until)
             toEnergy(KeepAwake.cup, KeepAwake.Words.holding(snapshot))

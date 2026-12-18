@@ -50,6 +50,10 @@ struct PanelActions {
     var setRunaway: (GuardSettings.Toggle, Bool) -> Void = { _, _ in }
     var setAutomaticUpdates: (Bool) -> Void = { _ in }
     var setUpdateNotice: (Bool) -> Void = { _ in }
+    /// "Notify when the charger isn’t enough".
+    var setChargerNotice: (Bool) -> Void = { _ in }
+    /// The Energy tab is on screen, or it is not: the charger is read every 2 s while it is.
+    var energyVisible: (Bool) -> Void = { _ in }
     var checkForUpdates: () -> Void = {}
     var setLanguage: (AppLanguage) -> Void = { _ in }
     var toggleOpenAtLogin: () -> Void = {}
@@ -97,6 +101,8 @@ struct PanelView: View {
     var language = LanguageSetting()
     var updates = UpdateSettings()
     var loginItem = LoginItemStatus.on
+    /// A click on the charger notification asks for the Energy tab: each request counts one more.
+    var energyRequests = 0
     var actions = PanelActions()
     var preset = PanelPreset()
     @State var tab = PanelTab.overview
@@ -168,6 +174,10 @@ struct PanelView: View {
         // Under the panel's tabs, or under Settings' tab bar, which it would hide while the call waits for an answer.
         .overlay(alignment: .top) {
             if let call = model.call { CallBanner(card: call, t: t, answer: call.endsIn == nil ? actions.answerCall : actions.answerEnd).padding(.top, settings ? 122 : 48) }
+        }
+        .onChange(of: energyRequests) { _, _ in
+            settings = false
+            tab = .energy
         }
         // A failed Install, Remove, Update or Repair explains itself on the About tab: show it, wherever the user went.
         .onChange(of: service.report) { _, failed in

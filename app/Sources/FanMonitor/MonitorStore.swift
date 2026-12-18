@@ -25,6 +25,7 @@ final class MonitorStore {
     @ObservationIgnored private let detector: any CallDetecting
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var panelOpen = false
+    @ObservationIgnored private var energyShown = false
     @ObservationIgnored private var ticking = false
     /// A wake asked for a read while one was in flight: the loop reads again at once.
     @ObservationIgnored private var tickAgain = false
@@ -67,6 +68,10 @@ final class MonitorStore {
         perform: { [weak self] in self?.perform($0) })
     /// Keep awake, the app's own. Its observers and assertions exist only while it is on.
     let awake: KeepAwake.Controller
+    /// The charger: what the Mac uses and what the charger gives. Its observer and timer exist only while they are needed.
+    let charger: Charger.Controller
+    /// A click on the charger notification asks the panel for the Energy tab.
+    private(set) var energyRequests = 0
     /// Whether the quiet was held until it was turned off (Stay Quiet, Quiet Fans with no call) when the app last ran.
     static let heldKey = "quietHeld"
     /// Commands go to fancurve one at a time, in the order they were sent: the exchange itself runs off the main thread.
@@ -88,9 +93,11 @@ final class MonitorStore {
          client: DaemonClient = DaemonClient(), defaults: UserDefaults = .standard,
          loadStatus: @escaping (Date, Date?) -> FancurveStatus? = { FancurveStatus.load(now: $0, wokeAt: $1) },
          handback: @escaping @Sendable () async -> FanHandback.Reading = MonitorStore.readHandback,
-         awake backend: any KeepAwake.Backend = KeepAwake.LiveBackend()) {
+         awake backend: any KeepAwake.Backend = KeepAwake.LiveBackend(),
+         charger chargerBackend: any Charger.Backend = Charger.LiveBackend()) {
         self.defaults = defaults
         awake = KeepAwake.Controller(backend: backend, defaults: defaults)
+        charger = Charger.Controller(backend: chargerBackend)
         notifier = EventNotifier(notified: defaults.object(forKey: EventNotifier.defaultsKey) as? Int)
         self.client = client
         self.loadStatus = loadStatus
@@ -129,7 +136,9 @@ final class MonitorStore {
             answerEnd: { [weak self] in self?.answerEnd(stay: $0) },
             endQuiet: { [weak self] in self?.endQuiet() },
             setQuiet: { [weak self] in self?.calls.setQuiet($0) },
-            setCalls: { [weak self] in self?.setCalls($0) })
+            setCalls: { [weak self] in self?.setCalls($0) },
+            setChargerNotice: { [weak self] in self?.setChargerNotice($0) },
+            energyVisible: { [weak self] in self?.setEnergyShown($0) })
     }
 
     /// The microphone is in use, whatever "During calls" says. One that could not be read counts as in use.
@@ -192,6 +201,10 @@ final class MonitorStore {
     func start() {
         awake.onChange = { [weak self] in self?.publish(.now) }
         awake.restore()
+        charger.onChange = { [weak self] in self?.publish(.now) }
+        charger.alertsOn = { [defaults] in defaults.object(forKey: Charger.noticeKey) as? Bool ?? true }
+        charger.onAlert = { ChargerNotice.post($0) }
+        charger.start()
         calls.onChange = { [weak self] in self?.publish(.now) }
         calls.start()
         // A panel change can wake the sleeping loop. A read already in flight observes it on return.
@@ -218,6 +231,7 @@ final class MonitorStore {
     /// which counts as fancurve waking for `FancurveStatus.wakeGrace`, not as fancurve stopped.
     func didWake(now: Date = .now) {
         awake.reevaluate()
+        charger.reevaluate()
         wokeAt = runningAtSleep ?? (status != nil) ? now : nil
         runningAtSleep = nil
         lastSample = .distantPast
@@ -227,11 +241,29 @@ final class MonitorStore {
     func willSleep() { runningAtSleep = status != nil }
 
     /// The app quits: Keep awake lets go of every assertion and observer. Its choice stays saved.
-    func shutdown() { awake.shutdown() }
+    func shutdown() {
+        awake.shutdown()
+        charger.shutdown()
+    }
+
+    /// The Energy tab is on screen, or it is not, while the panel is open: the charger is read every 2 s only then.
+    func setEnergyShown(_ shown: Bool) {
+        energyShown = shown
+        charger.setEnergyVisible(shown && panelOpen)
+    }
+
+    /// The charger notification was clicked: the panel opens on the Energy tab.
+    func openEnergy() { energyRequests += 1 }
+
+    private func setChargerNotice(_ on: Bool) {
+        defaults.set(on, forKey: Charger.noticeKey)
+        publish(.now)
+    }
 
     func setPanelOpen(_ open: Bool) {
         guard open != panelOpen else { return }
         panelOpen = open
+        charger.setEnergyVisible(open && energyShown)
         // The panel closed with the question still on its card: the notification takes it over for the time left.
         if !open, let left = calls.card?.endsIn, left > 0 { notifyEnd(seconds: left) }
         start()
@@ -279,7 +311,8 @@ final class MonitorStore {
         if status?.isSafetyMaximum != true { manualEnded = nil }
         model = PanelModel.make(
             status: status, smc: smc, fallbackCurve: curve, now: now, manualEnded: manualEnded, lastDuration: lastDuration,
-            call: calls.card, calls: calls.setting, quiet: calls.machine.phase, handback: handbackNow, awake: awake.snapshot)
+            call: calls.card, calls: calls.setting, quiet: calls.machine.phase, handback: handbackNow, awake: awake.snapshot,
+            charger: charger.snapshot, chargerNotice: defaults.object(forKey: Charger.noticeKey) as? Bool ?? true)
         onChange?()
     }
 

@@ -43,7 +43,7 @@ private struct PanelHost: View {
             model: store.model, history: store.history, data: store.data, sheet: store.sheet, donation: donation.showing,
             notice: store.notice, service: service.model(running: store.model.link != .notRunning, outdated: store.model.link.isOld), report: report.sheet,
             crashOffer: crashes.showing != nil,
-            runaway: guardian.settings, language: language.setting, updates: updates.settings, loginItem: loginItem.status, actions: actions)
+            runaway: guardian.settings, language: language.setting, updates: updates.settings, loginItem: loginItem.status, energyRequests: store.energyRequests, actions: actions)
     }
 }
 
@@ -70,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var item: NSStatusItem!
     private var panel: PanelWindow?
     private var outsideClicks: Any?
+    private var closedOutside: ContinuousClock.Instant?
     private var appearance: NSKeyValueObservation?
     private var wake: (any NSObjectProtocol)?
     private var sleep: (any NSObjectProtocol)?
@@ -215,12 +216,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     /// "Quiet Fans" or "Not Now" on the call notification, "Stay Quiet" on the one at its end; a click on either
     /// notification itself opens the panel.
-    /// "Don’t Show Again" on the update notification.
+    /// "Don’t Show Again" on the update notification. A click on the charger notification opens the Energy tab.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let category = response.notification.request.content.categoryIdentifier
         let action = response.actionIdentifier
         if category == UpdatedNotice.category {
             await MainActor.run { updates.answerNotice(action: action) }
+            return
+        }
+        if category == ChargerNotice.category {
+            guard action == UNNotificationDefaultActionIdentifier else { return }
+            await MainActor.run {
+                store.openEnergy()
+                if panel?.isVisible != true { showPanel() }
+            }
             return
         }
         guard category == CallNotice.category || category == CallNotice.endCategory else { return }
@@ -254,7 +263,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     @objc private func togglePanel() {
-        if panel?.isVisible == true { closePanel() } else { showPanel() }
+        switch PanelClicks.toggle(visible: panel?.isVisible == true, closedOutside: closedOutside, now: .now) {
+        case .open: showPanel()
+        case .close: closePanel()
+        case .stay: break
+        }
     }
 
     private var canShowCrash: Bool {
@@ -292,8 +305,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         installStagedUpdate()
         service.panelOpened()
         guardian.refresh()
-        outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            Task { @MainActor in self?.closePanel() }
+        outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            let left = event.type == .leftMouseDown, point = event.locationInWindow
+            Task { @MainActor in
+                guard let self, self.panel?.isVisible == true,
+                      PanelClicks.closesPanel(left: left, at: point, item: self.item.button?.window?.frame) else { return }
+                self.closePanel()
+                self.closedOutside = .now
+            }
         }
         // The button drops its highlight on mouse up: set it again afterwards, while the panel is open.
         DispatchQueue.main.async { [weak self] in

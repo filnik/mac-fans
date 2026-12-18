@@ -30,7 +30,7 @@ struct SettingsTabsTests {
 
     @Test func `the stored Energy tab opens Fans, and Energy mode and the hot rule are no section of Settings`() {
         #expect(SettingsTab(stored: "energy") == .fans && SettingsTab(stored: "fans") == .fans)
-        #expect(SettingsTab.general.sections == [.openAtLogin, .language, .calls] && SettingsTab.fans.sections == [.profiles])
+        #expect(SettingsTab.general.sections == [.openAtLogin, .language, .calls, .notifications] && SettingsTab.fans.sections == [.profiles])
     }
 
     @Test func `the panel's tabs are Overview, Energy, History and Processes`() {

@@ -163,6 +163,21 @@ enum CallNotice {
     static func answer(action: String) -> Bool? { action == accept ? true : action == decline ? false : nil }
 }
 
+/// "The charger isn't enough", once per plug-in after 2 minutes of it (`Charger.Alert`). A click opens the Energy tab.
+enum ChargerNotice {
+    static let category = "charger"
+    private static let identifier = "charger"
+
+    static func post(_ notice: Charger.Notice) {
+        let content = UNMutableNotificationContent()
+        content.title = Charger.Words.title
+        content.body = Charger.Words.notice(notice)
+        content.sound = .default
+        content.categoryIdentifier = category
+        MaxCoolingNotice.center?.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+    }
+}
+
 /// "Fan Monitor updated", once after an update Sparkle installed by itself (`UpdateNotice` decides when).
 enum UpdatedNotice {
     static let category = "update"

@@ -20,6 +20,7 @@ Each entry is titled by what you see. Back to the [documentation](README.md).
 - [The Mac is slower and the screen dimmer during a call](#the-mac-is-slower-and-the-screen-dimmer-during-a-call)
 - [The energy mode shows "—", or has no High Power](#the-energy-mode-shows--or-has-no-high-power)
 - [The Mac slept with Keep awake on](#the-mac-slept-with-keep-awake-on)
+- [The battery drains while the Mac is plugged in](#the-battery-drains-while-the-mac-is-plugged-in)
 - [Keep awake says paused](#keep-awake-says-paused)
 - [Keep awake came back after a restart](#keep-awake-came-back-after-a-restart)
 - [The fans run after sleep, or with the lid closed](#the-fans-run-after-sleep-or-with-the-lid-closed)
@@ -258,6 +259,20 @@ menu bar shows only while it holds the Mac awake.
 **Solution:** keep the lid open (the display can still turn off). Look for the cup in the menu bar, and in **Energy ›
 Keep awake** for the time it ends and for **Keep awake paused** or **Will keep the Mac awake once you lock the
 screen.** ([Keep the Mac awake](guide/behaviours.md#keep-the-mac-awake)).
+
+## The battery drains while the Mac is plugged in
+
+The menu bar has a small plug after the number, **Overview** says **The charger isn't enough: the battery is draining**,
+and the **Energy** tab says **Not enough: the battery drains while plugged in.** The Mac uses more than the charger
+gives: the battery makes up the rest, so it empties slowly even while plugged in. Usual causes are a charger of too few
+watts, a cable rated for less than the charger, or a port that gives less. **Power** shows **Charger gives** against
+what the charger and the cable agreed on, for example **30 W of 30 W** while the **Mac** uses 45 W.
+
+**Solution:** use a charger of at least the size **Energy › Power** names, for example **Use a charger of at least
+60 W, and a cable rated for it.**, and a cable rated for that power, in a port that supplies it. A MacBook's own USB-C
+charger and cable are the safe choice. Or use less: quit the app that makes the Mac work hard. The warning clears 60
+seconds after the battery stops draining. To stop the notification, turn off **Settings › General › Notifications ›
+Notify when the charger isn't enough** ([the charger](guide/behaviours.md#the-charger)).
 
 ## Keep awake says paused
 

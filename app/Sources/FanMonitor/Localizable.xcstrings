@@ -828,6 +828,7 @@
       }
     },
     "%lld%%" : {
+      "comment" : "A battery percentage in a menu",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -2076,6 +2077,138 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Impossibile dire chi gestisce le ventole."
+          }
+        }
+      }
+    },
+    "Charged. The charger covers the Mac." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geladen. Das Ladegerät versorgt den Mac ausreichend."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chargée. Le chargeur suffit au Mac."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Carica completata. L’alimentatore basta al Mac."
+          }
+        }
+      }
+    },
+    "Charger" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ladegerät"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chargeur"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alimentatore"
+          }
+        }
+      }
+    },
+    "Charger gives" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ladegerät liefert"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le chargeur fournit"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’alimentatore fornisce"
+          }
+        }
+      }
+    },
+    "Charging paused at %lld%%. The charger covers the Mac." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Laden pausiert bei %lld %%. Das Ladegerät versorgt den Mac ausreichend."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Charge en pause à %lld %%. Le chargeur suffit au Mac."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ricarica in pausa al %lld%%. L’alimentatore basta al Mac."
+          }
+        }
+      }
+    },
+    "Charging paused at 80% (Optimized Battery Charging). The charger covers the Mac." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Laden pausiert bei 80 % (Optimiertes Laden der Batterie). Das Ladegerät versorgt den Mac ausreichend."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Charge en pause à 80 % (Charge optimisée de la batterie). Le chargeur suffit au Mac."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ricarica in pausa all’80% (Ricarica batteria ottimizzata). L’alimentatore basta al Mac."
+          }
+        }
+      }
+    },
+    "Charging paused. The charger covers the Mac." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Laden pausiert. Das Ladegerät versorgt den Mac ausreichend."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Charge en pause. Le chargeur suffit au Mac."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ricarica in pausa. L’alimentatore basta al Mac."
           }
         }
       }
@@ -3646,6 +3779,28 @@
         }
       }
     },
+    "From the battery" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aus der Batterie"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Depuis la batterie"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dalla batteria"
+          }
+        }
+      }
+    },
     "GB" : {
       "comment" : "Gigabytes",
       "localizations" : {
@@ -4855,6 +5010,29 @@
         }
       }
     },
+    "Mac" : {
+      "comment" : "The Power card's legend: what the Mac uses",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac"
+          }
+        }
+      }
+    },
     "Malware scan" : {
       "localizations" : {
         "de" : {
@@ -5708,6 +5886,28 @@
         }
       }
     },
+    "Not enough: the battery drains while plugged in." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nicht genug: Die Batterie entlädt sich trotz Netzteil."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Insuffisant : la batterie se décharge alors que le Mac est branché."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non basta: la batteria si scarica mentre è collegato."
+          }
+        }
+      }
+    },
     "Not in the list any more" : {
       "localizations" : {
         "de" : {
@@ -5774,6 +5974,28 @@
         }
       }
     },
+    "Not plugged in" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nicht angeschlossen"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non branché"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non collegato"
+          }
+        }
+      }
+    },
     "Nothing is sent until you choose. Your home folder’s path, user and computer names, serial numbers and UUIDs are removed: read the rest before you send it." : {
       "localizations" : {
         "de" : {
@@ -5796,6 +6018,28 @@
         }
       }
     },
+    "Notifications" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mitteilungen"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Notifications"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Notifiche"
+          }
+        }
+      }
+    },
     "Notify after an automatic update" : {
       "localizations" : {
         "de" : {
@@ -5814,6 +6058,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Avvisa dopo un aggiornamento automatico"
+          }
+        }
+      }
+    },
+    "Notify when the charger isn’t enough" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Benachrichtigen, wenn das Ladegerät nicht reicht"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avertir quand le chargeur ne suffit pas"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avvisa quando l’alimentatore non basta"
           }
         }
       }
@@ -5998,6 +6264,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "A batteria: %@"
+          }
+        }
+      }
+    },
+    "On battery: the Mac uses %lld W." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Im Batteriebetrieb: Der Mac braucht %lld W."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sur batterie : le Mac consomme %lld W."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A batteria: il Mac usa %lld W."
           }
         }
       }
@@ -6618,6 +6906,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Potenza per processo, %@"
+          }
+        }
+      }
+    },
+    "Power reading unavailable." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Leistungsmessung nicht verfügbar."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lecture de la puissance indisponible."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lettura della potenza non disponibile."
           }
         }
       }
@@ -7755,6 +8065,29 @@
         }
       }
     },
+    "Spare" : {
+      "comment" : "The Power card's legend: what the charger has left",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reserve"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Marge"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Margine"
+          }
+        }
+      }
+    },
     "Spotlight indexing" : {
       "localizations" : {
         "de" : {
@@ -8161,6 +8494,34 @@
         }
       }
     },
+    "The battery drains while the Mac is plugged in: it uses %lld W and the charger gives %lld W. Use a charger of at least %lld W." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Batterie entlädt sich, obwohl der Mac angeschlossen ist: Er braucht %1$lld W, das Ladegerät liefert %2$lld W. Verwenden Sie ein Ladegerät mit mindestens %3$lld W."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The battery drains while the Mac is plugged in: it uses %1$lld W and the charger gives %2$lld W. Use a charger of at least %3$lld W."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La batterie se décharge alors que le Mac est branché : il consomme %1$lld W et le chargeur en fournit %2$lld W. Utilisez un chargeur d’au moins %3$lld W."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La batteria si scarica mentre il Mac è collegato: usa %1$lld W e l’alimentatore ne fornisce %2$lld W. Usa un alimentatore da almeno %3$lld W."
+          }
+        }
+      }
+    },
     "The call seems over" : {
       "comment" : "The microphone has been free for a while",
       "localizations" : {
@@ -8180,6 +8541,96 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "La chiamata sembra finita"
+          }
+        }
+      }
+    },
+    "The charger covers the Mac with room to spare." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Ladegerät versorgt den Mac mit Reserve."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le chargeur suffit au Mac, avec de la marge."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’alimentatore basta al Mac con margine."
+          }
+        }
+      }
+    },
+    "The charger is near its maximum." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Ladegerät ist fast am Limit."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le chargeur est proche de son maximum."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’alimentatore è vicino al massimo."
+          }
+        }
+      }
+    },
+    "The charger isn’t enough" : {
+      "comment" : "Notification title and spoken in the menu bar: the battery drains while plugged in",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Ladegerät reicht nicht"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le chargeur ne suffit pas"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’alimentatore non basta"
+          }
+        }
+      }
+    },
+    "The charger isn’t enough: the battery is draining" : {
+      "comment" : "One line under the card: keep it short",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Ladegerät reicht nicht: Die Batterie entlädt sich"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le chargeur ne suffit pas : la batterie se décharge"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’alimentatore non basta: la batteria si scarica"
           }
         }
       }
@@ -9315,6 +9766,28 @@
         }
       }
     },
+    "Use a charger of at least %lld W, and a cable rated for it." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verwenden Sie ein Ladegerät mit mindestens %lld W und ein dafür ausgelegtes Kabel."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utilisez un chargeur d’au moins %lld W et un câble prévu pour cette puissance."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa un alimentatore da almeno %lld W e un cavo adatto."
+          }
+        }
+      }
+    },
     "Version %@ (%@)" : {
       "localizations" : {
         "de" : {
@@ -9427,6 +9900,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Avvisa per qualsiasi processo la cui memoria esplode"
+          }
+        }
+      }
+    },
+    "When the battery drains for 2 minutes while the Mac is plugged in, once each time you plug in." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn sich die Batterie 2 Minuten lang entlädt, obwohl der Mac angeschlossen ist, einmal pro Anschließen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quand la batterie se décharge pendant 2 minutes alors que le Mac est branché, une seule fois à chaque branchement."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quando la batteria si scarica per 2 minuti mentre il Mac è collegato, una sola volta a ogni collegamento."
           }
         }
       }
@@ -10028,7 +10523,7 @@
       }
     },
     "keepAwake.off" : {
-      "comment" : "Keep awake: not on, as a choice in its menu and in the battery menu",
+      "comment" : "Keep awake: not on, as a choice in its menu",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -10563,6 +11058,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "non gira"
+          }
+        }
+      }
+    },
+    "of %lld W" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "von %lld W"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "sur %lld W"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "su %lld W"
           }
         }
       }

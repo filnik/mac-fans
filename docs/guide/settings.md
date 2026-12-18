@@ -13,7 +13,7 @@ Where each choice is kept matters when you update or remove the app: the service
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../img/settings-general-dark.png">
-  <img src="../img/settings-general-light.png" width="400" alt="Settings, General tab: Open at login switched on, Language set to System, and Quiet the fans during calls set to Ask">
+  <img src="../img/settings-general-light.png" width="400" alt="Settings, General tab: Open at login switched on, Language set to System, Quiet the fans during calls set to Ask, and the switch Notify when the charger isn't enough, on">
 </picture>
 
 | Section | Control | Choices | Default | Kept by |
@@ -21,6 +21,7 @@ Where each choice is kept matters when you update or remove the app: the service
 | **Startup** | **Open at login** | on, off | on | macOS (Login Items) |
 | **Language** | **Fan Monitor** | **System**, English, Italiano, Français, Deutsch | **System** | the app |
 | **During calls** | **Quiet the fans** | **Ask**, **Always**, **Off** | **Ask** | the app |
+| **Notifications** | **Notify when the charger isn't enough** | on, off | on | the app |
 
 - **Open at login** opens Fan Monitor when you log in. It is on by default: the first launch of the first version
   with this switch turns it on once, for new installs and updates alike, if it is the Developer ID release in
@@ -35,6 +36,9 @@ Where each choice is kept matters when you update or remove the app: the service
   language in System Settings does.
 - **Quiet the fans**: see [calls](behaviours.md#calls). Fan Monitor only checks whether the microphone is in use,
   never what it hears.
+- **Notify when the charger isn't enough**: one notification, once each time you plug in, after 2 minutes in which
+  the battery drains although the Mac is plugged in. See [the charger](behaviours.md#the-charger). The menu bar plug
+  and the line on Overview show either way.
 
 ## Fans
 
@@ -51,7 +55,7 @@ Where each choice is kept matters when you update or remove the app: the service
   [Profiles and the curve](fans.md) explains each profile. A profile sets the temperatures, the same on every Mac;
   its speeds follow each fan's limits ([each fan's speeds](fans.md#each-fans-speeds)).
 
-**Keep awake**, **Keep the Mac awake while it's hot** and **Energy mode** are in the panel's **Energy** tab, not in
+**Power**, **Keep awake**, **Keep the Mac awake while it's hot** and **Energy mode** are in the panel's **Energy** tab, not in
 Settings: see [the Energy tab](menu-bar-and-panel.md#energy), [Keep the Mac awake](behaviours.md#keep-the-mac-awake),
 [the hot rule](behaviours.md#keep-the-mac-awake-while-its-hot) and [energy mode](behaviours.md#energy-mode).
 

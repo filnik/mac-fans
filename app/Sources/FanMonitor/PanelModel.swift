@@ -16,6 +16,8 @@ struct MenuBarState: Sendable, Equatable {
     var quiet = false
     /// Keep awake holds the Mac awake now: a cup after the hand or the tortoise. Not while it waits or is paused.
     var keepAwake = false
+    /// The charger can't carry the Mac: the battery drains while plugged in. A plug after the cup.
+    var charger = false
 
     static func make(status: FancurveStatus?, hottest: Double?) -> MenuBarState {
         func degrees(_ value: Double?) -> String { value.map { Format.degrees($0) + "°" } ?? "—°" }
@@ -195,6 +197,8 @@ struct SettingsModel: Sendable, Equatable {
     var energyAvailable = false
     /// Keep-awake is on, but the battery is at 20 % or less.
     var keepAwakeBatteryLow = false
+    /// "Notify when the charger isn’t enough", kept by the app.
+    var chargerNotice = true
 }
 
 /// Why the fans hold or come down, in a few words, when fancurve names the process behind the heat. Never its pid.
@@ -350,6 +354,8 @@ struct PanelModel: Sendable, Equatable {
     var awakeBlocked = false
     /// The app's own Keep awake: what the user chose and where it stands.
     var awake = KeepAwake.Snapshot()
+    /// The charger and the Mac's power, for the Power card at the top of the Energy tab.
+    var charger = Charger.Snapshot()
     /// Under the card, in keep-awake's place, when a fan fancurve drives isn't turning: which one and what it is asked for.
     var notTurning: String?
 
@@ -357,6 +363,8 @@ struct PanelModel: Sendable, Equatable {
     enum StatusLine: Equatable {
         /// A fan fancurve drives stands still: the sentence.
         case fanNotTurning(String)
+        /// The battery drains while the Mac is plugged in.
+        case chargerNotEnough
         /// The app's Keep awake holds the Mac awake, until a time or until it is turned off.
         case keepAwakeOn(until: Date?)
         /// "Only while the screen is locked", and it is not locked.
@@ -371,6 +379,7 @@ struct PanelModel: Sendable, Equatable {
 
     var statusLine: StatusLine? {
         if let notTurning { return .fanNotTurning(notTurning) }
+        if charger.notEnough { return .chargerNotEnough }
         switch awake.state {
         case .on: return .keepAwakeOn(until: awake.expires)
         case .waiting: return .keepAwakeWaiting
@@ -393,7 +402,8 @@ struct PanelModel: Sendable, Equatable {
         status: FancurveStatus?, smc: SMCSample, fallbackCurve: Curve, now: Date, manualEnded: Date? = nil,
         lastDuration: ManualDuration = .untilSwitchBack, calendar: Calendar = .current, call: CallCard? = nil,
         calls: CallSetting = .ask, quiet phase: CallQuiet.Phase = .idle, app: AppVersion? = .bundle,
-        handback: FanHandback.Reading? = nil, awake: KeepAwake.Snapshot = KeepAwake.Snapshot()
+        handback: FanHandback.Reading? = nil, awake: KeepAwake.Snapshot = KeepAwake.Snapshot(),
+        charger: Charger.Snapshot = Charger.Snapshot(), chargerNotice: Bool = true
     ) -> PanelModel {
         let v2 = status?.v2
         let active = v2?.profile ?? .moderate
@@ -796,9 +806,11 @@ struct PanelModel: Sendable, Equatable {
         menu.quiet = quiet.on
         if menu.quiet { menu.hand = false }
         menu.keepAwake = awake.isOn
+        menu.charger = charger.notEnough
         menu.accessibilityLabel = String(localized: "Chip \(menu.text). \(card.title)") + (call.map { ". " + $0.title } ?? "")
             + (menu.quiet ? ". " + String(localized: "Quiet Fans on", comment: "Menu bar: spoken when quiet is on") : "")
             + (awake.isOn ? ". " + KeepAwake.Words.holding(awake, calendar) : "")
+            + (charger.notEnough ? ". " + Charger.Words.title : "")
         let fans = smc.fans.enumerated().map { fanRow($0.offset, $0.element, status: status, manual: manual != nil) }
         return PanelModel(
             now: now, menu: menu, hero: hero, side: side, card: card, ladder: ladder,
@@ -809,10 +821,11 @@ struct PanelModel: Sendable, Equatable {
                 ac: v2?.profileAc ?? .moderate, battery: v2?.profileBattery ?? .moderate, keepAwake: v2?.keepAwake.enabled ?? true,
                 link: link, energyError: v2?.energyMode?.error.map(EnergyModeError.message), calls: calls,
                 energy: v2.map { v2 in [.ac, .battery].map { EnergyRow.make($0, v2) } } ?? [],
-                energyAvailable: v2?.energyOverride != nil, keepAwakeBatteryLow: v2?.keepAwakeBatteryLow == true),
+                energyAvailable: v2?.energyOverride != nil, keepAwakeBatteryLow: v2?.keepAwakeBatteryLow == true,
+                chargerNotice: chargerNotice),
             link: link, keepingAwake: v2?.keepAwake.active == true,
             awakeBlocked: v2?.keepAwakeBatteryLow == true && (status?.average ?? 0) >= StatusV2.KeepAwake.hotAt,
-            awake: awake, notTurning: status == nil ? nil : notTurning(fans, smc.fans), source: v2?.powerSource, call: call)
+            awake: awake, charger: charger, notTurning: status == nil ? nil : notTurning(fans, smc.fans), source: v2?.powerSource, call: call)
     }
 
     /// Why fancurve leaves every fan to Apple (`fans_by` `limits` or `macos`), in one sentence that says only what the

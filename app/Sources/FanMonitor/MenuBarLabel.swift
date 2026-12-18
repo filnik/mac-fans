@@ -51,14 +51,16 @@ enum MenuBarLabel {
 
     static let warningImage = symbol("exclamationmark.triangle")
 
-    /// What the item shows after the number, in order: the triangle alone, or the hand or the tortoise, then the cup, then a call's "1".
-    enum Sign: Sendable, Equatable { case warning, hand, quiet, cup, badge }
+    /// What the item shows after the number, in order: the triangle alone, or the hand or the tortoise, then the cup,
+    /// then the plug, then a call's "1".
+    enum Sign: Sendable, Equatable { case warning, hand, quiet, cup, plug, badge }
 
     nonisolated static func signs(_ state: MenuBarState) -> [Sign] {
         if state.warning { return [.warning] }
         var signs: [Sign] = []
         if state.quiet { signs.append(.quiet) } else if state.hand { signs.append(.hand) }
         if state.keepAwake { signs.append(.cup) }
+        if state.charger { signs.append(.plug) }
         if state.badge { signs.append(.badge) }
         return signs
     }
@@ -74,6 +76,7 @@ enum MenuBarLabel {
             case .hand: signImage("hand.raised", title)
             case .quiet: signImage(quietSymbol, title)
             case .cup: signImage(cupSymbol, title)
+            case .plug: signImage(Charger.symbol, title)
             case .badge: badgeImage
             }
         }

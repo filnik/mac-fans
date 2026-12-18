@@ -46,6 +46,8 @@ the Trash (with Homebrew, `brew uninstall --cask fan-monitor`); [to remove every
 - **Keep awake**: the Mac stays awake for 15 minutes, 1 or 2 hours, or until you turn it off, with a cup in the menu
   bar and no fan service needed. **Keep the Mac awake while it's hot**, 7 days of **history**, the
   **processes** that used the power, and **runaway processes** stopped if you want.
+- **The charger**: what the Mac uses and what the charger gives, in the Energy tab, with a plug in the menu bar and a
+  notification when the battery drains although the Mac is plugged in.
 
 Every tab and setting, with screenshots, is in the [user guide](docs/README.md#user-guide).
 
@@ -90,7 +92,7 @@ menu bar number stays plain, not orange.
 **Solution:** **Settings › Fans › Profile by power source**: choose **Moderate** (from 68 °C) or **Aggressive**
 (from 62 °C) for the power source you use. There is one setting for the power adapter and one for the battery.
 
-Thirty-one more answers, by symptom, are in the [FAQ](docs/FAQ.md).
+Thirty-two more answers, by symptom, are in the [FAQ](docs/FAQ.md).
 
 ## Privacy
 

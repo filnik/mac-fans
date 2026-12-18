@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The Energy tab: Keep awake, what keeps the Mac awake while it is hot, and macOS's energy mode for each power source.
+/// The Energy tab: the charger's Power card, Keep awake, what keeps the Mac awake while it is hot, and macOS's energy mode for each power source.
 struct EnergyView: View, SettingsRows {
     let model: PanelModel
     let t: Theme
@@ -20,11 +20,15 @@ struct EnergyView: View, SettingsRows {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
+            PowerCard(snapshot: model.charger, t: t)
             keepAwake
             hotRule
                 .zIndex(1)
             energyMode
         }
+        // The charger is read every 2 s while this tab is on screen, and only then.
+        .onAppear { actions.energyVisible(true) }
+        .onDisappear { actions.energyVisible(false) }
     }
 
     // MARK: Keep awake, the app's own

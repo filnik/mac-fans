@@ -67,11 +67,12 @@ enum Preview {
     /// `handback`: who has the fans as the SMC reads them, for when no fancurve runs (`nil` changes).
     static func model(
         _ changes: [String: Any]?, _ smc: SMCSample, version: Int = 2, duration: ManualDuration = .untilSwitchBack, quiet: CallQuiet.Phase = .idle,
-        handback: FanHandback.Reading = .init(modes: [0, 0], ftst: 0), awake: KeepAwake.Snapshot = KeepAwake.Snapshot()
+        handback: FanHandback.Reading = .init(modes: [0, 0], ftst: 0), awake: KeepAwake.Snapshot = KeepAwake.Snapshot(),
+        charger: Charger.Snapshot = Charger.Snapshot()
     ) -> PanelModel {
         PanelModel.make(
             status: changes.flatMap { status($0, version: version) }, smc: smc, fallbackCurve: .standard, now: now, lastDuration: duration,
-            quiet: quiet, handback: handback, awake: awake)
+            quiet: quiet, handback: handback, awake: awake, charger: charger)
     }
 
     // MARK: A week of samples, after the design's own generator
@@ -779,6 +780,21 @@ enum Preview {
             shots.append(Shot(name: "energy-keep-awake-\(name)", model: shown, tab: .energy))
             if ["on", "until-off", "waiting", "paused"].contains(name) { shots.append(Shot(name: "overview-keep-awake-\(name)", model: shown)) }
         }
+        // The charger: the Power card in each state at the top of the Energy tab, and the Overview line of Not enough.
+        let charger: [(String, Charger.Snapshot)] = [
+            ("good", Charger.Snapshot(state: .good, reading: Charger.Reading(pluggedIn: true, rated: 100, powerIn: 84.1, load: 20.9, battery: 63.2, charging: true, percent: 63), advice: nil)),
+            ("paused", Charger.Snapshot(state: .chargingPaused(percent: 80), reading: Charger.Reading(pluggedIn: true, rated: 100, powerIn: 21, load: 21, battery: 0, notCharging: true, percent: 80), advice: nil)),
+            ("full", Charger.Snapshot(state: .full, reading: Charger.Reading(pluggedIn: true, rated: 100, powerIn: 21, load: 21, battery: 0, fullyCharged: true, percent: 100), advice: nil)),
+            ("limit", Charger.Snapshot(state: .atLimit, reading: Charger.Reading(pluggedIn: true, rated: 30, powerIn: 28, load: 26, battery: 2, charging: true, percent: 40), advice: nil)),
+            ("not-enough", Charger.Snapshot(state: .notEnough, reading: Charger.Reading(pluggedIn: true, rated: 30, powerIn: 30, load: 45, battery: -15, percent: 60), advice: 60)),
+            ("battery", Charger.Snapshot(state: .onBattery, reading: Charger.Reading(pluggedIn: false, powerIn: 0, load: 12, battery: -12, percent: 71), advice: nil)),
+            ("unavailable", Charger.Snapshot(state: .unavailable, reading: nil, advice: nil)),
+        ]
+        for (name, snapshot) in charger {
+            shots.append(Shot(name: "energy-charger-\(name)", model: model([:], sample, charger: snapshot), tab: .energy))
+        }
+        shots.append(Shot(name: "overview-charger-not-enough", model: model([:], sample, charger: charger[4].1)))
+        shots.append(Shot(name: "overview-charger-not-enough-keep-awake", model: model([:], sample, awake: KeepAwake.Snapshot(choice: .untilOff, state: .on), charger: charger[4].1)))
         let tenModel = model(["fans": tenFans], smc(tenRpm, manual: true, top: 85))
         var tenRings = Preview.rings
         tenRings.temps5s = tenRings.temps5s.map { record in
@@ -912,11 +928,21 @@ enum Preview {
             model([:], sample, awake: KeepAwake.Snapshot(choice: .untilOff, state: .waiting)).menu,
         ]
         write(menuBar(cups), to: folder.appendingPathComponent("menu-bar-keep-awake.png"))
+        // The plug after the number, after the cup and before a call's "1", in the number's colour; the triangle alone.
+        let plugOn = charger[4].1
+        let plugs = [
+            model([:], sample, charger: plugOn).menu,
+            model(["average": 88.0, "reading": 89.0], smc([5777, 5777], manual: false, top: 89), charger: plugOn).menu,
+            model(["manual": ["active": true, "percent": 60, "until": NSNull()]], sample, awake: cupOn, charger: plugOn).menu,
+            { var state = model([:], sample, quiet: .quiet, awake: cupOn, charger: plugOn).menu; state.badge = true; return state }(),
+            model(nil, sample, charger: plugOn).menu,
+        ]
+        write(menuBar(plugs, cellWidth: 110), to: folder.appendingPathComponent("menu-bar-charger.png"))
         var manualAsking = asking.menu
         manualAsking.hand = true
         manualAsking.tone = .blue
         write(menuBar([overview[1].1.menu, asking.menu, manualAsking, quiet.menu]), to: folder.appendingPathComponent("menu-bar-call.png"))
-        print("Rendered \((shots.count + guards.count + languages.count + loginStates.count + serviceStates.count + removalStates.count + 6) * 2 + 2) images to \(folder.path)")
+        print("Rendered \((shots.count + guards.count + languages.count + loginStates.count + serviceStates.count + removalStates.count + 7) * 2 + 2) images to \(folder.path)")
     }
 
     // MARK: The documentation's images: readme-images.sh sizes them into docs/img
@@ -960,7 +986,10 @@ enum Preview {
         let panels: [(String, PanelView)] = [
             ("overview", panel(working)),
             ("energy", panel(model([:], smc([4012, 3994], manual: true, top: 85.0), awake: KeepAwake.Snapshot(
-                choice: .h1, state: .on, expires: now.addingTimeInterval(3600))), .energy)),
+                choice: .h1, state: .on, expires: now.addingTimeInterval(3600)),
+                charger: Charger.Snapshot(
+                    state: .good, reading: Charger.Reading(pluggedIn: true, rated: 100, powerIn: 84.1, load: 20.9, battery: 63.2, charging: true, percent: 63),
+                    advice: nil)), .energy)),
             ("history", panel(working, .history, week)),
             ("processes", panel(working, .processes, overTime)),
             ("overview-by-hand", panel(manual)),
@@ -1187,8 +1216,8 @@ enum Preview {
     }
 
     /// One row per appearance, one item per state, on the menu bar colours of the design.
-    static func menuBar(_ states: [MenuBarState]) -> NSBitmapImageRep {
-        let cell = NSSize(width: 70, height: 28)
+    static func menuBar(_ states: [MenuBarState], cellWidth: Double = 70) -> NSBitmapImageRep {
+        let cell = NSSize(width: cellWidth, height: 28)
         let size = NSSize(width: cell.width * Double(states.count), height: cell.height * 2)
         let bitmap = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: Int(size.width) * 2, pixelsHigh: Int(size.height) * 2, bitsPerSample: 8,

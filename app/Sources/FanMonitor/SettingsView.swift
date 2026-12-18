@@ -22,6 +22,7 @@ struct SettingsView: View, SettingsRows {
                 case .openAtLogin: openAtLoginSection
                 case .language: languageSection
                 case .calls: callsSection
+                case .notifications: notificationsSection
                 case .profiles: profilesSection
                 case .runaway: runawaySection
                 case .fanService: if service.visible { fanServiceSection }
