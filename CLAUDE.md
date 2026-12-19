@@ -16,6 +16,10 @@ The main session directs; agents do the work (the maintainer, 7 Dec 2026: keep t
 - **Agents:** implementation, reviews, log and data analysis, research, renders, the canvas. Independent parts run in
   parallel, never two agents on the same files; model and effort follow the session's quota line (root or
   safety-critical code is the hard class).
+- **Codex when possible:** the maintainer (19 Dec 2026) prefers agents on Codex. Delegate with `/sub-codex` and
+  `--force-folder`; this line authorizes the flag in this repo. Work that sub-codex keeps for Claude (subtle
+  diagnoses, the design of root or safety-critical code) goes to Codex only when he asks, on Astra (`--important`).
+  A Claude review then checks it before it counts as done.
 
 ## Architecture
 

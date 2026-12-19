@@ -110,7 +110,7 @@ struct DescentCardTests {
         for reason in ["process_busy", "process_done"] {
             for changes in [[:], pending] {
                 let model = panel(changes.merging(["descent": descent(reason)]) { $1 })
-                let shown = [model.card.title, model.card.detail, model.footer, model.menu.accessibilityLabel, model.hand.caption ?? ""]
+                let shown = [model.card.title, model.card.detail, model.footer, model.menu.accessibilityLabel, model.hand.caption]
                 #expect(!shown.contains { $0.contains("812") }, "\(reason)")
             }
         }

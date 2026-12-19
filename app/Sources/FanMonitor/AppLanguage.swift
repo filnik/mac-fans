@@ -63,7 +63,7 @@ final class LanguageController {
         configuration.arguments = [SingleInstance.replacingArgument]  // else the new copy would give way to this one
         configuration.activates = false
         configuration.addsToRecentItems = false
-        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { app, _ in
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { [weak self] app, _ in
             Task { @MainActor [weak self] in await self?.handOver(to: app) }
         }
     }
