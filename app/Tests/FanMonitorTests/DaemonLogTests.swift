@@ -323,6 +323,18 @@ struct DaemonLogTests {
         }
     }
 
+    @Test func `the sleep listener logs only fixed reasons and durations`() {
+        let stamp = "19/12 13:15:12 "
+        for reason in ["lookup", "creation", "registration", "acknowledgement", "DarkWake delivery"] {
+            #expect(DaemonLog.isKnown(stamp + "IOPMConnection \(reason) failed: relying on legacy sleep notifications and clocks"))
+        }
+        let gap = stamp + "an unannounced sleep of 110 s: restarting fan control"
+        #expect(DaemonLog.isKnown(gap) && DaemonLog.isKnown(gap + " (handback failed)"))
+        #expect(DaemonLog.isKnown(stamp + "PreventSystemSleep on AC: resuming in DarkWake after 10 s (System Capabilities 9)"))
+        #expect(!DaemonLog.isKnown(gap + " (alice)"))
+        #expect(!DaemonLog.isKnown(stamp + "IOPMConnection alice failed: relying on legacy sleep notifications and clocks"))
+    }
+
     @Test func `the lid and battery and session lines are known and never carry a name or an id`() {
         for line in ["lid: closed", "lid: not known (AppleClamshellState and MSLD disagree)", "AppleClamshellCausesSleep: no",
                      "sleep disabled (pmset disablesleep): not readable", "console user: present", "battery temperature: TB1T",

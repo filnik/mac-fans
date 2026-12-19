@@ -33,12 +33,12 @@
 // until it drops below 100.
 // If the sensors do not answer (or more than a quarter do not answer or give absurd values) for 3 readings in a row:
 // maximum until they come back.
-// Start and wake (more than 30 s without readings): 5 readings at 1 s, and the level comes from their average; in the
+// Start, wake and gaps of more than 30 s without readings: 5 readings at 1 s, and the level comes from their average; in the
 // meantime it stays at most at the level from before sleep, and drops only if even the highest reading allows it: a
 // wake-up spike does not turn the fans on, a single low reading does not turn them off. After 10 s it closes with the
-// readings it has anyway. After a shorter pause the new reading weighs in proportion to the time passed.
+// readings it has anyway. After a shorter pause without sleep the reading weighs in proportion to the time passed.
 // Before the Mac goes to sleep it gives the fans back to Apple, so they do not spin in a bag. On wake, also in DarkWake
-// (which sends no notifications), it resumes within a second.
+// where only the clocks may tell us that a sleep went through, it resumes on the next cycle.
 // When it stops it puts the fans back on automatic. If the SMC does not accept that, it sets their target to maximum.
 // Quiet during calls (the app's "quiet" command): fans to Apple and a power mode no higher than Automatic as long as
 // the app renews it, Low Power once the chip gets hot; emergency and silent sensors still go to maximum.
@@ -189,6 +189,29 @@ typedef struct {
 
 // Start: level 0 (Apple automatic) until the restart has its WARM readings.
 void start(State *s, const Curve *c, double now) { memset(s, 0, sizeof *s); s->c = c; s->last = now; }
+
+// CLOCK_MONOTONIC counts sleep, CLOCK_UPTIME_RAW does not. A busy cycle advances both.
+// Keep the same half-second tolerance for both announced and unannounced sleeps.
+typedef struct { double mono, up; } SleepClock;
+static double sleep_gap(SleepClock before, SleepClock after) {
+  double gap = (after.mono - before.mono) - (after.up - before.up);
+  return gap > 0.5 ? gap : 0;
+}
+
+// A fresh average and descent even after a short sleep. Keep the existing warm-up ceiling and safety
+// overrides: only a good, cool reading may end max cooling, and a sleep does not fix a failed sensor.
+static void restart_curve(State *s, double now) {
+  *s = (State){.c = s->c, .last = now, .wfrom = s->level, .level = s->level,
+               .emergency = s->emergency, .fails = s->fails};
+}
+
+enum { DARK_CHECK = 10, SLEEP_TIMEOUT = 60 };
+enum { WAIT_FOR_WAKE, CHECK_DARK, RESUME_TIMEOUT };
+static int sleep_wait(double elapsed, int may_check) {
+  if (elapsed >= SLEEP_TIMEOUT) return RESUME_TIMEOUT;
+  return elapsed >= DARK_CHECK && may_check ? CHECK_DARK : WAIT_FOR_WAKE;
+}
+static int dark_on_ac(int source, int caps) { return source == 0 && caps == 9; }
 
 // 1 while it collects the restart readings: the loop reads every second instead of every 5.
 int warming(const State *s) { return s->warm < WARM; }
@@ -537,12 +560,14 @@ void rpm_text(char *buf, size_t n, const float *rpm, int fans) {
   }
 }
 
+static int needs_max(const State *s) { return s->emergency || s->fails >= MAX_FAILS; }
+
 // After step(): what to do with the fans in this cycle (ACT_*). has_curve: there is a curve in charge (running_curve).
 // *ended = EV_MANUAL_OFF if manual ends here because its time ran out, EV_MANUAL_OFF_MAX if emergency closes it;
 // otherwise it stays as it is. Emergency is looked at first: if the time runs out in the same cycle as the second
 // reading at 105 °C, emergency wins, with its maximum. Silent sensors in manual: maximum until they come back, then
-// manual again. In DarkWake (dark) manual is suspended: the curve drives, at any temperature, because from DarkWake
-// the Mac goes back to sleep without warning and the fans would stay forced in a bag (or still under load).
+// manual again. In DarkWake (dark) manual is suspended: the curve drives at any temperature. A missed sleep
+// warning could otherwise leave a fixed speed in force in a bag, or too little cooling under load.
 // It resumes at full wake, if its time has not run out.
 // Emergency and silent sensors lead to maximum whatever else is going on: with a curve, with manual, in quiet (where
 // curve and manual are suspended and the fans go to Apple) and with an Apple profile too, which has no curve of ours
@@ -551,7 +576,7 @@ void rpm_text(char *buf, size_t n, const float *rpm, int fans) {
 int decide(Manual *m, const State *s, int has_curve, int dark, int quiet_active, double now, int *ended) {
   if (m->active && s->emergency && !dark) { m->active = 0; *ended = EV_MANUAL_OFF_MAX; }
   if (m->active && m->until > 0 && now >= m->until) { m->active = 0; *ended = EV_MANUAL_OFF; }
-  if (s->emergency || s->fails >= MAX_FAILS) return ACT_MAX;
+  if (needs_max(s)) return ACT_MAX;
   if (m->active && !dark && !quiet_active) return ACT_MANUAL;
   if (!has_curve || (quiet_active && !dark)) return ACT_APPLE;
   return s->c->rpm[s->level] == 0 ? ACT_APPLE : ACT_CURVE;
@@ -2302,6 +2327,26 @@ static void test_lid(void) {
   assert(!lid_restore_due(LID_OPEN, 0, 60, BATT_OK, 30) && !lid_restore_due(LID_OPEN, 1, 60, BATT_ODD, 30));
 }
 
+static void test_sleep_clocks(void) {
+  SleepClock before = {200, 100};
+  assert(!sleep_gap(before, (SleepClock){600, 500}));
+  assert(!sleep_gap(before, (SleepClock){201.5, 101}));
+  assert(sleep_gap(before, (SleepClock){202, 101}) == 1);
+  assert(sleep_gap(before, (SleepClock){315, 105}) == 110);
+  assert(sleep_wait(9.99, 1) == WAIT_FOR_WAKE && sleep_wait(10, 1) == CHECK_DARK);
+  assert(sleep_wait(10, 0) == WAIT_FOR_WAKE && sleep_wait(59.99, 0) == WAIT_FOR_WAKE);
+  assert(sleep_wait(60, 0) == RESUME_TIMEOUT && sleep_wait(61, 1) == RESUME_TIMEOUT);
+  assert(dark_on_ac(0, 9) && !dark_on_ac(1, 9) && !dark_on_ac(-1, 9));
+  assert(!dark_on_ac(0, 15) && !dark_on_ac(0, -1) && !dark_on_ac(0, 0));
+  State s = {.c = &MODERATE, .avg = 102, .level = 5, .warm = WARM, .last_down = 10, .low_since = 20,
+             .cool = 1, .land = 1, .hot = 1, .rising = 1, .emergency = 1, .fails = MAX_FAILS};
+  restart_curve(&s, 30);
+  assert(!s.avg && !s.warm && !s.low_since && !s.cool && !s.land && !s.last_down && !s.hot && !s.rising);
+  assert(step(&s, -1, 30) == LEVEL_MAX && step(&s, 101, 31) == LEVEL_MAX);
+  for (int i = 1; i < WARM; i++) step(&s, 50, 31 + i);
+  assert(!s.emergency && s.avg < 61 && s.level == 0);
+}
+
 static void test_sleep_path(void) {
   SleepTry t = {0};
   assert(sleep_due(&t, 100) == SLEEP_NONE);  // nothing wanted
@@ -3649,6 +3694,7 @@ int main(void) {
   test_quiet();
   test_awake();
   test_lid();
+  test_sleep_clocks();
   test_sleep_path();
   test_guard();
   test_settings();
@@ -4925,25 +4971,32 @@ static char *procs_reply(void) {
 }
 
 // --- Mac sleep -----------------------------------------------------------------------------------------------
-// From "about to sleep" to wake (asleep = 1) the cycle does not touch the fans, so a last cycle just before
-// sleep does not put them back in manual. macOS sends the wake notification only at full wake, not in DarkWake
-// (Power Nap: checked in the XNU source, IOPMrootDomain.cpp), so the cycle notices the wake by itself
-// by comparing the two clocks, and takes control again in DarkWake too, where Apple keeps the fans at the minimum.
-// Going back to sleep from a DarkWake does not send notifications either: if the chip was heating in DarkWake, the fans stay
-// as the curve left them until the next wake. If the announced sleep does not arrive, it resumes after 60 s, as in
-// DarkWake: if it were fully awake the full-wake notification would have arrived.
-// The user's manual survives sleep: at wake the cycle reapplies it, if its time has not run out.
-// Keeping the Mac awake does not: the assertion is released before sleep and in DarkWake (dark_wake = 1) it is not taken again,
-// otherwise a closed Mac with a hot chip would never go back to sleep. It resumes at full wake.
+// IORegisterForSystemPower reports full -> dark as WillSleep and dark -> full as HasPoweredOn.
+// powerd's separate CPU-loss message also covers dark -> sleep. Either path parks the cycle
+// before acknowledging. Even a full -> dark notification can precede real sleep by a
+// few seconds. The clocks tell us when the Mac actually slept. Manual survives sleep
+// and resumes at full wake if its timer has time left. The hot-chip keep-awake assertion
+// is released before sleep and stays off in DarkWake. State changes use smc_lock.
 static io_connect_t pm_root;
-static double asleep_mono, asleep_up;
+static SleepClock last_clock;
+static double asleep_mono;
+static int target_dark, cpu_off, dark_checked, connection_failed;
 
-// With smc_lock. The history restarts here: sleep shows as a gap, not as a record hours long. no_sleep: the sleep
-// that was announced never came, and the event says so.
-static void resumed(int no_sleep) {
-  cur_by = BY_NONE;  // the next cycle decides again
-  event(EV_WAKE, no_sleep ? WAKE_NO_SLEEP : 0);
+static SleepClock sleep_clock(void) { return (SleepClock){mono(), uptime()}; }
+
+// Record a wake only for a matching sleep event. A missed sleep has no known start time.
+static void resumed(int announced, int no_sleep) {
+  cur_by = BY_NONE;
+  if (announced) event(EV_WAKE, no_sleep ? WAKE_NO_SLEEP : 0);
   temp_acc_reset(&acc_5s, mono()); temp_acc_reset(&acc_1m, mono());
+  if (!no_sleep) {
+    restart_curve(&ctl, mono());
+    resp = (Resp){0};
+    awake_release(0); awake = (Awake){0};
+  }
+  // A dark target is evidence for one wait only. Require a fresh delivery on the next one.
+  asleep = cpu_off = target_dark = 0;
+  dark_wake = 1;  // until the full wake or an accepted command
 }
 
 // The root domain publishes what is powered ("System Capabilities", IOPMrootDomain.cpp), and graphics is on only when
@@ -5212,6 +5265,117 @@ static const char *dev_command(const Command *c) {
 }
 #endif
 
+// Optional SPI from Apple's IOKitUser/pwr_mgt.subproj/IOPMLibPrivate.h. The public SDK
+// exports these symbols today. Weak imports let the daemon start without any of them.
+typedef const struct __IOPMConnection *PowerConnection;
+typedef void (*PowerCallback)(void *, PowerConnection, uint32_t, uint32_t);
+enum { PM_CPU = 1, PM_VIDEO = 2 };  // powerd's bits, distinct from the registry's System Capabilities
+#ifndef IOPMConnectionCreate
+extern IOReturn IOPMConnectionCreate(CFStringRef, uint32_t, PowerConnection *) __attribute__((weak_import));
+extern IOReturn IOPMConnectionSetNotification(PowerConnection, void *, PowerCallback) __attribute__((weak_import));
+extern void IOPMConnectionSetDispatchQueue(PowerConnection, dispatch_queue_t) __attribute__((weak_import));
+extern IOReturn IOPMConnectionAcknowledgeEvent(PowerConnection, uint32_t) __attribute__((weak_import));
+extern IOReturn IOPMConnectionRelease(PowerConnection) __attribute__((weak_import));
+#endif
+
+static void connection_warning(const char *where) {
+  static int logged;
+  if (!logged) logf_("IOPMConnection %s failed: relying on legacy sleep notifications and clocks", where);
+  logged = 1;
+}
+
+static void connection_failure(const char *where) {
+  connection_failed = 1;
+  connection_warning(where);
+}
+
+// Every sleep, even one too short for the old 30 s reading-gap rule. Called by the cycle
+// and before a full wake or another sleep can hide a gap.
+static int check_sleep(void) {
+  SleepClock now = sleep_clock();
+  double slept = sleep_gap(last_clock, now);
+  last_clock = now;
+  if (!slept) return 0;
+  if (!asleep) {
+    // Drop stale targets, but keep a safety maximum until a fresh reading clears it.
+    // Releasing here could cost seconds waiting for Ftst to unlock again.
+    int bad = !needs_max(&ctl) && release_all();
+    logf_("an unannounced sleep of %.0f s: restarting fan control%s", slept, bad ? " (handback failed)" : "");
+  } else {
+    char text[40];
+    logf_("woke after %.0f s of sleep: Power Nap rules until the full wake (System Capabilities %s)", slept,
+          caps_text(text, sizeof text, system_caps()));
+  }
+  resumed(asleep, 0);
+  return 1;
+}
+
+// WillSleep and CPU loss may arrive in either order. One handback, one retry budget and
+// one sleep event. A later loss of CPU cancels the 10 s check and starts its own timeout.
+static int prepare_sleep(int losing_cpu) {
+  // A new warning can beat the first cycle after a short sleep. Consume the old
+  // gap first so it cannot make the loop take the fans *during* the next sleep.
+  check_sleep();
+  if (asleep && (!losing_cpu || cpu_off)) return -1;
+  asleep_mono = last_clock.mono;
+  cpu_off = losing_cpu;
+  dark_checked = 0;
+  if (asleep) return -1;
+  asleep = 1; cur_by = BY_NONE;
+  caps_watch_from = NULL;
+  int ok = last_tries(!release_all());
+  awake_release(0); awake = (Awake){0};
+  return ok;
+}
+
+static void publish_sleep(int ok) {
+  if (ok < 0) return;
+  logf_(ok ? "the Mac is going to sleep: fans to Apple"
+        : ftst_stuck && unheld ? "the Mac is going to sleep with Ftst at 1 and a fan NOT held at maximum: NOBODY drives it until wake"
+        : ftst_stuck ? "the Mac is going to sleep: Ftst cannot be cleared, fans left in manual at maximum"
+        : "the Mac is going to sleep: could NOT give all the fans back to Apple");
+#ifdef DEV_PROBES
+  if (sleep_asking(&dev.sleep)) dlog("dev: the Mac is going to sleep: the sleep asked went through");
+  sleep_went(&dev.sleep);
+#endif
+  event(EV_SLEEP, 0);
+  write_status("asleep");
+}
+
+static void on_capabilities(void *ref, PowerConnection connection, uint32_t token, uint32_t caps) {
+  (void)ref;
+  pthread_mutex_lock(&smc_lock);
+  target_dark = (caps & PM_CPU) && !(caps & PM_VIDEO);
+  // A prior error disables the shortcut, never a handback if powerd is delivering again.
+  int ok = (caps & PM_CPU) ? -1 : prepare_sleep(1);
+  // No deferral or veto. powerd expects a reply for CPU loss; a zero token is a no-op in IOKit.
+  if (IOPMConnectionAcknowledgeEvent(connection, token) != kIOReturnSuccess) connection_failure("acknowledgement");
+  publish_sleep(ok);
+  pthread_mutex_unlock(&smc_lock);
+}
+
+// One connection on the legacy port's serial queue, both for process lifetime. No run loop.
+// SetDispatchQueue has no return value: require an actual dark notification before early resume.
+static void watch_capabilities(dispatch_queue_t queue) {
+  static PowerConnection connection;
+  if (!IOPMConnectionCreate || !IOPMConnectionSetNotification || !IOPMConnectionSetDispatchQueue ||
+      !IOPMConnectionAcknowledgeEvent || !IOPMConnectionRelease) {
+    connection_failure("lookup");
+    return;
+  }
+  if (IOPMConnectionCreate(CFSTR("fancurve"), PM_CPU | PM_VIDEO, &connection) != kIOReturnSuccess || !connection) {
+    connection_failure("creation");
+    return;
+  }
+  if (IOPMConnectionSetNotification(connection, NULL, on_capabilities) != kIOReturnSuccess) {
+    IOPMConnectionRelease(connection);
+    connection = NULL;
+    connection_failure("registration");
+    return;
+  }
+  IOPMConnectionSetDispatchQueue(connection, queue);
+}
+
 static void on_power(void *ref, io_service_t svc, uint32_t msg, void *arg) {
   (void)ref; (void)svc;
   if (msg == kIOMessageCanSystemSleep) {
@@ -5233,53 +5397,68 @@ static void on_power(void *ref, io_service_t svc, uint32_t msg, void *arg) {
     else IOAllowPowerChange(pm_root, (intptr_t)arg);
   } else if (msg == kIOMessageSystemWillSleep) {
     pthread_mutex_lock(&smc_lock);
-    asleep = 1; asleep_mono = mono(); asleep_up = uptime(); cur_by = BY_NONE;
-    caps_watch_from = NULL;  // a wake that ends in sleep has no graphics to wait for
-    // A forced sleep (lid, menu) cannot be refused, only delayed, 30 s at most: a fan nobody drives is retried for 10.
-    int ok = last_tries(!release_all());
-    logf_(ok ? "the Mac is going to sleep: fans to Apple"
-          : ftst_stuck && unheld ? "the Mac is going to sleep with Ftst at 1 and a fan NOT held at maximum: NOBODY drives it until wake"
-          : ftst_stuck ? "the Mac is going to sleep: Ftst cannot be cleared, fans left in manual at maximum"
-          : "the Mac is going to sleep: could NOT give all the fans back to Apple");
-    awake_release(0); awake = (Awake){0};
-#ifdef DEV_PROBES
-    if (sleep_asking(&dev.sleep)) dlog("dev: the Mac is going to sleep: the sleep asked went through");
-    sleep_went(&dev.sleep);
-#endif
-    event(EV_SLEEP, 0);
-    write_status("asleep");
+    int ok = prepare_sleep(0);
+    IOAllowPowerChange(pm_root, (intptr_t)arg);  // fans first, then acknowledge before file work
+    publish_sleep(ok);
     pthread_mutex_unlock(&smc_lock);
-    IOAllowPowerChange(pm_root, (intptr_t)arg);  // after: sleep waits for the fans to have been given back
   } else if (msg == kIOMessageSystemHasPoweredOn) {
     pthread_mutex_lock(&smc_lock);
     char text[40];
     int caps = system_caps();
+    if (!asleep) check_sleep();
     logf_(asleep ? "full wake: System Capabilities %s at the notification"
                  : "full wake (control had already resumed): System Capabilities %s at the notification",
           caps_text(text, sizeof text, caps));
     caps_watch("full-wake notification", caps);
-    if (asleep) resumed(0);
-    asleep = 0; dark_wake = 0;
+    if (asleep) {
+      last_clock = sleep_clock();
+      resumed(1, 0);
+    }
+    target_dark = dark_wake = 0;
     pthread_mutex_unlock(&smc_lock);
   }
 }
 
-// With asleep = 1: 1 if the Mac slept and is awake again (DarkWake too), 2 if the sleep did not arrive. Either way the
-// Power Nap rules apply until the full-wake notification; the log says what System Capabilities say meanwhile.
-static int woke_up(void) {
-  double slept = (mono() - asleep_mono) - (uptime() - asleep_up);
-  char text[40];
-  if (slept > 0.5) {
-    logf_("woke after %.0f s of sleep: Power Nap rules until the full wake (System Capabilities %s)", slept,
-          caps_text(text, sizeof text, system_caps()));
-    return 1;
+// Sample the aggregate only once per WillSleep, after the observed 5 s darkwakelinger
+// plus margin. The assertion or charger may have gone away since the lid closed.
+static int sleep_prevented(void) {
+  CFDictionaryRef status = NULL;
+  int level = 0;
+  if (IOPMCopyAssertionsStatus(&status) == kIOReturnSuccess && status) {
+    CFTypeRef value = CFDictionaryGetValue(status, kIOPMAssertionTypePreventSystemSleep);
+    if (value && CFGetTypeID(value) == CFNumberGetTypeID())
+      CFNumberGetValue(value, kCFNumberIntType, &level);
   }
-  if (mono() - asleep_mono > 60) {
+  if (status) CFRelease(status);
+  return level > 0;
+}
+
+static void sleep_poll(void) {
+  if (check_sleep() || !asleep) return;
+  double elapsed = last_clock.mono - asleep_mono;
+  int action = sleep_wait(elapsed, !dark_checked && !cpu_off && !connection_failed);
+  if (action == RESUME_TIMEOUT) {
+    char text[40];
     logf_("the announced sleep did not arrive: Power Nap rules until the full wake (System Capabilities %s)",
           caps_text(text, sizeof text, system_caps()));
-    return 2;
+    resumed(1, 1);
+  } else if (action == CHECK_DARK) {
+    dark_checked = 1;
+    // powerd may be waiting for our acknowledgement. Let the callbacks run during
+    // the synchronous query, then check the charger again in case it was unplugged.
+    pthread_mutex_unlock(&smc_lock);
+    int confirmed = power_source() == 0 && sleep_prevented() && dark_on_ac(power_source(), system_caps());
+    pthread_mutex_lock(&smc_lock);
+    // Only this loop sets dark_checked. A new wait clears it, even if a full wake
+    // and another WillSleep both arrived while the lock was free.
+    if (check_sleep() || !asleep || !dark_checked || cpu_off || connection_failed || !confirmed) return;
+    if (!target_dark) {
+      connection_warning("DarkWake delivery");  // skip this wait only, try again next time
+      return;
+    }
+    logf_("PreventSystemSleep on AC: resuming in DarkWake after %.0f s (System Capabilities 9)", last_clock.mono - asleep_mono);
+    resumed(1, 1);
   }
-  return 0;
 }
 
 // --- Cycle ----------------------------------------------------------------------------------------------------
@@ -5384,8 +5563,7 @@ static int cycle(void) {
   // are with Apple already), and in DarkWake, where the Apple profile runs the moderate curve.
   if (ctl.land && (dark_wake || cur_act != ACT_CURVE || !holding())) ctl.land = 0;
   float t = max_temp(which);
-  // A DarkWake that goes back to sleep sends no notifications: here it shows only as a gap. The 5 s and 1 minute records
-  // restart, so they do not mix the readings from before with those from after.
+  // Restart the records on long gaps without sleep too (for example a stalled SMC).
   if (now - last_cycle > GAP) { temp_acc_reset(&acc_5s, now); temp_acc_reset(&acc_1m, now); }
   last_cycle = now;
   // The processes before the step: when the one behind the heat is done, the fans start coming down in this cycle.
@@ -6094,15 +6272,17 @@ int main(int argc, char **argv) {
   peer_start();
   socket_open();
 
+  pthread_mutex_lock(&smc_lock);  // initialize the clocks before either callback can run
+  last_clock = sleep_clock();
   IONotificationPortRef port = NULL; io_object_t notifier;
   pm_root = IORegisterForSystemPower(NULL, &port, on_power, &notifier);
   if (pm_root) {
     dispatch_queue_t queue = dispatch_queue_create("fancurve.power", NULL);
     IONotificationPortSetDispatchQueue(port, queue);
+    watch_capabilities(queue);
     dispatch_release(queue);
   }
 
-  pthread_mutex_lock(&smc_lock);  // the sleep notification can already arrive and write to the log
   start(&ctl, &MODERATE, mono()); last_scan = mono();
   temp_acc_reset(&acc_5s, mono()); temp_acc_reset(&acc_1m, mono());
   logf_("fancurve %s (build %d)", FANCURVE_VERSION, FANCURVE_BUILD);
@@ -6132,12 +6312,7 @@ int main(int argc, char **argv) {
     if (cycle_due(mono(), next, last, kick)) {
       kick = 0; last = mono();
       pthread_mutex_lock(&smc_lock);
-      if (asleep) {
-        int w = woke_up();
-        // Without the full-wake notification it is a DarkWake, even when the sleep was not seen: when in doubt
-        // the curve (with its safeguards), until the notification or a command from the app arrives.
-        if (w) { asleep = 0; dark_wake = 1; resumed(w == 2); }
-      }
+      sleep_poll();
       int rc = asleep ? 0 : cycle();
       if (asleep && ftst_stuck) give_back();  // the cycle is not running: Ftst and the maximum are still retried
       if (asleep) write_status("asleep");  // stays fresh even if the announced sleep is late
@@ -6155,10 +6330,11 @@ int main(int argc, char **argv) {
     pthread_mutex_lock(&smc_lock);
     energy_tick(!asleep);
     caps_watch_poll();
+    int watching_caps = caps_watch_from != NULL;
     pthread_mutex_unlock(&smc_lock);
     double wait = (kick && last + 1 < next ? last + 1 : next) - mono();
     if (pm.pid && wait > 0.05) wait = 0.05;
-    if (caps_watch_from && wait > 0.25) wait = 0.25;
+    if (watching_caps && wait > 0.25) wait = 0.25;
     if (serve(wait)) kick = 1;
   }
 

@@ -299,14 +299,15 @@ it end by itself, choose a time instead of **Until I turn it off**
 
 ## The fans run after sleep, or with the lid closed
 
-`fancurve` hands the fans to Apple before the Mac sleeps. When the Mac wakes for Power Nap, where macOS keeps the fans
-quiet under load, `fancurve` takes them again; if the chip was hot then, the fans may keep spinning through the
-following sleep, until the next wake. After a wake it measures for about 5 seconds before it changes the fans.
+During Power Nap (DarkWake), Fan Monitor runs the fans if the chip is hot. If the Mac stays in DarkWake on
+the power adapter with `PreventSystemSleep` active, control resumes about 10 seconds after the sleep warning.
+When macOS signals that the CPU will power down, `fancurve` hands the fans back to Apple. If macOS sends no
+warning, the service detects the sleep from the system clocks on waking and starts measuring again.
 
-**Solution:** this is on purpose: a Mac that sleeps in the middle of a build and wakes for Power Nap overheats
-otherwise. Keep **Energy › Keep the Mac awake while it's hot** on: while the chip is hot it keeps
-the Mac from idle sleep (closing the lid still sleeps it). On the power adapter, `sudo pmset -c sleep 0` stops idle
-sleep altogether during long builds; the display still turns off.
+**Solution:** leave **Energy › Keep the Mac awake while it's hot** on to prevent idle sleep while the chip is hot.
+Closing the lid can still put the Mac to sleep. See [Sleep, Power Nap and wake](guide/fans.md#sleep-power-nap-and-wake).
+On the power adapter, `sudo pmset -c sleep 0` stops idle sleep altogether during long builds. The display still
+turns off.
 
 ## macOS says Fan Monitor is damaged or can't be checked
 

@@ -101,6 +101,11 @@ enum DaemonLog {
         ("full wake (control had already resumed): System Capabilities %s at the notification", [capabilities]),
         ("woke after %.0f s of sleep: Power Nap rules until the full wake (System Capabilities %s)", [capabilities]),
         ("the announced sleep did not arrive: Power Nap rules until the full wake (System Capabilities %s)", [capabilities]),
+        ("IOPMConnection %s failed: relying on legacy sleep notifications and clocks", [
+            "lookup|creation|registration|acknowledgement|DarkWake delivery",
+        ]),
+        ("an unannounced sleep of %.0f s: restarting fan control%s", [maybe(" (handback failed)")]),
+        ("PreventSystemSleep on AC: resuming in DarkWake after %.0f s (System Capabilities 9)", []),
         ("System Capabilities %s, %.1f s after the %s", [capabilities, "start|full-wake notification"]),
         ("System Capabilities still %s %d s after the %s", [capabilities, "start|full-wake notification"]),
         ("Power Nap rules end: a command from the app (System Capabilities %s)", [capabilities]),

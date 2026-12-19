@@ -132,6 +132,24 @@ During a call with Quiet Fans the energy mode goes no higher than Automatic, and
 `fancurve` also keeps its current state in `/var/run/fancurve.json`, a single ~1 KB file replaced at every cycle,
 for the menu bar app.
 
+### Sleep and DarkWake
+
+- `the Mac is going to sleep: fans to Apple` reports a handback. It can come from the usual sleep warning
+  or from powerd reporting CPU power loss during DarkWake. Two warnings for one transition give one line.
+- `PreventSystemSleep on AC: resuming in DarkWake after 10 s (System Capabilities 9)` means the CPU stayed
+  awake, video went off and an assertion was still in force at the check. The elapsed time can vary by a cycle.
+  Without confirmation, `the announced sleep did not arrive` still marks the 60 s fallback.
+- `an unannounced sleep of 110 s: restarting fan control` means the clocks found a sleep with no prior handback.
+  The daemon starts a fresh average. It keeps the fans at maximum for **Max cooling** or unreadable sensors.
+  Otherwise it hands them back to Apple first. ` (handback failed)` means it could not confirm automatic
+  control for every fan. Check the surrounding fan and `Ftst` lines.
+- `IOPMConnection … failed: relying on legacy sleep notifications and clocks` appears once per daemon run
+  for the first failure. A missed DarkWake delivery skips early resume for that transition. A lookup,
+  creation, registration or acknowledgement failure disables early resume until the daemon restarts.
+  The public listener alone can miss sleep from DarkWake.
+
+**Report a Problem** recognizes these messages and can include them in the diagnostic report.
+
 ### How big the logs get
 
 - **Installed from the disk image.** There is no `newsyslog` rule: the log grows by a few tens of KB a day, and

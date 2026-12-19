@@ -150,12 +150,16 @@ them to macOS.**
 
 ## Sleep, Power Nap and wake
 
-- **Sleep:** before the Mac sleeps `fancurve` hands the fans back to Apple, so they don't keep spinning in a bag.
-- **Power Nap:** macOS sends no notification when it wakes for Power Nap (DarkWake), and none when it goes back to
-  sleep from one. `fancurve` notices any wake within a second from the system clocks and takes control again, because
-  DarkWake is exactly where Apple keeps the fans quiet under load. The price: if the chip was hot during a DarkWake,
-  the fans may keep spinning through the following sleep, until the next wake.
-- **Start and wake:** after starting or waking it takes 5 readings one second apart and then uses their average
+- **Before sleep**, at the first warning, `fancurve` hands the fans back to Apple. If the Mac goes from Power
+  Nap (DarkWake) to sleep, a second notification (`IOPMConnection`) lets `fancurve` hand them back before the
+  CPU powers down.
+- **During Power Nap**, macOS can keep the fans quiet under load with the display off. If the Mac stays in DarkWake
+  on the power adapter and a `PreventSystemSleep` assertion is active, `fancurve` resumes control about
+  10 seconds after the warning. Without confirmation it waits up to 60 seconds. A full wake ends the wait.
+- **If neither warning arrives**, the fans can keep their last speed during sleep.
+  On waking, `fancurve` detects the sleep by comparing two system clocks and starts measuring again. It keeps
+  **Max cooling** or full speed for unreadable sensors until a new reading clears the condition.
+- **After starting or waking**, `fancurve` takes 5 readings one second apart and uses their average
   (**Measuring after wake**). Meanwhile it never goes above the level it had before sleep, so a short spike doesn't
   turn the fans on, and it goes below only as far as the highest of those readings allows, so a single low reading
   doesn't turn them off.

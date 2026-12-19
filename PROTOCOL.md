@@ -175,8 +175,27 @@ Curves (average temperature → rpm of a fan whose maximum is 5777 rpm, see Each
     It also ends at once, and the Apple profile is then what it was before this change, when something else takes
     over: manual, quiet, max cooling or failed sensors, sleep or Power Nap, macOS keeping the fans or spinning
     them faster; and with another profile change.
-- **Power Nap (DarkWake).** From the wake the daemon detects by the clocks until macOS announces the full wake, the
-  status has `"dark": true` (also when an announced sleep is not seen within 60 s: in doubt, DarkWake) and:
+- **Sleep and wake.** At `WillSleep` the daemon hands the fans to Apple, drops the hot-chip assertion and
+  suspends the curve. A closed Mac can stay in DarkWake here. A second listener (`IOPMConnection`, optional
+  private API) also hands the fans back before acknowledging loss of CPU power, including a sleep from
+  DarkWake. Both notifications for one transition share the handback, the forced-sleep retries and the
+  `sleep` event. The usual `Ftst` rules apply throughout (see Fans on other Macs).
+  - Every cycle compares elapsed monotonic time with awake time. A difference over 0.5 s means the Mac
+    slept. Even a short sleep restarts the average, descent, hold and temperature history. The old level
+    caps the warm-up as before. Max cooling and sensor failure overrides survive until readings clear them.
+    If no warning arrived, the first cycle or full-wake callback returns stale targets to Apple, except
+    that a safety maximum stays in force without interrupting manual control or restarting the `Ftst` unlock.
+    The log says `an unannounced sleep of N s`. This recovery cannot undo time in manual during sleep.
+  - If the clocks show no sleep, the first cycle at or after 10 s checks for DarkWake once. It takes control
+    again if powerd reported CPU on with video off, the Mac is on AC, `System Capabilities` reads 9 and
+    `PreventSystemSleep` is active. The daemon only reads that assertion. Neither the lid nor
+    `AppleClamshellCausesSleep` decides this. The assertion query leaves the power callbacks free to run.
+    A CPU-loss warning cancels the check and starts a fresh wait. A full wake ends either wait at once.
+  - Otherwise the fallback is 60 s awake after the warning. The optional listener logs its first failure
+    per run. A missing dark notification rules out the 10 s resume for this wait only. Setup or acknowledgement
+    failure disables early resume until the daemon restarts.
+- **Power Nap (DarkWake).** After a wake detected by the clocks or a resume without sleep, until macOS
+  announces the full wake, the status has `"dark": true` and the following rules apply.
   - the Apple profile runs the `moderate` curve with all its safety rules (max cooling, failed readings →
     max). DarkWake is where macOS keeps the fans quiet under load. The status then shows what is running:
     `reason: "curve"` (or `sensors` / `emergency`), `curve` = the moderate curve, `level` and `target_rpm` from it,
@@ -192,7 +211,7 @@ Curves (average temperature → rpm of a fan whose maximum is 5777 rpm, see Each
   could not be opened again) saw no sleep, so at start it asks macOS once, before the first cycle: when
   IOPMrootDomain's `System Capabilities` lack the graphics bit, or cannot be read, `dark` is true from the first
   cycle (in doubt, DarkWake). The log gives the value and the rules chosen (`start: System Capabilities 9, graphics
-  off: Power Nap rules until the full wake`); every wake and the full-wake notification give it too. After the start
+  off: Power Nap rules until the full wake`). An announced sleep followed by a clock gap and the full-wake notification give it too. After the start
   and after the full-wake notification the daemon watches the value for up to 120 s and logs once when graphics
   appear, with the delay (`System Capabilities 15, graphics on, 1.5 s after the full-wake notification`), or once
   that they did not (`System Capabilities still … 120 s after the …`).
@@ -370,7 +389,7 @@ woken, just started by launchd); with a fresh one, up to 95 s. A crash or power 
 Once the fans are handed back, and not before (a log line is file work), the log says who asked, `stopping:
 signal 15` (15 from launchd or `kill`, 2 Ctrl-C, 18 Ctrl-Z), and then `stopped: fans on automatic`.
 
-If sleep notification registration fails at startup, the daemon runs its normal fan handback and exits with an
+If the required `IORegisterForSystemPower` registration fails at startup, the daemon runs its normal fan handback and exits with an
 error so launchd can retry. It enters the control loop only after registration succeeds.
 
 launchd gives the daemon 90 s to stop (`ExitTimeOut` in both plists; it was 30). A stop takes a few seconds as a
@@ -790,8 +809,9 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
 - `event`: the last event; `seq` increases by one per event (0 = none yet: then `type` is `""` and `time` 0). The
   app notifies once per new `seq` of type `manual_off_max_cooling`. Other types: `profile`, `manual_on`,
   `manual_off`, `max_cooling_on`, `max_cooling_off`, `sleep`, `wake`, `quiet_on`, `quiet_off`.
-  - `wake` follows every `sleep`. When the sleep macOS announced never came (control resumes after 60 s awake) its
-    arg in `events.ring` is 1: the span from that `sleep` to that `wake` was not a sleep.
+  - `wake` follows every `sleep`. A resume after the 10 s check or the 60 s timeout sets the `wake` arg in
+    `events.ring` to 1 (no sleep observed). A sleep found only by the clocks has no known start time.
+    It leaves a gap in temperature history and a log line, with no synthetic event pair.
   - Order: every event is written to `events.ring` before the status file that shows it. When `seq` jumps by more
     than one, the missing events are in the ring.
   - `seq` continues across restarts: at start it resumes from the largest `seq` in `events.ring`, and the status

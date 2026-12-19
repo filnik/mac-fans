@@ -356,6 +356,53 @@ static CFTypeRef sim_ps_info(void) {
   return a;
 }
 
+// Fake powerd, including the point at which the daemon lets the system sleep.
+struct __IOPMConnection { int live; };
+typedef const struct __IOPMConnection *SimConnection;
+static struct __IOPMConnection sim_connection;
+static void (*sim_notice)(void *, SimConnection, uint32_t, uint32_t);
+static int sim_registration_error, sim_scheduled, sim_ack_error, sim_acks, sim_ack_safe;
+static uint32_t sim_token;
+static volatile int sim_pss, sim_pss_reads;
+static void (*sim_on_status)(void);  // a transition during the synchronous assertion query
+static IOReturn sim_connect(CFStringRef name, uint32_t interests, SimConnection *out) {
+  if (!name || !(interests & 1)) return kIOReturnBadArgument;
+  sim_connection.live++;
+  *out = &sim_connection;
+  return kIOReturnSuccess;
+}
+static IOReturn sim_handler(SimConnection c, void *p, void (*fn)(void *, SimConnection, uint32_t, uint32_t)) {
+  if (!c || p || sim_registration_error) return kIOReturnError;
+  sim_notice = fn;
+  return kIOReturnSuccess;
+}
+static void sim_schedule(SimConnection c, dispatch_queue_t q) { sim_scheduled = c && q && sim_notice; }
+static IOReturn sim_disconnect(SimConnection c) { if (c) sim_connection.live--; return kIOReturnSuccess; }
+static IOReturn sim_ack(SimConnection c, uint32_t token) {
+  sim_acks++; sim_token = token;
+  sim_ack_safe = sim_machine == SIM_M4 ?
+    !key_named("Ftst")->b[0] && key_named("F0Md")->b[0] == 3 && key_named("F1Md")->b[0] == 3 :
+    !key_named("F0md")->b[0] && !key_named("F1md")->b[0];
+  return c && !sim_ack_error ? kIOReturnSuccess : kIOReturnError;
+}
+static IOReturn sim_status(CFDictionaryRef *out) {
+  sim_pss_reads++;
+  int level = sim_pss;
+  if (sim_on_status) sim_on_status();
+  if (level < 0) return kIOReturnError;
+  const void *key = kIOPMAssertionTypePreventSystemSleep;
+  CFNumberRef v = CFNumberCreate(NULL, kCFNumberIntType, &level);
+  *out = CFDictionaryCreate(NULL, &key, (const void **)&v, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  CFRelease(v);
+  return kIOReturnSuccess;
+}
+#define IOPMConnectionCreate sim_connect
+#define IOPMConnectionSetNotification sim_handler
+#define IOPMConnectionSetDispatchQueue sim_schedule
+#define IOPMConnectionRelease sim_disconnect
+#define IOPMConnectionAcknowledgeEvent sim_ack
+#define IOPMCopyAssertionsStatus sim_status
+
 #define IOConnectCallStructMethod(conn, sel, in, insz, out, outsz) sim_smc(in, out)
 #define IOServiceGetMatchingService(a, b) 1
 #define IOServiceMatching(x) NULL
@@ -1112,6 +1159,12 @@ static void test_m1_limits(pthread_t th) {
   CHECK(MD(0) == 0 && tg(0) == 0 && sim_stray == 0);
 }
 
+static void capability(uint32_t token, uint32_t caps) {
+  int before = sim_acks;
+  if (sim_scheduled) sim_notice(NULL, &sim_connection, token, caps);
+  CHECK(sim_acks == before + 1 && sim_token == token);
+}
+
 // MacBook Air: the fan keys do not exist. fancurve keeps running for sensors, history and processes.
 static void test_air(pthread_t th) {
   // 1. start: no fans, no curve
@@ -1121,6 +1174,13 @@ static void test_air(pthread_t th) {
   // 2. chip at 106 °C: no maximum, no writes; the history is written
   sim_temp = 106; wait_s(70);
   CHECK(sim_smc_writes == 0 && has("\"reason\":\"apple\"") && has("\"level\":0") && has("\"reading\":106.0") && !logged("maximum"));
+  // A CPU-loss notice directly from DarkWake on a fanless Mac must never write the SMC.
+  capability(43, 0);
+  CHECK(sim_smc_writes == 0 && has("\"state\":\"asleep\""));
+  sim_slept += 7;
+  on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+  wait_s(6);
+  CHECK(!sim_smc_writes && has("\"state\":\"running\"") && !logged("an unannounced sleep"));
   // 3. manual is refused; choosing Apple still works
   CHECK(!strcmp(ask("manual 50 0"), "error no fans\n") && !strcmp(ask("profile ac apple"), "ok\n"));
   wait_s(7);
@@ -2336,9 +2396,12 @@ static void test_descent(pthread_t th) {
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
   wait_s(7);
   CHECK(has("\"dark\":false"));
-  // 11. a sleep that is announced and never comes: after 60 s control resumes, and the event says there was no sleep
+  // 11. No confirmed DarkWake under PreventSystemSleep: keep the old 60 s fallback. The
+  // separate sleep-dark scenarios cover the early return and the event still says no sleep.
   on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
-  wait_s(67);
+  wait_s(59);
+  CHECK(has("\"state\":\"asleep\""));
+  wait_s(8);
   CHECK(has("\"dark\":true") && has("\"type\":\"wake\"") && logged("the announced sleep did not arrive") == 1);
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
   sim_proc(0, "sim-build", -1); wait_s(300);
@@ -2686,6 +2749,9 @@ static void test_stuck2(pthread_t th) {
   double t0 = vnow();
   on_power(NULL, 0, kIOMessageSystemWillSleep, NULL); vt_sync();
   CHECK(sim_sleep_allowed == 1 && vnow() - t0 >= 9 && vnow() - t0 <= 15 && logged("NOBODY drives it until wake") == 1);
+  // A second notice of the same transition must not add another retry window.
+  capability(18, 0);
+  CHECK(vnow() - t0 <= 15 && logged("NOBODY drives it until wake") == 1);
   // with the cycle stopped for sleep, Ftst and the maximum are still retried
   writes = sim_smc_writes; wait_s(5);
   CHECK(sim_smc_writes - writes >= 3 && has("\"state\":\"asleep\"") && has("\"fans_by\":\"nobody\"") && has("\"by_nobody\":true"));
@@ -3089,6 +3155,9 @@ static void test_stall(pthread_t th, int m4) {
     sim_coast = 0;  // they turn: the run ends (no line: within 10 minutes of the last)
     w = watch(12, l0, l1);
     CHECK(w.cleared > 0 && stalled_fans() == 0);
+    // The clock now recognizes even a missed sleep as Power Nap. Quiet below needs full wake.
+    CHECK(has("\"dark\":true") && logged("an unannounced sleep of 40 s") == 1);
+    on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
   }
   // 7. Stopped while not turning: the fans go back to Apple and the state of a stopped daemon names no fan
   sim_coast = 30;
@@ -3487,6 +3556,187 @@ static void test_migration(void) {
   CHECK(!strcmp(parse_command(high, strlen(high), &cmd) ?: "", "unknown profile"));
 }
 
+// A release and retake could look right at the end of the cycle but drop the maximum
+// in between. Check the mode writes and (on M4) the start of the Ftst unlock as well.
+static void missed_at_max(int m4, int sensors) {
+  CHECK(sensors ? !ctl.emergency && ctl.fails >= MAX_FAILS : ctl.emergency && !ctl.fails);
+  CHECK(sim_fan_manual(0) && sim_fan_manual(1) && tg(0) == 5777 && tg(1) == (m4 ? 6100 : 5777));
+  int zero = sim_md_zero, gaps = logged("an unannounced sleep");
+  double unlocked = sim_ftst_at;
+  sim_slept += 7; wait_s(6);
+  CHECK(logged("an unannounced sleep") == gaps + 1 && sim_md_zero == zero);
+  CHECK(sim_fan_manual(0) && sim_fan_manual(1) && tg(0) == 5777 && tg(1) == (m4 ? 6100 : 5777));
+  CHECK(!m4 || (ftst() == 1 && sim_ftst_at == unlocked));
+}
+
+static void test_dark_sleep(pthread_t th, int m4) {
+  sim_temp = 107; wait_s(40);
+  CHECK(sim_scheduled && sim_connection.live == 1 && sim_assertions == 1);
+  CHECK(sim_fan_manual(0) && sim_fan_manual(1) && (!m4 || ftst() == 1));
+  sim_clamshell = 1; sim_pss = 1; sim_caps = 9;
+  // Both orders of the two sources. powerd's dark bits include disk (0x10).
+  if (m4) capability(0, 0x19);
+  on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+  if (!m4) capability(0, 0x19);
+  wait_s(9.9);
+  CHECK(!sim_fan_manual(0) && !sim_fan_manual(1) && (!m4 || !ftst()) && !sim_assertions && !sim_pss_reads);
+  CHECK(has("\"state\":\"asleep\""));
+  wait_s(1.2);
+  CHECK(has("\"dark\":true") && has("\"state\":\"running\"") && has("\"type\":\"wake\""));
+  CHECK(sim_pss_reads == 1 && logged("resuming in DarkWake after 10") == 1 && !sim_assertions);
+  CHECK(m4 ? ftst() == 1 : md(0) == 1 && md(1) == 1);
+  wait_s(6);
+  CHECK(tg(0) == 5777 && tg(1) == (m4 ? 6100 : 5777) && (!m4 || ftst() == 1));
+
+  // The holder dies. No legacy WillSleep. Both fans must be Apple's BEFORE the ack.
+  sim_pss = 0;
+  capability(17, 0);
+  CHECK(sim_ack_safe && has("\"state\":\"asleep\"") && !sim_assertions);
+  int writes = sim_smc_writes;
+  wait_s(3);
+  CHECK(sim_smc_writes == writes);
+  sim_slept += 110; wait_s(8);
+  CHECK(logged("woke after 110 s") == 1 && has("\"dark\":true") && has("\"state\":\"running\""));
+  CHECK(sim_fan_manual(0) && sim_fan_manual(1) && (!m4 || ftst() == 1));
+
+  // Drop both messages on a SHORT sleep. The cold chip must start a new average with no hold.
+  sim_temp = 48; sim_slept += 3; wait_s(3);
+  CHECK(logged("an unannounced sleep of 3 s") == 1 && has("\"dark\":true"));
+  CHECK(warming(&ctl) && !ctl.low_since && !ctl.last_down && !ctl.avg && !ctl.level);
+  CHECK(!sim_fan_manual(0) && !sim_fan_manual(1) && (!m4 || !ftst()));
+  wait_s(6);
+  CHECK(!warming(&ctl) && ctl.avg < 55 && logged("an unannounced sleep") == 1);
+
+  // The full-wake callback gets there before the next cycle. No second restart into DarkWake.
+  sim_temp = 107; wait_s(25);
+  CHECK(sim_fan_manual(0) && sim_fan_manual(1));
+  sim_slept += 40; sim_temp = 50; sim_caps = 15; sim_clamshell = 0;
+  on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+  // Only the next reading can clear Max cooling. Do not start a new Ftst unlock in the meantime.
+  CHECK(sim_fan_manual(0) && sim_fan_manual(1) && (!m4 || ftst() == 1));
+  wait_s(10);
+  CHECK(!sim_fan_manual(0) && !sim_fan_manual(1) && (!m4 || !ftst()));
+  CHECK(logged("an unannounced sleep") == 2 && has("\"dark\":false") && ctl.avg < 55);
+
+  // Ordinary curve targets are still handed back immediately on detection.
+  sim_temp = 85; wait_s(40);
+  CHECK(!needs_max(&ctl) && sim_fan_manual(0) && sim_fan_manual(1));
+  sim_slept += 4;
+  on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+  CHECK(!sim_fan_manual(0) && !sim_fan_manual(1) && (!m4 || !ftst()));
+
+  sim_fail = 1; wait_s(25);
+  missed_at_max(m4, 1);
+  sim_fail = 0; sim_temp = 107; wait_s(20);
+  missed_at_max(m4, 0);
+
+  // Forced sleep even while plugged in and blocked. CPU loss cancels early resume.
+  sim_pss = 1; sim_caps = 9;
+  on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+  capability(0, 0x19); wait_s(8);
+  writes = sim_smc_writes;
+  capability(19, 0); wait_s(5);
+  CHECK(sim_ack_safe && sim_smc_writes == writes && has("\"state\":\"asleep\"") && sim_pss_reads == 1);
+  CHECK(logged("the Mac is going to sleep:") == 3);
+  sim_slept += 2; wait_s(2);
+  CHECK(has("\"dark\":true") && logged("woke after 2 s") == 1);
+
+  // Without a current assertion or on battery, even a dark target alone is insufficient.
+  for (int i = 0; i < 3; i++) {
+    on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+    sim_pss = 1;
+    on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+    capability(0, 0x19); wait_s(7);
+    if (i == 0) sim_pss = 0;
+    if (i == 1) sim_pss = -1;
+    if (i == 2) sim_battery = 1;
+    wait_s(10);
+    CHECK(has("\"state\":\"asleep\"") && logged("resuming in DarkWake") == 1);
+  }
+  CHECK(sim_pss_reads == 3 && !sim_stray && !sim_order_bad);
+  // CPU loss can be first. Even a late dark notification cannot override the park.
+  sim_battery = 0;
+  on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+  sim_temp = 107; wait_s(24);
+  CHECK(sim_fan_manual(0) && sim_fan_manual(1));
+  if (m4) sim_ftst_stuck = 1;
+  capability(20, 0);
+  CHECK(m4 ? ftst() == 1 && MD(0) == 1 && MD(1) == 1 && tg(0) == 5777 && tg(1) == 6100 &&
+             has("\"fans_by\":\"max_held\"") : sim_ack_safe);
+  sim_ftst_stuck = 0;
+  on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+  capability(0, 0x19); wait_s(12);
+  CHECK(!sim_fan_manual(0) && !sim_fan_manual(1) && (!m4 || !ftst()) && has("\"state\":\"asleep\""));
+  CHECK(sim_pss_reads == 3 && !sim_order_bad);
+  sim_ack_error = 1;
+  capability(21, 0); capability(22, 0);
+  CHECK(logged("IOPMConnection acknowledgement failed") == 1);
+  term(th);
+}
+
+static void cpu_off_during_query(void) {
+  sim_on_status = NULL;
+  if (pthread_mutex_trylock(&smc_lock)) return;  // fail the token check below instead of hanging
+  pthread_mutex_unlock(&smc_lock);
+  sim_notice(NULL, &sim_connection, 23, 0);
+}
+
+static void new_sleep_during_query(void) {
+  sim_on_status = NULL;
+  if (pthread_mutex_trylock(&smc_lock)) return;
+  pthread_mutex_unlock(&smc_lock);
+  on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+  on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+  sim_notice(NULL, &sim_connection, 0, 0x19);
+}
+
+static void test_sleep_fallback(pthread_t th) {
+  sim_temp = 107; wait_s(30);
+  // A void SetDispatchQueue can fail silently. The callback must actually arrive to use the shortcut.
+  if (sim_registration_error) CHECK(!sim_connection.live && !sim_scheduled && logged("IOPMConnection registration failed") == 1);
+  else CHECK(sim_connection.live == 1 && sim_scheduled && !logged("IOPMConnection"));
+  sim_pss = 1; sim_caps = 9;
+  on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+  wait_s(59);
+  CHECK(!md(0) && !md(1) && has("\"state\":\"asleep\"") && sim_pss_reads == !sim_registration_error);
+  CHECK(logged("IOPMConnection") == 1 && logged("DarkWake delivery failed") == !sim_registration_error);
+  wait_s(7);
+  CHECK(md(0) && md(1) && has("\"dark\":true") && logged("the announced sleep did not arrive") == 1);
+  sim_temp = 45; sim_slept += 110; wait_s(7);
+  CHECK(!md(0) && !md(1) && logged("an unannounced sleep of 110 s") == 1 && ctl.avg < 50);
+  if (!sim_registration_error) {
+    // One missed delivery must not disable later 10 s resumes. Another miss still logs only once.
+    for (int i = 0; i < 2; i++) {
+      on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+      on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+      if (i) capability(0, 0x19);
+      wait_s(12);
+      CHECK(sim_pss_reads == i + 2 && logged("DarkWake delivery failed") == 1);
+      CHECK(i ? has("\"state\":\"running\"") && logged("resuming in DarkWake after 10") == 1 : has("\"state\":\"asleep\""));
+    }
+    // A CPU-off callback must run and acknowledge while the query is outstanding.
+    // Its result supersedes the earlier snapshot, even though the assertion still reads 1.
+    on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+    on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+    capability(0, 0x19);
+    sim_on_status = cpu_off_during_query;
+    wait_s(12);
+    CHECK(sim_token == 23 && sim_ack_safe && has("\"state\":\"asleep\""));
+    CHECK(sim_pss_reads == 4 && logged("resuming in DarkWake") == 1);
+
+    // A second WillSleep with the same target must get its own full 10 s wait.
+    on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+    on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+    capability(0, 0x19);
+    sim_on_status = new_sleep_during_query;
+    wait_s(18);
+    CHECK(sim_pss_reads == 5 && has("\"state\":\"asleep\""));
+    wait_s(4);
+    CHECK(sim_pss_reads == 6 && logged("resuming in DarkWake after 10") == 2 && has("\"state\":\"running\""));
+  }
+  term(th);
+}
+
 // (6 Dec, T01) A daemon that starts inside a DarkWake never saw the sleep: launchd restarts it after a crash, or after
 // it left because the SMC could not be reopened. It used to count as a fully awake Mac: fans left to Apple with the
 // Apple profile, keep-awake assertion taken. Now the root domain's capabilities say so at start, and when they cannot
@@ -3699,7 +3949,7 @@ int main(int argc, char **argv) {
   sim_virtual = 1;
   sim_peer = getuid();
   if (machine) {
-    static const char *const m4[] = {"m4", "stuck", "lowtg", "ftst", "stuck2", "restart", "cli", "soak", "cli-soak", "stall-m4", "m4-limits"};
+    static const char *const m4[] = {"m4", "stuck", "lowtg", "ftst", "stuck2", "restart", "cli", "soak", "cli-soak", "stall-m4", "m4-limits", "sleep-dark-m4"};
     int is_m4 = 0;
     for (size_t i = 0; i < sizeof m4 / sizeof *m4; i++) is_m4 |= !strcmp(machine, m4[i]);
     sim_use(is_m4 ? SIM_M4 : !strcmp(machine, "m1") || !strcmp(machine, "m1-limits") ? SIM_M1 : SIM_M5);
@@ -3769,6 +4019,7 @@ int main(int argc, char **argv) {
     return failures != 0;
   }
   if (machine && !strcmp(machine, "pm-stall")) fclose(fopen(RUN_DIR "/pm_hang", "w"));
+  if (machine && !strcmp(machine, "sleep-fallback")) sim_registration_error = 1;
   if (machine && !strcmp(machine, "power-queue")) queue_released = dispatch_semaphore_create(0);
   if (machine && !strcmp(machine, "peer-no-thread")) fail_peer_start = 1;
   if (machine && !strcmp(machine, "proc-nomem")) fail_proc_alloc = rounds;
@@ -3787,6 +4038,8 @@ int main(int argc, char **argv) {
       wait_s(12); migration_fixture(atoi(machine + 8), 0);
       term(th); migration_fixture(atoi(machine + 8), 0);
     }
+    else if (!strncmp(machine, "sleep-dark", 10)) test_dark_sleep(th, sim_machine == SIM_M4);
+    else if (!strcmp(machine, "sleep-fallback") || !strcmp(machine, "sleep-silent")) test_sleep_fallback(th);
     else if (!strcmp(machine, "wake-start") || !strcmp(machine, "wake-unsure")) test_wake_start(th, !strcmp(machine, "wake-unsure"));
     else if (!strcmp(machine, "energy-crash")) test_energy_crash(th);
     else if (!strcmp(machine, "energy-crash-call")) test_energy_crash_call(th);
@@ -4125,7 +4378,7 @@ int main(int argc, char **argv) {
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
   wait_s(7);
   CHECK(has("\"dark\":false") && has("\"reason\":\"apple\"") && md(0) == 0);
-  // announced sleep that is not seen: after 60 s it resumes, when in doubt as in DarkWake, until the notification arrives
+  // On battery a sleep blocker cannot justify the new 10 s shortcut. Keep testing the 60 s fallback.
   on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
   wait_s(67);
   CHECK(has("\"dark\":true") && has("\"reason\":\"curve\"") && md(0) == 1);
