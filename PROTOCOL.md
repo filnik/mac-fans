@@ -619,11 +619,13 @@ release or install script passes `DEV_PROBES`. The release daemon answers a `dev
 | `keep-awake on` / `keep-awake off` | the setting (saved) | `ok`, or `error cannot save settings` (nothing changes) |
 | `quiet <seconds>` / `quiet off` | starts or renews quiet for 30–600 seconds / ends it (see Quiet during calls); not saved | `ok`, also when there was nothing to end; `error bad value` outside 30–600 |
 | `energy-mode ac <n>` / `energy-mode battery <n>` / `energy-mode all <n>` | queues a user choice, 0 Automatic, 1 Low Power, 2 High Power (not on a Mac without it) | `ok pending`, `error unknown power source`, `error bad value`, `error no powermode`, `error no high power` or `error cannot save settings` |
+| `purge-power-history` | purges power history and pauses recording for 60 s | `ok` (including if the ring is absent), or `error could not remove power history` |
 | `procs` | the processes now, as JSON (below), on one line | `{...}` |
 
 - Changes are applied at the next cycle, which the daemon starts at once after a command, but never less than 1 s
-  after the previous cycle (each cycle counts as one reading for the warm-up and for "105 °C twice"). The energy
-  state machine advances independently of that cadence, and each read-back updates the status.
+  after the previous cycle. Each cycle counts as one reading for the warm-up and for "105 °C twice". The energy
+  state machine advances independently of that cadence, and each read-back updates the status. Purging power
+  history takes effect during the request without starting a fan cycle.
 - With a slot available, a healthy exchange budgets two seconds for the request (including the challenge
   response) and two for the reply. A write requiring signature verification has one further two-second stage.
   This gives four seconds for a read and six for an authenticated command. The app allows 4.5 and 6.5 seconds
@@ -879,7 +881,36 @@ records with `time == 0` or times out of order (a record caught mid-write).
   (distinct pids in the minute), `uint16 reserved`. Unused entries have `name[0] == 0`. Names are printable ASCII
   (other bytes become `?`), at most 31 characters; `cpu` and `memory_mb` (MiB) are means over the minute.
 
-Sizes: about 830 KB + 480 KB + 64 KB + 4 MB, fixed; with more than two fans, 830 KB + 480 KB more.
+- `power-1m.ring`, magic `FP1M`, 10,080 records of 32 bytes (322,592 bytes including the header).
+  Record, little endian:
+
+  | Offset | Type | Field |
+  |---:|---|---|
+  | 0 | `double` | Unix timestamp of the end of the minute |
+  | 8 | `float` | Delivered charger power in W. On battery, 0. |
+  | 12 | `float` | Mac draw in W |
+  | 16 | `float` | Signed battery power in W. Positive when charging. |
+  | 20 | `float` | Negotiated charger rating in W |
+  | 24 | `uint8` | Battery percent (0–100), or 255 when missing |
+  | 25 | `uint8` | 0 on battery, 1 on external power, 255 when unknown |
+  | 26 | 6 bytes | Reserved, zero |
+
+  Missing floats are IEEE 754 quiet NaNs. The lid and battery temperature poll provides the cadence (about every
+  10 s). Each UTC minute contains the mean of each available power for the final power source of that minute,
+  plus the last charge, rating and plug state. An unreadable field breaks its own trace. Raw powers outside
+  ±500 W are unavailable. Two known powers can supply the missing third, up to ±1,000 W.
+  Sleep and DarkWake produce no records. A minute interrupted by sleep also leaves a gap. A backward clock
+  step under 3 seconds keeps the current minute's samples and does not produce a log entry. At 3 seconds or
+  more, the daemon resets the pending minute, logs the step and keeps the records already written. The
+  reader uses newer writes for overlapping times and breaks traces at the clock step. Retention is
+  10,080 recorded minutes, or seven days of continuous sampling. Recording begins when the daemon can read
+  AppleSmartBattery power telemetry. Desktops have no file. The writer opens only an owner-controlled
+  directory and a regular file with one link.
+  Invalid headers or records, files of the wrong size and linked entries are replaced by renaming a new empty ring.
+  Before unregistering on explicit Remove, the app asks the running daemon to delete the ring and any leftover
+  `power-1m.ring.tmp`. Update and Repair retain the history.
+
+Sizes excluding power history: about 830 KB + 480 KB + 64 KB + 4 MB, fixed; with more than two fans, 830 KB + 480 KB more.
 
 ## Settings `/Library/Application Support/fancurve/settings`
 

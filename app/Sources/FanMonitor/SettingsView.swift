@@ -59,7 +59,7 @@ struct SettingsView: View, SettingsRows {
     }
 
     private var fanServiceSection: some View {
-        section("Fan service", report: service.report) {
+        section("Fan service", report: service.report, noteDetail: service.powerHistoryNote) {
             row(height: 44) {
                 Circle().fill(service.healthy ? t.green : t.amber).frame(width: 7, height: 7).accessibilityHidden(true)
                 Text(service.title).font(.ui(13)).foregroundStyle(t.fg).lineLimit(1)

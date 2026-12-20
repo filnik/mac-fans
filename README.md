@@ -47,8 +47,9 @@ the Trash (with Homebrew, `brew uninstall --cask fan-monitor`); [to remove every
 - **Keep awake**: the Mac stays awake for 15 minutes, 1 or 2 hours, or until you turn it off, with a cup in the menu
   bar and no fan service needed. **Keep the Mac awake while it's hot**, 7 days of **history**, the
   **processes** that used the power, and **runaway processes** stopped if you want.
-- **The charger**: what the Mac uses and what the charger gives, in the Energy tab, with a plug in the menu bar and a
-  notification when the battery drains although the Mac is plugged in.
+- **Battery** shows what the Mac uses and what the charger gives, with a plug in the menu bar and a notification
+  when the battery drains while plugged in. **Power history** shows up to 7 days of charger power, Mac draw and
+  battery charge.
 
 Every tab and setting, with screenshots, is in the [user guide](docs/README.md#user-guide).
 
@@ -98,9 +99,10 @@ Thirty-two more answers, by symptom, are in the [FAQ](docs/FAQ.md).
 ## Privacy
 
 No analytics, no telemetry. Fan Monitor connects only to check for and download updates (`updates.neednerd.dev` and
-GitHub Releases), and opens your browser only when you press **Donate 1 €** or **Open GitHub Issue**. The service
-makes no network connections: temperatures, fan speeds and process names stay on your Mac. For calls, Fan Monitor
-only checks whether the microphone is in use, never what it hears: it never opens it.
+GitHub Releases). It opens your browser when you press **Donate 1 €**, **Open GitHub Issue** or the cleanup FAQ link
+after **Remove**. The service makes no network connections. Temperatures, fan speeds, process names and power
+history stay on your Mac.
+For calls, Fan Monitor only checks whether the microphone is in use. It never opens the microphone.
 [Details](docs/FAQ.md#what-does-fan-monitor-send-over-the-network).
 
 ## Support

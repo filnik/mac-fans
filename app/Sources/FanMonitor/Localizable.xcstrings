@@ -272,6 +272,35 @@
         }
       }
     },
+    "%@ pp" : {
+      "comment" : "Battery change, in percentage points",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ Pp."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ pp"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ pp"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ pp"
+          }
+        }
+      }
+    },
     "%@ quits as it would with ⌘Q and may ask you to save. Force Quit stops it at once and loses unsaved work." : {
       "localizations" : {
         "de" : {
@@ -290,6 +319,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ si chiude come con ⌘Q e potrebbe chiederti di salvare. Uscita forzata lo chiude subito e perde le modifiche non salvate."
+          }
+        }
+      }
+    },
+    "%@ recorded" : {
+      "comment" : "Span covered by the power history",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ aufgezeichnet"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ recorded"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ enregistrées"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ registrato"
           }
         }
       }
@@ -500,6 +558,35 @@
         }
       }
     },
+    "%lld of %lld pp" : {
+      "comment" : "Recovered percentage points, of the drain",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld von %2$lld Pp."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld of %lld pp"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld sur %2$lld pp"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld di %2$lld pp"
+          }
+        }
+      }
+    },
     "%lld percent, both fans" : {
       "localizations" : {
         "de" : {
@@ -518,6 +605,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld per cento, entrambe le ventole"
+          }
+        }
+      }
+    },
+    "%lld pp/h" : {
+      "comment" : "Rate of battery drain, in percentage points per hour",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld Pp./h"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld pp/h"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld pp/h"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld pp/h"
           }
         }
       }
@@ -1909,6 +2025,35 @@
         }
       }
     },
+    "Battery drains while plugged in" : {
+      "comment" : "Power history: the battery supplies power while the charger is connected",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Akku entlädt sich am Netz"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Battery drains while plugged in"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La batterie se décharge sur secteur"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La batteria si scarica con l’alimentatore collegato"
+          }
+        }
+      }
+    },
     "Below %@ °C for %@ the fans go back to Apple." : {
       "localizations" : {
         "de" : {
@@ -2125,6 +2270,35 @@
         }
       }
     },
+    "Charger delivery" : {
+      "comment" : "Power history: watts delivered by the charger",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ladeleistung"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Charger delivery"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Puissance du chargeur"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Potenza del caricatore"
+          }
+        }
+      }
+    },
     "Charger gives" : {
       "localizations" : {
         "de" : {
@@ -2143,6 +2317,93 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "L’alimentatore fornisce"
+          }
+        }
+      }
+    },
+    "Charging" : {
+      "comment" : "Power history: positive battery watts while plugged in",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wird geladen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Charging"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En charge"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In carica"
+          }
+        }
+      }
+    },
+    "Charging paused" : {
+      "comment" : "Power history: the battery is neither charging nor draining",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Laden pausiert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Charging paused"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recharge en pause"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Carica in pausa"
+          }
+        }
+      }
+    },
+    "Charging paused at %@" : {
+      "comment" : "Power history: charge held at a percentage",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Laden bei %@ pausiert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Charging paused at %@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recharge en pause à %@"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Carica in pausa al %@"
           }
         }
       }
@@ -2910,6 +3171,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Trascina per regolare tu le ventole. Il controllo delle ventole di Apple resta in pausa finché non torni indietro."
+          }
+        }
+      }
+    },
+    "Drained" : {
+      "comment" : "Power history: percentage points lost",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verloren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drained"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Perdus"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Persi"
           }
         }
       }
@@ -4092,6 +4382,35 @@
         }
       }
     },
+    "in %@" : {
+      "comment" : "Elapsed time for a battery charge recovery",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "in %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "in %@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "en %@"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "in %@"
+          }
+        }
+      }
+    },
     "In Power Nap, where macOS keeps them quiet under load, fancurve uses Moderate." : {
       "localizations" : {
         "de" : {
@@ -4832,6 +5151,35 @@
         }
       }
     },
+    "Loading power history…" : {
+      "comment" : "Power history is still being read",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stromverlauf wird geladen …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loading power history…"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chargement de l’historique d’alimentation…"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Caricamento dello storico dell’alimentazione…"
+          }
+        }
+      }
+    },
     "Login Items…" : {
       "localizations" : {
         "de" : {
@@ -4983,6 +5331,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Risparmio energetico dalle %@: il chip si è scaldato."
+          }
+        }
+      }
+    },
+    "Mac draw" : {
+      "comment" : "Power history: watts used by the Mac",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac-Verbrauch"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac draw"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Consommation du Mac"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Consumo del Mac"
           }
         }
       }
@@ -5630,6 +6007,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Serve fancurve in esecuzione."
+          }
+        }
+      }
+    },
+    "Net, first to last" : {
+      "comment" : "Power history: difference between the first and last battery levels",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Netto, Anfang bis Ende"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Net, first to last"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bilan, du début à la fin"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saldo, da inizio a fine"
           }
         }
       }
@@ -6820,6 +7226,35 @@
         }
       }
     },
+    "Plugged in" : {
+      "comment" : "Power history: connected to a charger",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Am Netz"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plugged in"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sur secteur"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Collegato alla corrente"
+          }
+        }
+      }
+    },
     "Power" : {
       "comment" : "Column: watts",
       "localizations" : {
@@ -6839,6 +7274,93 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Potenza"
+          }
+        }
+      }
+    },
+    "Power history" : {
+      "comment" : "Battery section with charts",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stromverlauf"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Power history"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Historique d’alimentation"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Storico dell’alimentazione"
+          }
+        }
+      }
+    },
+    "Power history is still on this Mac." : {
+      "comment" : "Informational note after removing the fan service",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Stromverlauf ist noch auf diesem Mac gespeichert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Power history is still on this Mac."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’historique d’alimentation est toujours sur ce Mac."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lo storico dell’alimentazione è ancora su questo Mac."
+          }
+        }
+      }
+    },
+    "Power history unavailable." : {
+      "comment" : "The power history file could not be read",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stromverlauf nicht verfügbar."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Power history unavailable."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Historique d’alimentation indisponible."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Storico dell’alimentazione non disponibile."
           }
         }
       }
@@ -7375,6 +7897,35 @@
         }
       }
     },
+    "Recovered" : {
+      "comment" : "Power history: percentage points recharged after a drain",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zurückgewonnen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recovered"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Récupérés"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recuperati"
+          }
+        }
+      }
+    },
     "Registering the fan service inside this app again. A fancurve that is running first hands the fans back to macOS: that can take up to 95 seconds." : {
       "localizations" : {
         "de" : {
@@ -7642,6 +8193,35 @@
         }
       }
     },
+    "Retry" : {
+      "comment" : "Read the power history again",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erneut versuchen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retry"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réessayer"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Riprova"
+          }
+        }
+      }
+    },
     "Review Report…" : {
       "localizations" : {
         "de" : {
@@ -7771,6 +8351,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Salva…"
+          }
+        }
+      }
+    },
+    "See how to delete everything." : {
+      "comment" : "Link to the complete uninstall FAQ",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "So löschst du alle Daten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "See how to delete everything."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voir comment tout supprimer."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scopri come eliminare tutto."
           }
         }
       }

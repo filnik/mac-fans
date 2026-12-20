@@ -233,6 +233,22 @@ struct FanServiceTests {
         #expect(handingBack.note.contains("macOS to take the fans back"))
         #expect(removing.note != handingBack.note)
     }
+
+    @Test func `a leftover power history keeps the not installed note and links to the cleanup FAQ`() throws {
+        let removed = ServiceModel.make(state: .notInstalled, running: false, powerHistoryRemains: true)
+        let plain = ServiceModel.make(state: .notInstalled, running: false)
+        #expect(removed.title == "Not installed")
+        #expect(removed.note == plain.note)
+        #expect(removed.buttons == plain.buttons)
+        #expect(!removed.report)
+        let detail = try #require(removed.powerHistoryNote)
+        #expect(String(detail.characters) == "Power history is still on this Mac. See how to delete everything.")
+        #expect(detail.runs.compactMap(\.link).map(\.absoluteString) == [
+            "https://github.com/filnik/mac-fans/blob/main/docs/FAQ.md#how-do-i-uninstall-everything"
+        ])
+        #expect(plain.powerHistoryNote == nil)
+        #expect(ServiceModel.make(state: .enabled, running: false, powerHistoryRemains: true).powerHistoryNote == nil)
+    }
 }
 
 private actor ReadCount {

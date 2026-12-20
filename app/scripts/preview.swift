@@ -68,9 +68,10 @@ enum Preview {
     static func model(
         _ changes: [String: Any]?, _ smc: SMCSample, version: Int = 2, duration: ManualDuration = .untilSwitchBack, quiet: CallQuiet.Phase = .idle,
         handback: FanHandback.Reading = .init(modes: [0, 0], ftst: 0), awake: KeepAwake.Snapshot = KeepAwake.Snapshot(),
-        charger: Charger.Snapshot = Charger.Snapshot()
+        charger: Charger.Snapshot? = nil
     ) -> PanelModel {
-        PanelModel.make(
+        let charger = charger ?? (awake.hasBattery ? pausedCharger : Charger.Snapshot())
+        return PanelModel.make(
             status: changes.flatMap { status($0, version: version) }, smc: smc, fallbackCurve: .standard, now: now, lastDuration: duration,
             quiet: quiet, handback: handback, awake: awake, charger: charger)
     }
@@ -327,6 +328,71 @@ enum Preview {
         var language = LanguageSetting()
     }
 
+    // BatteryTabPanel.dc.html: minutes from 08:00, with a 30 W charger followed by a 100 W one.
+    static let pausedCharger = Charger.Snapshot(
+        state: .chargingPaused(percent: 80),
+        reading: Charger.Reading(pluggedIn: true, rated: 100, powerIn: 21, load: 21, battery: 0, notCharging: true, percent: 80))
+
+    static func powerTime(_ minute: Int) -> Double { stamp + Double(minute - 380) * 60 }
+
+    static func powerSample(_ minute: Int, partial: Bool = false) -> PowerHistoryRecord {
+        let m = Double(minute)
+        let load: Double
+        let battery: Double
+        let percent: Double
+        let rated: Double?
+        switch minute {
+        case ..<90:
+            load = 12 + 0.7 * sin(m / 6)
+            battery = -load
+            percent = (86 - 15 * m / 90).rounded()
+            rated = nil
+        case ..<150:
+            load = 45 + 1.6 * sin((m - 120) / 5)
+            battery = 30 - load
+            percent = max(61, (71 - 11 * (m - 90) / 60).rounded())
+            rated = 30
+        case ..<175:
+            load = 21 + 0.8 * sin((m - 150) / 4)
+            battery = 63 * pow(1 - (m - 150) / 25, 1.3)
+            percent = min(79, (60 + 20 * (1 - pow(1 - (m - 150) / 25, 2.2))).rounded())
+            rated = 100
+        default:
+            load = 20 + 1.6 * sin((m - 175) / 13) + 0.6 * sin((m - 175) / 3.3)
+            battery = 0
+            percent = 80
+            rated = 100
+        }
+        return PowerHistoryRecord(time: powerTime(minute), powerIn: minute < 90 ? 0 : load + battery, load: load,
+                                  battery: battery, rated: rated, percent: partial && (321..<335).contains(minute) ? nil : Int(percent),
+                                  pluggedIn: minute >= 90)
+    }
+
+    static func batteryShot(
+        _ name: String, sample: SMCSample, end: Int = 360, at: Int? = nil, range: HistoryRange = .sixHours,
+        batteryFocus: Bool = false, card: Charger.State = .chargingPaused(percent: 80), load: PowerHistoryLoad? = nil,
+        partial: Bool = false
+    ) -> Shot {
+        let point = powerSample(end)
+        let charger: Charger.Snapshot = switch card {
+        case .unavailable: Charger.Snapshot(state: .unavailable)
+        case .chargingPaused: pausedCharger
+        default: Charger.Snapshot(state: card, reading: Charger.Reading(
+            pluggedIn: point.pluggedIn ?? false, rated: point.rated, powerIn: point.powerIn ?? 0, load: point.load ?? 0,
+            battery: point.battery ?? 0, charging: (point.battery ?? 0) > 0, percent: point.percent), advice: card == .notEnough ? 60 : nil)
+        }
+        var shown = model([:], sample, charger: charger)
+        shown.now = Date(timeIntervalSince1970: powerTime(end))
+        var data = PanelData()
+        data.rings.events = [EventRecord(time: powerTime(250), seq: 1, type: EventRecord.Kind.sleep.rawValue, arg: 0),
+                             EventRecord(time: powerTime(265), seq: 2, type: EventRecord.Kind.wake.rawValue, arg: 0)]
+        data.powerHistory = load ?? .ready((0...min(partial ? 350 : 360, end)).compactMap { minute in
+            (251..<265).contains(minute) ? nil : powerSample(minute, partial: partial)
+        })
+        return Shot(name: "battery-tab-" + name, model: shown, tab: .battery,
+                    preset: PanelPreset(batteryRange: range, batteryFocus: batteryFocus, batteryHover: at.map(powerTime)), data: data)
+    }
+
     /// The report of the Overview sample, as the sheet shows it.
     static let reportInputs: DiagnosticInputs = {
         let log = (0..<40).map { index in
@@ -461,6 +527,7 @@ enum Preview {
             ("legacy", working, .make(state: .legacy, running: true)),
             ("removing", working, .make(state: .enabled, running: true, activity: .removing)),
             ("removing-handback", working, .make(state: .enabled, running: true, activity: .handingBack)),
+            ("removed-power-history", overview[15].1, .make(state: .notInstalled, running: false, powerHistoryRemains: true)),
             ("problem", overview[15].1, .make(
                 state: .notInstalled, running: false,
                 problem: String(localized: "Move Fan Monitor to the Applications folder and open it from there: macOS starts the service from where the app is."))),
@@ -780,21 +847,34 @@ enum Preview {
             shots.append(Shot(name: "energy-keep-awake-\(name)", model: shown, tab: .energy))
             if ["on", "until-off", "waiting", "paused"].contains(name) { shots.append(Shot(name: "overview-keep-awake-\(name)", model: shown)) }
         }
-        // The charger: the Power card in each state at the top of the Energy tab, and the Overview line of Not enough.
-        let charger: [(String, Charger.Snapshot)] = [
-            ("good", Charger.Snapshot(state: .good, reading: Charger.Reading(pluggedIn: true, rated: 100, powerIn: 84.1, load: 20.9, battery: 63.2, charging: true, percent: 63), advice: nil)),
-            ("paused", Charger.Snapshot(state: .chargingPaused(percent: 80), reading: Charger.Reading(pluggedIn: true, rated: 100, powerIn: 21, load: 21, battery: 0, notCharging: true, percent: 80), advice: nil)),
-            ("full", Charger.Snapshot(state: .full, reading: Charger.Reading(pluggedIn: true, rated: 100, powerIn: 21, load: 21, battery: 0, fullyCharged: true, percent: 100), advice: nil)),
-            ("limit", Charger.Snapshot(state: .atLimit, reading: Charger.Reading(pluggedIn: true, rated: 30, powerIn: 28, load: 26, battery: 2, charging: true, percent: 40), advice: nil)),
-            ("not-enough", Charger.Snapshot(state: .notEnough, reading: Charger.Reading(pluggedIn: true, rated: 30, powerIn: 30, load: 45, battery: -15, percent: 60), advice: 60)),
-            ("battery", Charger.Snapshot(state: .onBattery, reading: Charger.Reading(pluggedIn: false, powerIn: 0, load: 12, battery: -12, percent: 71), advice: nil)),
-            ("unavailable", Charger.Snapshot(state: .unavailable, reading: nil, advice: nil)),
+        // The chosen Battery boards share the same history fixture as the design.
+        let weak = batteryShot("weak", sample: sample, end: 136, at: 120, range: .hour, card: .notEnough)
+        shots += [
+            batteryShot("good", sample: sample, end: 155, at: 153, range: .hour, card: .good),
+            weak,
+            batteryShot("on-battery", sample: sample, end: 75, at: 60, range: .hour, card: .onBattery),
+            batteryShot("paused-power", sample: sample, at: 120),
+            batteryShot("paused-battery", sample: sample, at: 120, batteryFocus: true),
+            batteryShot("asleep", sample: sample, at: 255),
+            batteryShot("24h", sample: sample, range: .day),
+            batteryShot("empty", sample: sample, load: .ready([])),
+            batteryShot("loading", sample: sample, load: .loading),
+            batteryShot("error", sample: sample, load: .failed),
+            batteryShot("unavailable", sample: sample, at: 327, batteryFocus: true, card: .unavailable, partial: true),
+            Shot(name: "energy-no-power", model: working, tab: .energy),
         ]
-        for (name, snapshot) in charger {
-            shots.append(Shot(name: "energy-charger-\(name)", model: model([:], sample, charger: snapshot), tab: .energy))
+        // Keep previews of the remaining live verdicts, including those outside the history fixture.
+        let full = Charger.Snapshot(state: .full, reading: Charger.Reading(pluggedIn: true, rated: 100, powerIn: 21, load: 21,
+                                                                          fullyCharged: true, percent: 100))
+        let limit = Charger.Snapshot(state: .atLimit, reading: Charger.Reading(pluggedIn: true, rated: 30, powerIn: 28, load: 26,
+                                                                             battery: 2, charging: true, percent: 40))
+        for (name, snapshot) in [("full", full), ("limit", limit)] {
+            shots.append(Shot(name: "battery-live-" + name, model: model([:], sample, charger: snapshot), tab: .battery,
+                              data: PanelData(powerHistory: .ready([]))))
         }
-        shots.append(Shot(name: "overview-charger-not-enough", model: model([:], sample, charger: charger[4].1)))
-        shots.append(Shot(name: "overview-charger-not-enough-keep-awake", model: model([:], sample, awake: KeepAwake.Snapshot(choice: .untilOff, state: .on), charger: charger[4].1)))
+        let plugOn = weak.model.charger
+        shots.append(Shot(name: "overview-charger-not-enough", model: model([:], sample, charger: plugOn)))
+        shots.append(Shot(name: "overview-charger-not-enough-keep-awake", model: model([:], sample, awake: KeepAwake.Snapshot(choice: .untilOff, state: .on), charger: plugOn)))
         let tenModel = model(["fans": tenFans], smc(tenRpm, manual: true, top: 85))
         var tenRings = Preview.rings
         tenRings.temps5s = tenRings.temps5s.map { record in
@@ -929,7 +1009,6 @@ enum Preview {
         ]
         write(menuBar(cups), to: folder.appendingPathComponent("menu-bar-keep-awake.png"))
         // The plug after the number, after the cup and before a call's "1", in the number's colour; the triangle alone.
-        let plugOn = charger[4].1
         let plugs = [
             model([:], sample, charger: plugOn).menu,
             model(["average": 88.0, "reading": 89.0], smc([5777, 5777], manual: false, top: 89), charger: plugOn).menu,
@@ -975,16 +1054,18 @@ enum Preview {
         let updates = UpdateSettings(available: true, canCheck: true, version: AppVersion(version: "0.1.0", build: 1))
         func panel(
             _ model: PanelModel, _ tab: PanelTab = .overview, _ preset: PanelPreset = m5, settings: SettingsTab? = nil,
-            service: ServiceModel = .hidden
+            service: ServiceModel = .hidden, data: PanelData = PanelData(rings: rings, processes: processes)
         ) -> PanelView {
             var preset = preset
             preset.settingsTab = settings
             return PanelView(
-                model: model, history: history, data: PanelData(rings: rings, processes: processes), service: service, updates: updates,
+                model: model, history: history, data: data, service: service, updates: updates,
                 preset: preset, tab: tab, settings: settings != nil)
         }
+        let battery = batteryShot("good", sample: smc([4012, 3994], manual: true, top: 85.0), end: 155, range: .hour, card: .good)
         let panels: [(String, PanelView)] = [
             ("overview", panel(working)),
+            ("battery", panel(battery.model, .battery, battery.preset, data: battery.data)),
             ("energy", panel(model([:], smc([4012, 3994], manual: true, top: 85.0), awake: KeepAwake.Snapshot(
                 choice: .h1, state: .on, expires: now.addingTimeInterval(3600)),
                 charger: Charger.Snapshot(

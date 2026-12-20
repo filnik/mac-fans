@@ -163,7 +163,7 @@ enum CallNotice {
     static func answer(action: String) -> Bool? { action == accept ? true : action == decline ? false : nil }
 }
 
-/// "The charger isn't enough", once per plug-in after 2 minutes of it (`Charger.Alert`). A click opens the Energy tab.
+/// "The charger isn't enough", once per plug-in after 2 minutes of it (`Charger.Alert`). A click opens the Battery tab.
 enum ChargerNotice {
     static let category = "charger"
     private static let identifier = "charger"

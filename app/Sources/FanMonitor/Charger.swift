@@ -4,7 +4,7 @@ import IOKit
 import IOKit.ps
 
 /// The charger: what the Mac uses, what the charger gives, and whether that is enough. The app reads it from
-/// AppleSmartBattery in the IORegistry, read-only and without root; nothing crosses to fancurve. The rules are pure
+/// AppleSmartBattery in the IORegistry, read-only and without root; fancurve records its own samples. The rules are pure
 /// (`Tracker`, `state`, `Alert`); the controller turns them into a snapshot on the readings the backend gives, as
 /// Keep awake does. The adapter's serial, manufacturer and model are never read into anything that lasts, logged or reported.
 enum Charger {
@@ -269,14 +269,14 @@ enum Charger {
         func schedule(every interval: TimeInterval?)
     }
 
-    /// How often it reads: every 2 s while the Energy tab is visible; otherwise every 30 s, and only while plugged in.
+    /// How often it reads: every 2 s while the Battery tab is visible; otherwise every 30 s, and only while plugged in.
     /// Each power-source change reads once more. On battery with the tab hidden, nothing runs.
     static let fastInterval: TimeInterval = 2
     static let slowInterval: TimeInterval = 30
 
-    static func interval(state: State, energyVisible: Bool, wasPluggedIn: Bool) -> TimeInterval? {
+    static func interval(state: State, batteryVisible: Bool, wasPluggedIn: Bool) -> TimeInterval? {
         if state == .absent { return nil }
-        if energyVisible { return fastInterval }
+        if batteryVisible { return fastInterval }
         let plugged = state == .unavailable ? wasPluggedIn : state != .onBattery
         return plugged ? slowInterval : nil
     }
@@ -305,7 +305,7 @@ enum Charger {
         private var tracker = Tracker()
         private var alert = Alert()
         private var watching = false
-        private var energyVisible = false
+        private var batteryVisible = false
         private var wasPluggedIn = false
         private var scheduled: TimeInterval?
         private var told: Snapshot?
@@ -318,10 +318,10 @@ enum Charger {
         /// At launch: the observer goes on, and the first reading decides whether it stays.
         func start() { reevaluate() }
 
-        /// The Energy tab is visible, or it is not: the pace follows.
-        func setEnergyVisible(_ visible: Bool) {
-            guard visible != energyVisible else { return }
-            energyVisible = visible
+        /// The Battery tab is visible, or it is not: the pace follows.
+        func setBatteryVisible(_ visible: Bool) {
+            guard visible != batteryVisible else { return }
+            batteryVisible = visible
             reevaluate()
         }
 
@@ -370,7 +370,7 @@ enum Charger {
                 }
                 return
             }
-            let wanted = Charger.interval(state: state, energyVisible: energyVisible, wasPluggedIn: wasPluggedIn)
+            let wanted = Charger.interval(state: state, batteryVisible: batteryVisible, wasPluggedIn: wasPluggedIn)
             if wanted != scheduled {
                 scheduled = wanted
                 backend.schedule(every: wanted)

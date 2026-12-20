@@ -107,6 +107,7 @@ static int sim_signed(const audit_token_t *t) {
   return (pid_t)t->val[5] == sim_app_pid && proc_pidpath(sim_app_pid, path, sizeof path) > 0 && !strcmp(path, sim_app_path);
 }
 static volatile double sim_slept;
+static volatile double sim_wall_shift;
 static volatile int sim_virtual;
 static pthread_mutex_t vt_lock = PTHREAD_MUTEX_INITIALIZER;
 static double vt_now = 1000, vt_limit = 1000;  // virtual time, and how far the daemon may advance it
@@ -133,7 +134,40 @@ static volatile int sim_clamshell = -1, sim_causes = -1, sim_sleep_off = -1, sim
 static volatile int sim_fb_next, sim_sleeps, sim_sleep_result = kIOReturnSuccess, sim_pm_none;
 static char sim_sleep_reason[64];
 static CFTypeRef sim_flag(int v) { return v < 0 ? NULL : v > 1 ? CFStringCreateWithCString(NULL, "odd", kCFStringEncodingUTF8) : CFRetain(v ? kCFBooleanTrue : kCFBooleanFalse); }
+static int sim_power_history;
+static volatile int sim_charge = 80;
+static volatile int sim_power_reads, sim_power_in = 30000;
+static io_service_t sim_matching_service(const char *name) {
+  return strcmp(name, "AppleSmartBattery") ? 1 : sim_power_history ? 102 : 0;
+}
+static CFDictionaryRef sim_numbers(const void **keys, const int64_t *numbers, int n) {
+  const void *values[3];
+  for (int i = 0; i < n; i++) values[i] = CFNumberCreate(NULL, kCFNumberSInt64Type, &numbers[i]);
+  CFDictionaryRef d = CFDictionaryCreate(NULL, keys, values, n, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  for (int i = 0; i < n; i++) CFRelease(values[i]);
+  return d;
+}
+static CFTypeRef sim_battery_property(CFStringRef key) {
+  sim_power_reads++;
+  if (CFEqual(key, CFSTR("PowerTelemetryData"))) {
+    int64_t nums[] = {sim_power_in, 45000, (int64_t)UINT32_MAX + 1 - 15000};
+    const void *keys[] = {CFSTR("SystemPowerIn"), CFSTR("SystemLoad"), CFSTR("BatteryPower")};
+    return sim_numbers(keys, nums, 3);
+  }
+  if (CFEqual(key, CFSTR("AdapterDetails"))) {
+    const void *keys[] = {CFSTR("Watts")};
+    int64_t nums[] = {65};
+    return sim_numbers(keys, nums, 1);
+  }
+  if (CFEqual(key, CFSTR("CurrentCapacity"))) {
+    int n = sim_charge;
+    return CFNumberCreate(NULL, kCFNumberIntType, &n);
+  }
+  if (CFEqual(key, CFSTR("ExternalConnected"))) return sim_flag(!sim_battery);
+  return NULL;
+}
 static CFTypeRef sim_registry(io_registry_entry_t e, CFStringRef key) {
+  if (e == 102) return sim_battery_property(key);
   if (CFEqual(key, CFSTR("System Capabilities"))) return sim_capabilities();
   if (CFEqual(key, CFSTR(kAppleClamshellStateKey))) return sim_flag(sim_clamshell);
   if (CFEqual(key, CFSTR(kAppleClamshellCausesSleepKey))) return sim_flag(sim_causes);
@@ -343,7 +377,6 @@ static int sim_pidinfo(int pid, int flavor, uint64_t arg, void *buf, int size) {
   return (int)sizeof *bi;
 }
 // The battery: its charge in percent; -1 = a Mac without one.
-static volatile int sim_charge = 80;
 static CFTypeRef sim_ps_info(void) {
   int cur = sim_charge, max = 100;
   if (cur < 0) return CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks);
@@ -404,8 +437,8 @@ static IOReturn sim_status(CFDictionaryRef *out) {
 #define IOPMCopyAssertionsStatus sim_status
 
 #define IOConnectCallStructMethod(conn, sel, in, insz, out, outsz) sim_smc(in, out)
-#define IOServiceGetMatchingService(a, b) 1
-#define IOServiceMatching(x) NULL
+#define IOServiceGetMatchingService(a, b) sim_matching_service(b)
+#define IOServiceMatching(x) (x)
 #define IOServiceOpen(s, t, ty, c) (*(c) = 1, KERN_SUCCESS)
 #define IOObjectRelease(x) (void)0
 #define IOServiceClose(x) (void)0
@@ -493,7 +526,7 @@ static int sim_clock_gettime(clockid_t c, struct timespec *ts) {
   double t = ((r.tv_sec - t0.tv_sec) + (r.tv_nsec - t0.tv_nsec) / 1e9) * SPEED + 1000;
   if (sim_virtual) { pthread_mutex_lock(&vt_lock); t = vt_now; pthread_mutex_unlock(&vt_lock); }
   if (c == CLOCK_MONOTONIC) t += sim_slept;
-  if (c == CLOCK_REALTIME) t += 1.8e9 + sim_slept;
+  if (c == CLOCK_REALTIME) t += 1.8e9 + sim_slept + sim_wall_shift;
   ts->tv_sec = (time_t)t; ts->tv_nsec = (long)((t - (double)ts->tv_sec) * 1e9);
   return 0;
 }
@@ -3933,6 +3966,197 @@ static void test_day(pthread_t th, int faults) {
   term(th);
 }
 
+static const char power_path[] = DB_DIR "/" POWER_RING;
+static const char power_tmp[] = DB_DIR "/" POWER_RING_TMP;
+static const char power_victim[] = DB_DIR "/victim";
+static void power_fixture(const char *mode) {
+  if (!strcmp(mode, "desktop")) return;
+  sim_power_history = 1;
+  if (!strcmp(mode, "history") || !strcmp(mode, "clock-day") || !strcmp(mode, "clock-hour") ||
+      !strcmp(mode, "clock-jitter")) return;
+  if (!strcmp(mode, "symlink") || !strcmp(mode, "hardlink")) {
+    FILE *f = fopen(power_victim, "w");
+    CHECK(f != NULL);
+    if (!f) return;
+    fputs("keep me", f); fclose(f);
+    CHECK((!strcmp(mode, "symlink") ? symlink(power_victim, power_path) : link(power_victim, power_path)) == 0);
+    return;
+  }
+  FILE *f = fopen(power_path, "wb");
+  CHECK(f != NULL);
+  if (!f) return;
+  uint8_t h[RING_HEADER], raw[POWER_REC];
+  int wrap = !strcmp(mode, "wrap"), future = !strcmp(mode, "clock-restart");
+  if (future) vt_now = vt_limit = 1020;
+  uint32_t count = wrap ? POWER_CAP - 1 : future ? 3 : !strcmp(mode, "record") ? 1 : 0;
+  ring_header_pack(h, "FP1M", POWER_REC, POWER_CAP, count, count);
+  if (!strcmp(mode, "version")) h[4] = 2;
+  if (!strcmp(mode, "magic")) h[0] = 'Z';
+  if (!strcmp(mode, "counters")) h[19] = 255;
+  CHECK(fwrite(h, 1, sizeof h, f) == sizeof h);
+  if (strcmp(mode, "short")) {
+    CHECK(ftruncate(fileno(f), RING_HEADER + POWER_CAP * POWER_REC + !strcmp(mode, "large")) == 0);
+    PowerReading sample = power_values(30, 45, -15, 65, 80, 1);
+    for (uint32_t i = 0; i < count; i++) {
+      double end = wrap ? 1800000000 - 60.0 * (count - i) : i == 2 ? 1800001620 : 1800000900 + i * 60;
+      power_pack(raw, end, &sample);
+      if (!wrap && !future) raw[24] = 125;  // A corrupt record, independent of the current clock.
+      if (fwrite(raw, 1, sizeof raw, f) != sizeof raw) { CHECK(0); break; }
+    }
+  }
+  CHECK(fclose(f) == 0);
+}
+static uint8_t *power_test_ring(uint32_t *next, uint32_t *count) {
+  return load_ring(POWER_RING, "FP1M", POWER_REC, POWER_CAP, next, count);
+}
+static float power_test_watts(const uint8_t *p) {
+  uint32_t bits = u32(p);
+  float value;
+  memcpy(&value, &bits, sizeof value);
+  return value;
+}
+static void test_power_ring(pthread_t th, const char *mode) {
+  struct stat st;
+  uint32_t next = 0, count = 0;
+  wait_s(5);
+  if (!strcmp(mode, "desktop")) {
+    wait_s(180);
+    CHECK(lstat(power_path, &st) != 0 && errno == ENOENT && sim_power_reads == 0);
+    term(th);
+    return;
+  }
+  if (!strcmp(mode, "history")) {
+    sim_power_in = 50000;
+    wait_s(31);
+    uint8_t *b = power_test_ring(&next, &count);
+    CHECK(b && count == 1 && next == 1);
+    if (b) {
+      const uint8_t *v = b + RING_HEADER;
+      CHECK(power_test_watts(v + 8) == 40 && power_test_watts(v + 12) == 45 && power_test_watts(v + 16) == -15);
+      CHECK(power_test_watts(v + 20) == 65 && v[24] == 80 && v[25] == 1);
+      free(b);
+    }
+    sim_battery = 1;
+    wait_s(60);
+    b = power_test_ring(&next, &count);
+    CHECK(b && count == 2 && next == 2);
+    double before = 0;
+    if (b) {
+      const uint8_t *v = b + RING_HEADER + POWER_REC;
+      before = get_f64(v);
+      CHECK(before - get_f64(b + RING_HEADER) == 60 && power_test_watts(v + 8) == 0 && v[25] == 0);
+      free(b);
+    }
+    int reads = sim_power_reads;
+    on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+    sim_slept += 180;
+    wait_s(65);
+    CHECK(sim_power_reads == reads);
+    b = power_test_ring(&next, &count);
+    CHECK(b && count == 2 && next == 2);
+    free(b);
+    on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+    wait_s(125);
+    b = power_test_ring(&next, &count);
+    CHECK(b && count == 3 && next == 3 && get_f64(b + RING_HEADER + 2 * POWER_REC) - before > 180);
+    free(b);
+    FILE *victim = fopen(power_victim, "w");
+    CHECK(victim != NULL);
+    if (victim) { fputs("keep me", victim); fclose(victim); }
+    CHECK(symlink(power_victim, power_tmp) == 0);
+    sim_peer = 501; set_unsigned(1);
+    CHECK(!strcmp(ask_answering("purge-power-history\n", "response %s\n", NULL), "error permission denied\n"));
+    CHECK(lstat(power_path, &st) == 0 && lstat(power_tmp, &st) == 0);
+    set_unsigned(0);
+    CHECK(!strcmp(ask_answering("purge-power-history\n", "response %s\n", NULL), "ok\n"));
+    wait_s(55);
+    CHECK(lstat(power_path, &st) != 0 && errno == ENOENT);
+    CHECK(lstat(power_tmp, &st) != 0 && errno == ENOENT && !strcmp(read_file(power_victim), "keep me"));
+    CHECK(stat(DB_DIR "/temps-5s.ring", &st) == 0);
+    wait_s(70);
+    b = power_test_ring(&next, &count);
+    CHECK(b && count == 1 && next == 1);
+    double last = b ? get_f64(b + RING_HEADER) : 0;
+    free(b);
+    // A sleep inside a single minute still breaks the contiguous series.
+    on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+    sim_slept += 4;
+    on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+    wait_s(105);
+    b = power_test_ring(&next, &count);
+    CHECK(b && count == 2 && next == 2 && get_f64(b + RING_HEADER + POWER_REC) - last == 120);
+    free(b);
+  } else if (!strcmp(mode, "clock-jitter")) {
+    // Sample on each side of a 500 ms correction while the virtual cycle is parked. The first reading
+    // starts a fresh minute. The second must stay in that bucket even though it crosses the minute boundary.
+    pthread_mutex_lock(&smc_lock);
+    double boundary = power_minute.end + POWER_MINUTE;
+    sim_wall_shift += boundary + 0.25 - wall();
+    power_poll(mono(), 1);
+    CHECK(power_minute.end == boundary + POWER_MINUTE && power_minute.samples == 1);
+    sim_power_in = 50000;
+    sim_wall_shift -= 0.5;
+    CHECK(wall() == boundary - 0.25);
+    power_poll(mono(), 1);
+    CHECK(power_minute.end == boundary + POWER_MINUTE && power_minute.samples == 2);
+    pthread_mutex_unlock(&smc_lock);
+    wait_s(75);
+    uint8_t *b = power_test_ring(&next, &count);
+    CHECK(b && count == 1 && next == 1 && get_f64(b + RING_HEADER) == boundary + POWER_MINUTE);
+    if (b) {
+      float average = power_test_watts(b + RING_HEADER + 8);
+      CHECK(average > 30 && average < 50);
+    }
+    CHECK(logged("wall clock moved backwards, restarting minute sampling") == 0);
+    free(b);
+  } else if (!strcmp(mode, "clock-restart")) {
+    wait_s(70);
+    uint8_t *b = power_test_ring(&next, &count);
+    CHECK(b && count == 4 && next == 4);
+    if (b) {
+      const uint8_t *raw = b + RING_HEADER;
+      CHECK(get_f64(raw) == 1800000900 && get_f64(raw + POWER_REC) == 1800000960);
+      CHECK(get_f64(raw + 2 * POWER_REC) == 1800001620 && get_f64(raw + 3 * POWER_REC) == 1800001080);
+    }
+    CHECK(logged("wall clock moved backwards, restarting minute sampling") == 1);
+    free(b);
+  } else if (!strcmp(mode, "clock-day") || !strcmp(mode, "clock-hour")) {
+    wait_s(35);
+    int day = !strcmp(mode, "clock-day");
+    if (day) { sim_wall_shift = 86400; wait_s(75); }
+    uint8_t *b = power_test_ring(&next, &count);
+    CHECK(b && count > 0 && next == count);
+    uint32_t prior_count = count;
+    double prior = b && count ? get_f64(b + RING_HEADER + (count - 1) * POWER_REC) : 0;
+    CHECK(prior > (day ? 1800086400 : 1800000000));
+    free(b);
+    sim_wall_shift = day ? 0 : -3600;
+    wait_s(80);
+    b = power_test_ring(&next, &count);
+    CHECK(b && count > prior_count && next == count);
+    if (b && count > prior_count && prior_count > 0) {
+      const uint8_t *raw = b + RING_HEADER;
+      CHECK(get_f64(raw + (prior_count - 1) * POWER_REC) == prior);
+      double resumed = get_f64(raw + prior_count * POWER_REC);
+      CHECK(resumed < prior && resumed <= wall() && wall() - resumed <= 80);
+    }
+    CHECK(logged("wall clock moved backwards, restarting minute sampling") == 1);
+    free(b);
+  } else if (!strcmp(mode, "wrap")) {
+    wait_s(155);
+    uint8_t *b = power_test_ring(&next, &count);
+    CHECK(b && count == POWER_CAP && next == 2);
+    free(b);
+  } else {
+    uint8_t *b = power_test_ring(&next, &count);
+    CHECK(b && count == 0 && next == 0);
+    free(b);
+    CHECK(lstat(power_path, &st) == 0 && S_ISREG(st.st_mode) && st.st_nlink == 1);
+    if (!strcmp(mode, "symlink") || !strcmp(mode, "hardlink")) CHECK(!strcmp(read_file(power_victim), "keep me"));
+  }
+  term(th);
+}
+
 #include "soak.inc"
 
 int main(int argc, char **argv) {
@@ -4024,10 +4248,14 @@ int main(int argc, char **argv) {
   if (machine && !strcmp(machine, "peer-no-thread")) fail_peer_start = 1;
   if (machine && !strcmp(machine, "proc-nomem")) fail_proc_alloc = rounds;
   if (machine && !strncmp(machine, "errcap", 6)) errcap_fixture(machine[6] ? machine + 7 : "");
+  int power_test = machine && !strncmp(machine, "power-ring-", 11);
+  if (power_test) power_fixture(machine + 11);
+  if (machine && !strcmp(machine, "soak")) sim_power_history = 1;
   pthread_create(&th, NULL, daemon_thread, RUN_DIR "/fancurve.log");
 
   if (machine) {
-    if (!strcmp(machine, "power-queue")) {
+    if (power_test) test_power_ring(th, machine + 11);
+    else if (!strcmp(machine, "power-queue")) {
       wait_s(12); CHECK(!dispatch_semaphore_wait(queue_released, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC))); term(th);
     } else if (!strcmp(machine, "peer-no-thread")) {
       wait_s(12); CHECK(!peer_up && peer_wake[0] == -1 && peer_wake[1] == -1); term(th);

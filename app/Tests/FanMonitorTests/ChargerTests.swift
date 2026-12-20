@@ -371,15 +371,15 @@ struct ChargerControllerTests {
         Charger.Controller(backend: backend, now: { clock.now })
     }
 
-    @Test func `the pace is 2 s on the Energy tab and 30 s plugged in and nothing on battery`() {
-        #expect(Charger.interval(state: .good, energyVisible: true, wasPluggedIn: true) == 2)
-        #expect(Charger.interval(state: .onBattery, energyVisible: true, wasPluggedIn: false) == 2)
-        #expect(Charger.interval(state: .good, energyVisible: false, wasPluggedIn: true) == 30)
-        #expect(Charger.interval(state: .notEnough, energyVisible: false, wasPluggedIn: true) == 30)
-        #expect(Charger.interval(state: .onBattery, energyVisible: false, wasPluggedIn: false) == nil)
-        #expect(Charger.interval(state: .unavailable, energyVisible: false, wasPluggedIn: true) == 30)
-        #expect(Charger.interval(state: .unavailable, energyVisible: false, wasPluggedIn: false) == nil)
-        #expect(Charger.interval(state: .absent, energyVisible: true, wasPluggedIn: true) == nil)
+    @Test func `the pace is 2 s on the Battery tab and 30 s plugged in and nothing on battery`() {
+        #expect(Charger.interval(state: .good, batteryVisible: true, wasPluggedIn: true) == 2)
+        #expect(Charger.interval(state: .onBattery, batteryVisible: true, wasPluggedIn: false) == 2)
+        #expect(Charger.interval(state: .good, batteryVisible: false, wasPluggedIn: true) == 30)
+        #expect(Charger.interval(state: .notEnough, batteryVisible: false, wasPluggedIn: true) == 30)
+        #expect(Charger.interval(state: .onBattery, batteryVisible: false, wasPluggedIn: false) == nil)
+        #expect(Charger.interval(state: .unavailable, batteryVisible: false, wasPluggedIn: true) == 30)
+        #expect(Charger.interval(state: .unavailable, batteryVisible: false, wasPluggedIn: false) == nil)
+        #expect(Charger.interval(state: .absent, batteryVisible: true, wasPluggedIn: true) == nil)
     }
 
     @Test func `it reads plugged in and follows the tab and the power source`() {
@@ -388,12 +388,12 @@ struct ChargerControllerTests {
         backend.next = reading()
         controller.start()
         #expect(backend.observing && backend.interval == 30 && controller.snapshot.state == .good)
-        controller.setEnergyVisible(true)
+        controller.setBatteryVisible(true)
         #expect(backend.interval == 2)
-        controller.setEnergyVisible(false)
+        controller.setBatteryVisible(false)
         #expect(backend.interval == 30)
         let reads = backend.reads
-        controller.setEnergyVisible(false)
+        controller.setBatteryVisible(false)
         #expect(backend.reads == reads)
         backend.next = reading(pluggedIn: false)
         backend.send()
@@ -411,7 +411,7 @@ struct ChargerControllerTests {
         var changes = 0
         controller.onChange = { changes += 1 }
         controller.start()
-        controller.setEnergyVisible(true)
+        controller.setBatteryVisible(true)
         #expect(controller.snapshot.state == .absent && backend.clean && changes <= 1)
         #expect(controller.snapshot.reading == nil && controller.snapshot.advice == nil)
     }
@@ -423,7 +423,7 @@ struct ChargerControllerTests {
         controller.onAlert = { told.append($0) }
         backend.next = reading(battery: -15, powerIn: 30, load: 45, rated: 30, charging: false)
         controller.start()
-        controller.setEnergyVisible(true)
+        controller.setBatteryVisible(true)
         for _ in 0..<150 {
             clock.now.addTimeInterval(2)
             controller.reevaluate()

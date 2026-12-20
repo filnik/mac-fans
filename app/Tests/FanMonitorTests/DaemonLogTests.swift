@@ -271,6 +271,14 @@ struct DaemonLogTests {
         for line in daemonLines { #expect(DaemonLog.isKnown(line), "\(line)") }
     }
 
+    @Test func `power history shares the allowlisted ring messages`() {
+        let lines = ["06/12 09:01:01 history power-1m.ring: open failed (Permission denied), retrying every minute",
+                     "06/12 09:01:01 history power-1m.ring: back to normal",
+                     "06/12 09:01:01 history power-1m.ring: wall clock moved backwards, restarting minute sampling"]
+        #expect(DaemonLog.reportable(lines) == lines)
+        #expect(!DaemonLog.isKnown("06/12 09:01:01 history power-1m.ring: AdapterDetails"))
+    }
+
     @Test func `a line in any other shape is not known`() {
         for line in otherLines { #expect(!DaemonLog.isKnown(line), "\(line)") }
         #expect(!DaemonLog.isKnown("06/12 09:00:02 profile moderate (charger)" + String(repeating: " ", count: 500)))

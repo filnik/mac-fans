@@ -13,6 +13,11 @@ enum PanelClicks {
         return !item.contains(point)
     }
 
+    /// A click on the status item when it shows the charger badge opens Battery.
+    static func badgeDestination(_ menu: MenuBarState) -> PanelTab? {
+        MenuBarLabel.signs(menu).contains(.plug) ? .battery : nil
+    }
+
     /// The item's action. A click on the item of another screen first closed the panel as an outside click: it stays closed.
     static func toggle(visible: Bool, closedOutside: ContinuousClock.Instant?, now: ContinuousClock.Instant) -> Toggle {
         if visible { return .close }

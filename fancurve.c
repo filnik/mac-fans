@@ -999,10 +999,10 @@ static int planned_mode(const Settings *set, int i, int call, int cur, int low, 
 // expected command is refused: whoever writes here can be any process on the Mac.
 enum { REQ_MAX = 256 };
 #ifdef DEV_PROBES
-enum { CMD_PROFILE, CMD_MANUAL, CMD_AUTO, CMD_KEEP_AWAKE, CMD_PROCS, CMD_QUIET, CMD_ENERGY, CMD_DEV };
+enum { CMD_PROFILE, CMD_MANUAL, CMD_AUTO, CMD_KEEP_AWAKE, CMD_PROCS, CMD_QUIET, CMD_ENERGY, CMD_PURGE_POWER, CMD_DEV };
 enum { TOK_MAX = 4 };
 #else
-enum { CMD_PROFILE, CMD_MANUAL, CMD_AUTO, CMD_KEEP_AWAKE, CMD_PROCS, CMD_QUIET, CMD_ENERGY };
+enum { CMD_PROFILE, CMD_MANUAL, CMD_AUTO, CMD_KEEP_AWAKE, CMD_PROCS, CMD_QUIET, CMD_ENERGY, CMD_PURGE_POWER };
 enum { TOK_MAX = 3 };
 #endif
 // source: 0 charger, 1 battery, 2 both ("energy-mode all"), or the dev command (DEV_*); mode: the powermode of "energy-mode".
@@ -1089,6 +1089,9 @@ const char *parse_command(const char *line, size_t len, Command *c) {
     if (n != 2) return "malformed";
     if (strcmp(tok[1], "off") && (parse_uint(tok[1], QUIET_MAX, &c->seconds) || c->seconds < QUIET_MIN)) return "bad value";
     c->kind = CMD_QUIET;
+  } else if (!strcmp(tok[0], "purge-power-history")) {
+    if (n != 1) return "malformed";
+    c->kind = CMD_PURGE_POWER;
   } else if (!strcmp(tok[0], "auto") || !strcmp(tok[0], "procs")) {
     if (n != 1) return "malformed";
     c->kind = tok[0][0] == 'a' ? CMD_AUTO : CMD_PROCS;
@@ -1177,6 +1180,50 @@ int ring_header_parse(const uint8_t h[RING_HEADER], const char *magic, uint32_t 
   if (memcmp(h, magic, 4) || get_u32(h + 4) != 1 || get_u32(h + 8) != rec || get_u32(h + 12) != cap) return -1;
   *next = get_u32(h + 16); *count = get_u32(h + 20);
   return *next < cap && (*count == cap || *count == *next) ? 0 : -1;
+}
+
+enum { POWER_REC = 32, POWER_CAP = 10080, POWER_MISSING = 255,
+       POWER_MINUTE = 60, POWER_CLOCK_STEP = 3, POWER_SAMPLES = POWER_MINUTE / BATT_EVERY };
+enum { POWER_IN, POWER_LOAD, POWER_BATT, POWER_FIELDS };
+typedef struct { float watts[POWER_FIELDS], rating; uint8_t percent, plugged; } PowerReading;
+typedef struct { double end; double sum[POWER_FIELDS]; unsigned count[POWER_FIELDS], samples; PowerReading last; } PowerMinute;
+
+// On a source change, use the readings from the new source so the W values describe the recorded plug state.
+static PowerReading power_values(float in, float load, float batt, float rating, int percent, int plugged) {
+  if (plugged == 0) in = 0;
+  if (plugged == 1 && isnan(in) && isfinite(load) && isfinite(batt)) in = load + batt;
+  else if (isnan(load) && isfinite(in) && isfinite(batt)) load = in - batt;
+  else if (isnan(batt) && isfinite(in) && isfinite(load)) batt = in - load;
+  return (PowerReading){{in, load, batt}, rating, percent >= 0 && percent <= 100 ? (uint8_t)percent : POWER_MISSING,
+                        plugged == 0 || plugged == 1 ? (uint8_t)plugged : POWER_MISSING};
+}
+
+static void power_pack(uint8_t raw[POWER_REC], double end, const PowerReading *v) {
+  memset(raw, 0, POWER_REC);
+  put_f64(raw, end);
+  for (int i = 0; i < POWER_FIELDS; i++) put_f32(raw + 8 + 4 * i, v->watts[i]);
+  put_f32(raw + 20, v->rating);
+  raw[24] = v->percent;
+  raw[25] = v->plugged;
+}
+
+// Complete only the preceding minute. Skipped minutes receive no records, and a sleep resets the accumulator.
+static int power_step(PowerMinute *m, double now, PowerReading v, uint8_t raw[POWER_REC]) {
+  if (!isfinite(now) || now <= 0) return 0;
+  double end = (floor(now / POWER_MINUTE) + 1) * POWER_MINUTE;
+  int ready = m->samples && end == m->end + POWER_MINUTE;
+  if (ready) {
+    for (int i = 0; i < POWER_FIELDS; i++)
+      m->last.watts[i] = m->count[i] ? (float)(m->sum[i] / m->count[i]) : NAN;
+    power_pack(raw, m->end, &m->last);
+  }
+  if (end != m->end || v.plugged != m->last.plugged) *m = (PowerMinute){.end = end};
+  m->last = v;
+  if (m->samples < POWER_SAMPLES) {
+    m->samples++;
+    for (int i = 0; i < POWER_FIELDS; i++) if (isfinite(v.watts[i])) { m->sum[i] += v.watts[i]; m->count[i]++; }
+  }
+  return ready;
 }
 
 // A sample or a record of temps-*.ring. flags: bit 0 manual, 1 emergency, 2 Mac kept awake, 3 silent sensors,
@@ -2584,6 +2631,8 @@ static void test_commands(void) {
   assert(!cmd_err("manual 0 0", &c) && c.kind == CMD_MANUAL && c.percent == 0 && c.seconds == 0);
   assert(!cmd_err("manual 100 86400", &c) && c.percent == 100 && c.seconds == 86400);
   assert(!cmd_err("auto", &c) && c.kind == CMD_AUTO && !cmd_err("procs", &c) && c.kind == CMD_PROCS);
+  assert(!cmd_err("purge-power-history", &c) && c.kind == CMD_PURGE_POWER);
+  assert(!strcmp(cmd_err("purge-power-history /tmp/file", &c), "malformed"));
   assert(!cmd_err("keep-awake on", &c) && c.kind == CMD_KEEP_AWAKE && c.on == 1);
   assert(!cmd_err("keep-awake off", &c) && c.on == 0);
   // "energy-mode <source> <mode>": pmset's numbers, per source or for both
@@ -2659,6 +2708,29 @@ static void test_commands(void) {
   assert(request_scan(big, 256, &n, &err) == -1 && !strcmp(err, "too long"));
   big[255] = '\n';
   assert(request_scan(big, 256, &n, &err) == 1 && n == 255);
+}
+
+static void test_power_history(void) {
+  PowerMinute minute = {0};
+  uint8_t raw[POWER_REC];
+  PowerReading ac = power_values(30, 45, -15, 30, 71, 1);
+  PowerReading ac2 = power_values(50, NAN, -10, 65, 69, 1);
+  PowerReading battery = power_values(22, NAN, -12, NAN, 0, 0);
+  assert(ac2.watts[POWER_LOAD] == 60 && battery.watts[POWER_IN] == 0 && battery.watts[POWER_LOAD] == 12);
+  assert(!power_step(&minute, 120, ac, raw));
+  assert(!power_step(&minute, 130, ac2, raw));
+  assert(power_step(&minute, 180, battery, raw));
+  uint8_t want[POWER_REC] = {0, 0, 0, 0, 0, 128, 102, 64, 0, 0, 32, 66, 0, 0, 82, 66,
+                             0, 0, 72, 193, 0, 0, 130, 66, 69, 1};
+  assert(!memcmp(raw, want, sizeof want));  // 180 s, 40 W, 52.5 W, -12.5 W, 65 W, 69%, connected
+  assert(!power_step(&minute, 370, ac, raw));  // skip the unobserved minutes
+  assert(!power_step(&minute, 380, battery, raw));
+  PowerReading missing = power_values(NAN, NAN, NAN, NAN, -1, -1);
+  assert(power_step(&minute, 420, missing, raw));
+  assert(get_u32(raw + 8) == 0 && raw[24] == 0 && raw[25] == 0 && get_u32(raw + 20) == 0x7fc00000);
+  assert(power_step(&minute, 480, ac, raw));
+  for (int i = 8; i <= 20; i += 4) assert(get_u32(raw + i) == 0x7fc00000);
+  assert(raw[24] == POWER_MISSING && raw[25] == POWER_MISSING);
 }
 
 static void test_rings(void) {
@@ -3700,6 +3772,7 @@ int main(void) {
   test_settings();
   test_commands();
   test_rings();
+  test_power_history();
   test_procs();
   test_repeats();
   test_stall();
@@ -3881,7 +3954,7 @@ static int replace_file(const char *dir, const char *path, const char *tmp, cons
 }
 
 // --- History ---------------------------------------------------------------------------------------------------
-// Four fixed-size ring files in DB_DIR (~5.4 MB in all): one record at a time, written in place, then the header
+// Fixed-size ring files in DB_DIR: one record at a time, written in place, then the header
 // with the new position. If a file cannot be opened or written (disk full), that history stops for a minute (one
 // line in the log), then the file is reopened and it tries again: a gap, not a history stopped until the
 // restart. The rest goes on: the fans do not depend on this.
@@ -3892,6 +3965,24 @@ static Ring ring_f5 = {"fans-5s.ring", "FF5S", FANS_REC, 17280, 0, 0, -1};  // o
 static Ring ring_f1 = {"fans-1m.ring", "FF1M", FANS_REC, 10080, 0, 0, -1};
 static Ring ring_ev = {"events.ring", "FTEV", EVENT_REC, 4096, 0, 0, -1};
 static Ring ring_pr = {"procs-1m.ring", "FTP1", PROCS_REC, 10080, 0, 0, -1};
+
+#define POWER_RING "power-1m.ring"
+#define POWER_RING_TMP POWER_RING ".tmp"
+static Ring ring_power = {POWER_RING, "FP1M", POWER_REC, POWER_CAP, 0, 0, -1, 0};
+static PowerMinute power_minute;
+static double power_paused_until, power_skip_until;
+static double power_last_sample;
+
+// Anchor power history operations in a real, owner-controlled database directory.
+static int power_dir(void) {
+  int dir = open(DB_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (dir < 0) return -1;
+  struct stat st;
+  if (fstat(dir, &st) == 0 && st.st_uid == getuid() && !(st.st_mode & 022)) return dir;
+  close(dir);
+  errno = EPERM;
+  return -1;
+}
 
 static void ring_fail(Ring *r, const char *what) {
   if (!r->retry) logf_("history %s: %s failed (%s), retrying every minute", r->file, what, strerror(errno));
@@ -3930,7 +4021,81 @@ static int ring_grow(Ring *r, const char *path, const uint8_t h[RING_HEADER], of
   logf_("history %s: now holds %u records, the %u it had are kept", r->file, r->cap, count);
   return 0;
 }
+// Validate the occupied slots within the fixed capacity. Wall times can move backwards between records.
+static int power_ring_records(int fd, uint32_t count) {
+  enum { CHUNK = 512 };
+  uint8_t bytes[CHUNK * POWER_REC];
+  for (uint32_t at = 0; at < count;) {
+    uint32_t n = count - at < CHUNK ? count - at : CHUNK;
+    ssize_t need = (ssize_t)n * POWER_REC;
+    ssize_t got = pread(fd, bytes, (size_t)need, RING_HEADER + (off_t)at * POWER_REC);
+    if (got < 0) return -1;
+    if (got != need) return 0;
+    for (uint32_t i = 0; i < n; i++) {
+      const uint8_t *raw = bytes + i * POWER_REC;
+      double time = get_f64(raw);
+      if (!isfinite(time) || time <= 0 || fmod(time, POWER_MINUTE) != 0 ||
+          (raw[24] > 100 && raw[24] != POWER_MISSING) || (raw[25] > 1 && raw[25] != POWER_MISSING)) return 0;
+      for (int j = 0; j < 4; j++) {
+        uint32_t bits = get_u32(raw + 8 + 4 * j);
+        if (bits == 0x7fc00000) continue;
+        float v;
+        memcpy(&v, &bits, sizeof v);
+        if (!isfinite(v) || (j == 3 ? v <= 0 || v > 500 : fabsf(v) > 1000)) return 0;
+      }
+    }
+    at += n;
+  }
+  return 1;
+}
+
+// The power format has a single fixed capacity. Replace bad entries atomically without writing to their inode.
+static int power_ring_open(Ring *r, int dir) {
+  uint8_t h[RING_HEADER]; struct stat st;
+  off_t size = RING_HEADER + (off_t)r->rec * r->cap;
+  int found = fstatat(dir, r->file, &st, AT_SYMLINK_NOFOLLOW);
+  if (found && errno != ENOENT) return -1;
+  if (!found && S_ISREG(st.st_mode) && st.st_nlink == 1 && st.st_uid == getuid() && (st.st_mode & 07777) == 0644 && st.st_size == size) {
+    int fd = openat(dir, r->file, O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    ssize_t got = pread(fd, h, sizeof h, 0);
+    int valid = got < 0 ? -1 : 0;
+    if (got == sizeof h && !ring_header_parse(h, r->magic, r->rec, r->cap, &r->next, &r->count))
+      valid = power_ring_records(fd, r->count);
+    if (valid > 0) return fd;
+    int why = errno;
+    close(fd);
+    if (valid < 0) { errno = why; return -1; }
+  }
+
+  char tmp[64];
+  snprintf(tmp, sizeof tmp, "%s.tmp", r->file);
+  if (unlinkat(dir, tmp, 0) && errno != ENOENT) return -1;
+  int fd = openat(dir, tmp, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+  if (fd < 0) return -1;
+  ring_header_pack(h, r->magic, r->rec, r->cap, 0, 0);
+  if (fchmod(fd, 0644) || ftruncate(fd, size) || pwrite(fd, h, sizeof h, 0) != (ssize_t)sizeof h ||
+      renameat(dir, tmp, dir, r->file)) {
+    int why = errno;
+    close(fd); unlinkat(dir, tmp, 0); errno = why;
+    return -1;
+  }
+  r->next = r->count = 0;
+  return fd;
+}
+
 static void ring_open(Ring *r) {
+  if (!strcmp(r->magic, "FP1M")) {
+    int dir = power_dir();
+    if (dir >= 0) {
+      r->fd = power_ring_open(r, dir);
+      int why = errno;
+      close(dir);
+      errno = why;
+    }
+    if (r->fd < 0) ring_fail(r, "open");
+    return;
+  }
   char path[256]; uint8_t h[RING_HEADER]; struct stat st;
   off_t size = RING_HEADER + (off_t)r->rec * r->cap;
   snprintf(path, sizeof path, "%s/%s", DB_DIR, r->file);
@@ -3964,6 +4129,26 @@ static void ring_append(Ring *r, const uint8_t *rec) {
   ring_header_pack(h, r->magic, r->rec, r->cap, r->next, r->count);
   if (pwrite(r->fd, h, sizeof h, 0) != (ssize_t)sizeof h) { ring_fail(r, "write"); return; }
   if (r->retry) { logf_("history %s: back to normal", r->file); r->retry = 0; }
+}
+
+// Existing authorization applies. The directory and name are fixed; unlink never follows a final link.
+static int power_purge(void) {
+  int dir = power_dir();
+  if (dir < 0 && errno != ENOENT) return -1;
+  if (dir >= 0) {
+    int failed = (unlinkat(dir, POWER_RING_TMP, 0) && errno != ENOENT) ||
+                 (unlinkat(dir, POWER_RING, 0) && errno != ENOENT);
+    close(dir);
+    if (failed) return -1;
+  }
+  if (ring_power.fd >= 0) close(ring_power.fd);
+  ring_power.fd = -1;
+  ring_power.next = ring_power.count = 0;
+  ring_power.retry = 0;
+  power_minute = (PowerMinute){0};
+  power_last_sample = 0;
+  power_paused_until = mono() + POWER_MINUTE;
+  return 0;
 }
 
 // Events: the last one goes into the state file (the app notifies once per new number), all of them into events.ring.
@@ -4989,6 +5174,8 @@ static void resumed(int announced, int no_sleep) {
   cur_by = BY_NONE;
   if (announced) event(EV_WAKE, no_sleep ? WAKE_NO_SLEEP : 0);
   temp_acc_reset(&acc_5s, mono()); temp_acc_reset(&acc_1m, mono());
+  power_minute = (PowerMinute){0};
+  power_skip_until = ceil(wall() / POWER_MINUTE) * POWER_MINUTE;
   if (!no_sleep) {
     restart_curve(&ctl, mono());
     resp = (Resp){0};
@@ -5058,6 +5245,76 @@ static int registry_flag(io_registry_entry_t e, CFStringRef key) {
   if (v) CFRelease(v);
   return r;
 }
+static CFTypeRef registry_dictionary(io_registry_entry_t e, CFStringRef key) {
+  CFTypeRef v = IORegistryEntryCreateCFProperty(e, key, kCFAllocatorDefault, 0);
+  if (v && CFGetTypeID(v) == CFDictionaryGetTypeID()) return v;
+  if (v) CFRelease(v);
+  return NULL;
+}
+static double registry_number(CFTypeRef v) {
+  double n;
+  if (!v || CFGetTypeID(v) != CFNumberGetTypeID() || !CFNumberGetValue(v, kCFNumberDoubleType, &n) || !isfinite(n)) return NAN;
+  // IOKit can report a signed result as an unsigned 32-bit word.
+  if (!CFNumberIsFloatType(v) && n > INT32_MAX && n <= UINT32_MAX) n -= (double)UINT32_MAX + 1;
+  return n;
+}
+static float telemetry_watts(CFDictionaryRef d, CFStringRef key) {
+  double mw = d ? registry_number(CFDictionaryGetValue(d, key)) : NAN;
+  return fabs(mw) <= 500000 ? (float)(mw / 1000) : NAN;
+}
+
+static void power_poll(double now, int portable) {
+  static int desktop;
+  if (dark_wake || desktop || now < power_paused_until) return;
+  double time = wall();
+  if (time < power_skip_until && power_skip_until - time <= POWER_MINUTE) return;
+  power_skip_until = 0;
+  io_service_t batt = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"));
+  if (!batt) { desktop = !portable; return; }
+  CFDictionaryRef data = registry_dictionary(batt, CFSTR("PowerTelemetryData"));
+  CFDictionaryRef adapter = registry_dictionary(batt, CFSTR("AdapterDetails"));
+  // Only inspect these numeric subkeys of the registry dictionaries.
+  CFTypeRef external = IORegistryEntryCreateCFProperty(batt, CFSTR("ExternalConnected"), kCFAllocatorDefault, 0);
+  double plug = external && CFGetTypeID(external) == CFBooleanGetTypeID() ? CFBooleanGetValue(external) : registry_number(external);
+  int plugged = plug == 0 || plug == 1 ? (int)plug : -1;
+  if (external) CFRelease(external);
+  CFTypeRef charge = IORegistryEntryCreateCFProperty(batt, CFSTR("CurrentCapacity"), kCFAllocatorDefault, 0);
+  double percent = registry_number(charge);
+  double rating = adapter ? registry_number(CFDictionaryGetValue(adapter, CFSTR("Watts"))) : NAN;
+  PowerReading v = power_values(telemetry_watts(data, CFSTR("SystemPowerIn")), telemetry_watts(data, CFSTR("SystemLoad")),
+                                telemetry_watts(data, CFSTR("BatteryPower")), rating > 0 && rating <= 500 ? (float)rating : NAN,
+                                percent >= 0 && percent <= 100 ? (int)percent : -1, plugged);
+  int supported = data != NULL;
+  if (charge) CFRelease(charge);
+  if (adapter) CFRelease(adapter);
+  if (data) CFRelease(data);
+  IOObjectRelease(batt);
+
+  if (ring_power.fd < 0) {
+    if ((!supported && !ring_power.retry) || now < ring_power.retry) return;
+    ring_open(&ring_power);
+    if (ring_power.fd < 0) { power_minute = (PowerMinute){0}; return; }
+    if (!power_last_sample && ring_power.count) {
+      uint8_t t[8];
+      uint32_t last = (ring_power.next + ring_power.cap - 1) % ring_power.cap;
+      if (pread(ring_power.fd, t, sizeof t, RING_HEADER + (off_t)last * POWER_REC) == sizeof t)
+        power_last_sample = get_f64(t);
+    }
+  }
+  // Like temperature history, keep writing with the current clock. Readers resolve overlapping times.
+  double backwards = power_last_sample - time;
+  if (backwards >= POWER_CLOCK_STEP) {
+    power_minute = (PowerMinute){0};
+    logf_("history power-1m.ring: wall clock moved backwards, restarting minute sampling");
+  } else if (backwards > 0) {
+    // Keep the current bucket if a small clock correction crossed the minute boundary.
+    time = power_last_sample;
+  }
+  power_last_sample = time;
+  uint8_t raw[POWER_REC];
+  if (power_step(&power_minute, time, v, raw)) ring_append(&ring_power, raw);
+}
+
 // AppleClamshellState first, MSLD only where the root domain does not publish it. Both readable and different twice
 // in a row: not known (once: the last value, a lid caught moving). has: the Mac has a lid by either. causes:
 // AppleClamshellCausesSleep, which turns No with anyone's sleep mask (xnu): alone it does not mean an external display.
@@ -5140,6 +5397,7 @@ static int lid_poll(double now) {
   if (lid == LID_CLOSED && ext != ext_now) logf_("external display with the lid closed: %s (provisional reading)", ext ? "yes" : "no");
   lid_now = lid; lid_has = has; lid_causes = causes; sleep_off = off; console_uid = uid; batt_now = b; ext_now = ext;
   if (b == BATT_OK) batt_now_c = c;
+  power_poll(now, has || b != BATT_NONE);
   return 1;
 }
 
@@ -5414,6 +5672,7 @@ static void on_power(void *ref, io_service_t svc, uint32_t msg, void *arg) {
       last_clock = sleep_clock();
       resumed(1, 0);
     }
+    if (dark_wake) power_skip_until = ceil(wall() / POWER_MINUTE) * POWER_MINUTE;
     target_dark = dark_wake = 0;
     pthread_mutex_unlock(&smc_lock);
   }
@@ -6054,6 +6313,8 @@ static const char *command(const Command *c) {
     energy_due = 1;
     break;
   }
+  case CMD_PURGE_POWER:
+    return power_purge() ? "could not remove power history" : NULL;
   case CMD_QUIET:
     // Renewals are sent by the app on its own, not by a person at the Mac: they do not remove DarkWake or the macOS pause.
     if (c->seconds) {
@@ -6076,6 +6337,7 @@ static const char *command(const Command *c) {
   // An accepted command comes from the app, that is from someone at the Mac: if the full-wake notification had been
   // lost, manual does not stay suspended forever. And if macOS was not giving up the fans, it tries again now.
   if (dark_wake) {
+    power_skip_until = ceil(wall() / POWER_MINUTE) * POWER_MINUTE;
     char text[40];
     logf_("Power Nap rules end: a command from the app (System Capabilities %s)", caps_text(text, sizeof text, system_caps()));
   }
@@ -6097,7 +6359,7 @@ static int client_run(Client *c) {
   pthread_mutex_unlock(&smc_lock);
   if (err) { client_say(c, "error ", err); return 0; }
   client_say(c, "ok", c->cmd.kind == CMD_ENERGY ? " pending" : "");
-  return !renewal;
+  return !renewal && c->cmd.kind != CMD_PURGE_POWER;
 }
 
 // The line has arrived. 1 if it changed something. Root's command runs at once. Anyone else's waits for the answer
@@ -6321,6 +6583,7 @@ int main(int argc, char **argv) {
       int pause = asleep || (warming(&ctl) && !ctl.fails) || (take.waiting && take.fast) ? 1 : 5;
       pthread_mutex_unlock(&smc_lock);
       if (rc) {  // the SMC failed to reopen; no energy child should continue writing after exit
+        if (ring_power.fd >= 0) close(ring_power.fd);
         if (pm.pid && !pm.killed) kill(pm.pid, SIGKILL);
         if (pm.pid) pm_poll();
         return 1;
@@ -6376,6 +6639,7 @@ int main(int argc, char **argv) {
     snprintf(energy_error, sizeof energy_error, "pmset timed out");
   }
   write_status("stopped");
+  if (ring_power.fd >= 0) { close(ring_power.fd); ring_power.fd = -1; }
   if (listen_fd >= 0) { close(listen_fd); unlink(RUN_DIR "/fancurve.sock"); }
   pthread_mutex_unlock(&smc_lock);
   return ok && pm_root ? 0 : 1;

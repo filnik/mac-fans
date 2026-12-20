@@ -1,12 +1,21 @@
 import SwiftUI
 
 enum PanelTab: CaseIterable {
-    case overview, energy, history, processes
+    case overview, energy, battery, history, processes
+
+    static func visible(charger: Charger.State) -> [Self] {
+        charger == .absent ? allCases.filter { $0 != .battery } : allCases
+    }
+
+    func available(charger: Charger.State) -> Self {
+        self == .battery && charger == .absent ? .overview : self
+    }
 
     var title: String {
         switch self {
         case .overview: String(localized: "Overview")
         case .energy: String(localized: "Energy")
+        case .battery: String(localized: "Battery")
         case .history: String(localized: "History")
         case .processes: String(localized: "Processes")
         }
@@ -17,6 +26,7 @@ enum PanelTab: CaseIterable {
 struct PanelData: Sendable, Equatable {
     var rings = RingData()
     var processes: ProcessSnapshot?
+    var powerHistory = PowerHistoryLoad.loading
 }
 
 /// What the panel asks the app to do.
@@ -52,8 +62,10 @@ struct PanelActions {
     var setUpdateNotice: (Bool) -> Void = { _ in }
     /// "Notify when the charger isn’t enough".
     var setChargerNotice: (Bool) -> Void = { _ in }
-    /// The Energy tab is on screen, or it is not: the charger is read every 2 s while it is.
-    var energyVisible: (Bool) -> Void = { _ in }
+    /// The Battery tab is on screen: fast charger readings and a power history refresh.
+    var batteryVisible: (Bool) -> Void = { _ in }
+    var retryPowerHistory: () -> Void = {}
+    var handledBatteryRequest: () -> Void = {}
     var checkForUpdates: () -> Void = {}
     var setLanguage: (AppLanguage) -> Void = { _ in }
     var toggleOpenAtLogin: () -> Void = {}
@@ -75,6 +87,9 @@ struct PanelPreset {
     var reportDescription = ""
     /// The hot rule's full note open on the Energy tab.
     var energyInfo = false
+    var batteryRange = HistoryRange.sixHours
+    var batteryFocus = false
+    var batteryHover: Double?
     /// The Settings tab to show instead of the remembered one.
     var settingsTab: SettingsTab?
 }
@@ -101,14 +116,16 @@ struct PanelView: View {
     var language = LanguageSetting()
     var updates = UpdateSettings()
     var loginItem = LoginItemStatus.on
-    /// A click on the charger notification asks for the Energy tab: each request counts one more.
-    var energyRequests = 0
+    /// An external charger shortcut asks for the Battery tab.
+    var batteryRequests = 0
     var actions = PanelActions()
     var preset = PanelPreset()
     @State var tab = PanelTab.overview
     @State var settings = false
     @AppStorage(SettingsTab.storageKey) private var storedSettingsTab = SettingsTab.general.rawValue
     @Environment(\.colorScheme) private var scheme
+
+    private var activeTab: PanelTab { tab.available(charger: model.charger.state) }
 
     private var settingsTab: SettingsTab { preset.settingsTab ?? SettingsTab(stored: storedSettingsTab) }
 
@@ -145,10 +162,10 @@ struct PanelView: View {
                     .padding(.horizontal, -16)
                     .id(settingsTab)
                 } else {
-                    switch tab {
+                    switch activeTab {
                     case .overview:
                         OverviewView(model: model, t: t, actions: actions, report: model.card.report && !service.needsSetup,
-                            openSettings: { openSettings(.profileMenu) }, openEnergy: { tab = .energy })
+                            openSettings: { openSettings(.profileMenu) }, openTab: { tab = $0 })
                     case .energy:
                         // A caption or an error can make it longer than the panel: it scrolls, the scroller in the margin.
                         ScrollView {
@@ -157,6 +174,18 @@ struct PanelView: View {
                         }
                         .scrollBounceBehavior(.basedOnSize)
                         .padding(.horizontal, -16)
+                    case .battery:
+                        ScrollView {
+                            BatteryView(snapshot: model.charger, history: data.powerHistory, now: model.now, t: t,
+                                        events: data.rings.events, range: preset.batteryRange, batteryFocus: preset.batteryFocus,
+                                        hover: preset.batteryHover, retry: actions.retryPowerHistory)
+                                .padding(.horizontal, 16).padding(.bottom, 16)
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .padding(.horizontal, -16)
+                        .scrollIndicators(.hidden)
+                        .onAppear { actions.batteryVisible(true) }
+                        .onDisappear { actions.batteryVisible(false) }
                     case .history:
                         HistoryView(
                             model: model, history: history, rings: data.rings, t: t, range: preset.historyRange,
@@ -175,9 +204,14 @@ struct PanelView: View {
         .overlay(alignment: .top) {
             if let call = model.call { CallBanner(card: call, t: t, answer: call.endsIn == nil ? actions.answerCall : actions.answerEnd).padding(.top, settings ? 122 : 48) }
         }
-        .onChange(of: energyRequests) { _, _ in
+        .onChange(of: batteryRequests, initial: true) { _, requests in
+            guard requests > 0 else { return }
             settings = false
-            tab = .energy
+            tab = PanelTab.battery.available(charger: model.charger.state)
+            actions.handledBatteryRequest()
+        }
+        .onChange(of: model.charger.state) { _, state in
+            tab = tab.available(charger: state)
         }
         // A failed Install, Remove, Update or Repair explains itself on the About tab: show it, wherever the user went.
         .onChange(of: service.report) { _, failed in
@@ -199,10 +233,11 @@ struct PanelView: View {
     }
 
     private func tabs(_ t: Theme) -> some View {
-        SegmentedBar(
-            items: PanelTab.allCases.map(\.title), selected: PanelTab.allCases.firstIndex(of: tab) ?? 0, t: t,
+        let visible = PanelTab.visible(charger: model.charger.state)
+        return SegmentedBar(
+            items: visible.map(\.title), selected: visible.firstIndex(of: activeTab) ?? 0, t: t,
             height: 28, fontSize: 13, radius: 9
-        ) { tab = PanelTab.allCases[$0] }
+        ) { tab = visible[$0] }
     }
 
     private func settingsBar(_ t: Theme) -> some View {

@@ -33,8 +33,8 @@ struct SettingsTabsTests {
         #expect(SettingsTab.general.sections == [.openAtLogin, .language, .calls, .notifications] && SettingsTab.fans.sections == [.profiles])
     }
 
-    @Test func `the panel's tabs are Overview, Energy, History and Processes`() {
-        #expect(PanelTab.allCases == [.overview, .energy, .history, .processes])
+    @Test func `the panel's tabs are Overview, Energy, Battery, History and Processes`() {
+        #expect(PanelTab.allCases == [.overview, .energy, .battery, .history, .processes])
         #expect(PanelTab.energy.title == "Energy")
     }
 }

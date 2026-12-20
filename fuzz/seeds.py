@@ -35,6 +35,8 @@ def exchange(who, clients, line): return ask(who, clients, line) + answer(who) +
 
 SEEDS = {
     # before the challenge existed (5 Dec): the app ones now answer it
+    "app-purge-power": connect(APP) + exchange(0, 1, "purge-power-history\n"),
+    "stranger-purge-power": connect(STRANGER) + exchange(0, 1, "purge-power-history\n"),
     "root-auto": connect(ROOT) + send(0, "auto\n") + run() + run() + reads(0, 1) + run(),
     "stranger-auto": connect(STRANGER) + send(0, "auto\n") + run() + reads(0, 1) + run(),
     "app-manual-in-two": connect(APP) + reads(0, 1) + send(0, "manual 5") + run() * 2 + send(0, "0 0\n") + run() + answer(0) + run() + CHECK + run(),

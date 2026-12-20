@@ -132,6 +132,17 @@ During a call with Quiet Fans the energy mode goes no higher than Automatic, and
 `fancurve` also keeps its current state in `/var/run/fancurve.json`, a single ~1 KB file replaced at every cycle,
 for the menu bar app.
 
+### History files
+
+- `history power-1m.ring: open failed (Permission denied), retrying every minute` reports a failure opening,
+  validating or replacing the ring. The reason is the system error.
+- `history power-1m.ring: write failed (No space left on device), retrying every minute` reports a write failure.
+- `history power-1m.ring: back to normal` reports that a later append succeeded.
+- `history power-1m.ring: wall clock moved backwards, restarting minute sampling` reports one reset of the
+  pending minute. The daemon keeps the records already written and resumes sampling against the current clock.
+
+**Report a Problem** recognizes these formats. Power readings stay in the local ring.
+
 ### Sleep and DarkWake
 
 - `the Mac is going to sleep: fans to Apple` reports a handback. It can come from the usual sleep warning

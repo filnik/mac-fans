@@ -22,7 +22,7 @@ extension Charger {
     }
 }
 
-/// The Power card at the top of the Energy tab: the charger's watts split into the Mac's and the battery's, then a verdict.
+/// The Power card at the top of the Battery tab: the charger's watts split into the Mac's and the battery's, then a verdict.
 struct PowerCard: View, SettingsRows {
     let snapshot: Charger.Snapshot
     let t: Theme
@@ -188,27 +188,31 @@ struct PowerCard: View, SettingsRows {
 }
 
 /// Diagonal stripes: the part of the Mac's load the battery carries.
-private struct Stripes: View {
+struct Stripes: View {
     let color: Color
     let tint: Color
 
     var body: some View {
         Canvas { context, size in
-            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(tint))
-            var path = Path()
-            var x = -size.height
-            while x < size.width {
-                path.move(to: CGPoint(x: x, y: size.height))
-                path.addLine(to: CGPoint(x: x + size.height, y: 0))
-                x += 5
-            }
-            context.stroke(path, with: .color(color), lineWidth: 2.5)
+            Self.draw(in: context, size: size, color: color, tint: tint)
         }
+    }
+
+    static func draw(in context: GraphicsContext, size: CGSize, color: Color, tint: Color, lineWidth: CGFloat = 2.5) {
+        context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(tint))
+        var path = Path()
+        var x = -size.height
+        while x < size.width {
+            path.move(to: CGPoint(x: x, y: size.height))
+            path.addLine(to: CGPoint(x: x + size.height, y: 0))
+            x += 5
+        }
+        context.stroke(path, with: .color(color), lineWidth: lineWidth)
     }
 }
 
 /// Items in rows that wrap, left to right.
-private struct FlowLayout: Layout {
+struct FlowLayout: Layout {
     var columnSpacing: CGFloat
     var rowSpacing: CGFloat
 

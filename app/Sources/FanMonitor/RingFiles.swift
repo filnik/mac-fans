@@ -55,6 +55,22 @@ struct ProcRecord: Sendable, Equatable {
     var entries: [Entry]
 }
 
+/// One minute of power-1m.ring. Power values are in watts and the battery value is signed.
+struct PowerHistoryRecord: Sendable, Equatable {
+    var time: Double
+    var powerIn: Double?
+    var load: Double?
+    var battery: Double?
+    var rated: Double?
+    var percent: Int?
+    var pluggedIn: Bool?
+    var afterClockStep = false
+}
+
+enum PowerHistoryLoad: Sendable, Equatable {
+    case loading, ready([PowerHistoryRecord]), failed
+}
+
 /// What the app reads from /var/db/fancurve. Empty arrays mean "no data".
 struct RingData: Sendable, Equatable {
     var temps5s: [TempRecord] = [] { didSet { revision &+= 1 } }
@@ -78,6 +94,9 @@ enum DaemonFile {
 /// The fixed-size ring files of PROTOCOL.md. Anything unexpected in a file reads as no records.
 enum RingFile {
     static let headerSize = 32
+    static let powerName = "power-1m.ring"
+    static let powerCapacity = 10_080
+    static let powerRecordSize = 32
 
     static var directory: URL {
         URL(fileURLWithPath: ProcessInfo.processInfo.environment["FANCURVE_DB"] ?? "/var/db/fancurve", isDirectory: true)
@@ -141,6 +160,19 @@ enum RingFile {
             entries: entries)
     }
 
+    @Sendable static func power(_ raw: [UInt8]) -> PowerHistoryRecord {
+        // A missing value is independent of every other series. Reconstructed powers can reach ±1,000 W.
+        func watts(_ offset: Int) -> Double? {
+            let value = float(raw, offset)
+            return (-1000...1000).contains(value) ? value : nil
+        }
+        let plug: Bool? = raw[25] == 0 ? false : raw[25] == 1 ? true : nil
+        let rated = float(raw, 20)
+        return PowerHistoryRecord(time: double(raw, 0), powerIn: plug == false ? 0 : watts(8), load: watts(12),
+                                  battery: watts(16), rated: rated > 0 && rated <= 500 ? rated : nil,
+                                  percent: raw[24] <= 100 ? Int(raw[24]) : nil, pluggedIn: plug)
+    }
+
     /// Each temps record takes the rpm of every fan from the fans record written with it (the same `time`), where
     /// there is one: only the Macs with more than two fans have them. Both are in time order.
     static func merged(_ temps: [TempRecord], fans: [FanRecord]) -> [TempRecord] {
@@ -176,6 +208,21 @@ enum RingFile {
               bytes.count == headerSize + capacity * recordSize else { return [] }
         return slots(capacity: capacity, next: next, count: count)
             .map { Array(bytes[(headerSize + $0 * recordSize)..<(headerSize + ($0 + 1) * recordSize)]) }
+    }
+
+    /// Prefer the newest writes where the clock went backwards. Mark the seam so readers cannot treat
+    /// adjacent minutes from before and after the step as one continuous interval.
+    @Sendable static func powerTimeline(_ written: [PowerHistoryRecord]) -> [PowerHistoryRecord] {
+        var timeline: [PowerHistoryRecord] = []
+        timeline.reserveCapacity(written.count)
+        for var record in written where record.time.isFinite && record.time > 0 {
+            while let last = timeline.last, last.time >= record.time {
+                timeline.removeLast()
+                record.afterClockStep = true
+            }
+            timeline.append(record)
+        }
+        return timeline
     }
 
     /// Drops empty slots, then keeps the longest run of records whose time moves forward: a record caught mid-write
@@ -225,8 +272,10 @@ struct RingTail<Record: Sendable>: Sendable {
     let name: String
     let magic: String
     let recordSize: Int
+    let expectedCapacity: Int?
     let decode: @Sendable ([UInt8]) -> Record
     let time: @Sendable (Record) -> Double
+    private let order: @Sendable ([Record]) -> [Record]
 
     private struct Seen: Sendable {
         var device: dev_t
@@ -238,29 +287,37 @@ struct RingTail<Record: Sendable>: Sendable {
         var last: [UInt8]
     }
     private var seen: Seen?
-    /// Every record in the order written, also the ones `RingFile.ordered` leaves out.
+    /// Every record in the order written, including entries omitted from the time-ordered view.
     private var written: [Record] = []
     /// `records` is `written` as it is: every time is after the one before.
     private var increasing = true
-    /// The records in time order, as `RingFile.ordered` gives them.
+    /// The records in time order, with invalid or superseded entries omitted.
     private(set) var records: [Record] = []
+    enum ReadStatus { case ready, missing, failed }
+    private(set) var status = ReadStatus.missing
     /// How many times the whole file was read; the tests and the benchmark read it.
     private(set) var fullReads = 0
 
-    init(_ name: String, magic: String, recordSize: Int, decode: @escaping @Sendable ([UInt8]) -> Record, time: @escaping @Sendable (Record) -> Double) {
+    init(_ name: String, magic: String, recordSize: Int, capacity: Int? = nil, decode: @escaping @Sendable ([UInt8]) -> Record,
+         time: @escaping @Sendable (Record) -> Double, order: (@Sendable ([Record]) -> [Record])? = nil) {
         (self.name, self.magic, self.recordSize, self.decode, self.time) = (name, magic, recordSize, decode, time)
+        expectedCapacity = capacity
+        self.order = order ?? { RingFile.ordered($0, by: time) }
     }
 
     /// True when `records` changed.
     mutating func read(in directory: URL = RingFile.directory) -> Bool {
-        let file = open(directory.appendingPathComponent(name).path, O_RDONLY | O_CLOEXEC)
-        guard file >= 0 else { return forget() }
+        let file = open(directory.appendingPathComponent(name).path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard file >= 0 else { return forget(errno == ENOENT ? .missing : .failed) }
         defer { close(file) }
         var info = stat()
         // The largest ring, procs-1m.ring, is about 4 MB.
-        guard fstat(file, &info) == 0, let top = Self.bytes(file, at: 0, count: RingFile.headerSize),
+        guard fstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG, let top = Self.bytes(file, at: 0, count: RingFile.headerSize),
               let header = RingFile.header(top, magic: magic, recordSize: recordSize), header.capacity * recordSize <= 8 << 20,
-              Int(info.st_size) == RingFile.headerSize + header.capacity * recordSize else { return forget() }
+              expectedCapacity == nil || header.capacity == expectedCapacity,
+              header.count == header.capacity || header.next == header.count,
+              Int(info.st_size) == RingFile.headerSize + header.capacity * recordSize else { return forget(.failed) }
+        status = .ready
         let (capacity, next, count) = header
         /// `howMany` records from slot `from` on, around the end of the file.
         func slots(_ from: Int, _ howMany: Int) -> [[UInt8]]? {
@@ -284,10 +341,10 @@ struct RingTail<Record: Sendable>: Sendable {
             }
         }
         fullReads += 1
-        guard let body = Self.bytes(file, at: RingFile.headerSize, count: capacity * recordSize) else { return forget() }
+        guard let body = Self.bytes(file, at: RingFile.headerSize, count: capacity * recordSize) else { return forget(.failed) }
         let raw = RingFile.slots(capacity: capacity, next: next, count: count).map { Array(body[($0 * recordSize)..<(($0 + 1) * recordSize)]) }
         written = raw.map(decode)
-        records = RingFile.ordered(written, by: time)
+        records = order(written)
         increasing = records.count == written.count
         seen = Seen(device: info.st_dev, inode: info.st_ino, capacity: capacity, next: next, count: count, last: raw.last ?? [])
         return true
@@ -307,13 +364,14 @@ struct RingTail<Record: Sendable>: Sendable {
             records = written
         } else {
             // A record out of order, or an empty one: sorted out again as a whole read does, until it leaves the ring.
-            records = RingFile.ordered(written, by: time)
+            records = order(written)
             increasing = records.count == written.count
         }
     }
 
     /// Nothing readable: no records, and the next read starts from the whole file.
-    private mutating func forget() -> Bool {
+    private mutating func forget(_ status: ReadStatus) -> Bool {
+        self.status = status
         let had = !records.isEmpty
         (seen, written, records, increasing) = (nil, [], [], true)
         return had
@@ -330,6 +388,7 @@ struct RingTail<Record: Sendable>: Sendable {
 protocol MonitorRings: Sendable {
     func short(in directory: URL) async -> (temps: [TempRecord]?, events: [EventRecord]?)
     func long(in directory: URL) async -> (temps: [TempRecord]?, procs: [ProcRecord]?)
+    func power(in directory: URL) async -> PowerHistoryLoad
 }
 
 /// The ring files as the panel reads them: each one again by its new records only, off the main thread.
@@ -340,6 +399,16 @@ actor RingReader: MonitorRings {
     private var fans1m = RingTail("fans-1m.ring", magic: "FF1M", recordSize: 48, decode: RingFile.fan, time: \.time)
     private var events = RingTail("events.ring", magic: "FTEV", recordSize: 16, decode: RingFile.event, time: \.time)
     private var procs = RingTail("procs-1m.ring", magic: "FTP1", recordSize: 400, decode: RingFile.proc, time: \.time)
+
+    private var powerHistory = RingTail(RingFile.powerName, magic: "FP1M", recordSize: RingFile.powerRecordSize,
+                                        capacity: RingFile.powerCapacity, decode: RingFile.power, time: \.time,
+                                        order: RingFile.powerTimeline)
+
+    /// A missing file is normal before the first sample, or with an older service.
+    func power(in directory: URL = RingFile.directory) -> PowerHistoryLoad {
+        _ = powerHistory.read(in: directory)
+        return powerHistory.status == .failed ? .failed : .ready(powerHistory.records)
+    }
 
     /// The 5 s records and the events; nil for what has not changed since the last read.
     func short(in directory: URL = RingFile.directory) -> (temps: [TempRecord]?, events: [EventRecord]?) {

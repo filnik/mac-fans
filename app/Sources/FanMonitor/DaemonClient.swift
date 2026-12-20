@@ -106,6 +106,7 @@ struct DaemonClient: Sendable {
         }
     }
     static let auto = "auto"
+    static let purgePowerHistory = "purge-power-history"
     /// Starts or renews the quiet of a call for `seconds` (30...600).
     static func quiet(seconds: Int) -> String { "quiet \(min(max(seconds, 30), 600))" }
     static let quietOff = "quiet off"

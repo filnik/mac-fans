@@ -37,7 +37,7 @@ The main session directs; agents do the work (the maintainer, 7 Dec 2026: keep t
 | `app/scripts/` | `run.sh` (local build to `app/dist`), `release.sh` (signed and notarized dmg, `--adhoc` for tests), `bundle.sh` (the version, in one place, and the bundle), `icon.sh` + `icon.swift` (the app icon and the dmg window's background, drawn at every build; new art replaces `drawIcon` and `drawBackground`), `preview.sh` + `preview.swift` (render views to PNG without launching the app), `readme-images.sh` (draws every image of `README.md` and `docs/` into `docs/img`), `integration.sh` |
 | `README.md` | for users: what it does, install, first launch, privacy, the commonest FAQ. Short: depth goes to `docs/` |
 | `docs/README.md` | the documentation index: user guide and developer docs |
-| `docs/guide/` | the user guide: `menu-bar-and-panel.md`, `fans.md` (profiles, curve, By hand), `settings.md` (the four tabs, every control and its default), `behaviours.md` (calls, keep awake, energy mode, runaway processes, notifications, updates, donations, reports), `service.md` (approval, Update, Repair, Remove, when it stops), `compatibility.md` |
+| `docs/guide/` | the user guide: `menu-bar-and-panel.md`, `fans.md` (profiles, curve, By hand), `settings.md` (the four tabs, every control and its default), `behaviours.md` (calls, keep awake, energy mode, charger, power history, runaway processes, notifications, updates, donations, reports), `service.md` (approval, Update, Repair, Remove, when it stops), `compatibility.md` |
 | `docs/FAQ.md` | every entry titled by the symptom, with a **Solution:** and the exact Settings path |
 | `docs/BUILDING.md`, `docs/CLI.md`, `docs/LOGS.md`, `docs/RELEASE.md`, `CONTRIBUTING.md` | build and install from source, the `fans` CLI, the logs, releasing, tests and checks |
 | `docs/img/` | the documentation's images, committed; only `readme-images.sh` writes them |
@@ -197,14 +197,15 @@ The Claude Design canvas **https://claude.ai/artifact/QnimyNPJvqD1SqAMrP2jaQ** m
 - When drawing reveals a mismatch in the app, fix the app or report it. Don't redraw around it.
 - **Pages, not one long board.** The canvas is split into one page per area of the app:
   1. **Overview:** the menu bar item, the Overview tab in every state, the profile menu, By hand.
-  2. **Energy:** the Energy tab in every state: the heat rule, energy mode, and what is planned but not built yet.
-  3. **History**
-  4. **Processes:** the list, details, Over time, Quit.
-  5. **Settings:** every section and its states, e.g. Fans, Fan service, calls, Runaway processes, Help.
-  6. **Dialogs:** Quit, donation, Report a Problem.
-  7. **Notifications:** notifications and menu bar badges.
-  8. **App icon & DMG:** the app icon and the disk image's window.
-  9. **Notes:** technical notes, timings, rules.
+  2. **Energy:** Keep awake, the heat rule and energy mode in every state.
+  3. **Battery:** the Power card, the charger warning and Power history in every state.
+  4. **History**
+  5. **Processes:** the list, details, Over time, Quit.
+  6. **Settings:** every section and its states, e.g. Fans, Fan service, calls, Runaway processes, Help.
+  7. **Dialogs:** Quit, donation, Report a Problem.
+  8. **Notifications:** notifications and menu bar badges.
+  9. **App icon & DMG:** the app icon and the disk image's window.
+  10. **Notes:** technical notes, timings, rules.
   A new board goes on the page of its area, next to the boards it relates to. A new area gets its own page, in this list's order.
 - Then tell the owner the canvas is updated.
 - **Panel:** 420×640.

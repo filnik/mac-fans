@@ -10,8 +10,8 @@ struct OverviewView: View {
     /// Off in the layout tests, which check that the panel fits without the fan rows scrolling.
     var scrollsWhenTight = true
     var openSettings: () -> Void = {}
-    /// The line under the card leads to the Energy tab.
-    var openEnergy: () -> Void = {}
+    /// Status lines can open Battery or Energy.
+    var openTab: (PanelTab) -> Void = { _ in }
     /// The slider's value while the pointer holds it, and until fancurve confirms it.
     @State private var pending: Int?
     @Environment(\.displayScale) private var scale
@@ -63,19 +63,21 @@ struct OverviewView: View {
                 Text(sentence).font(.ui(12)).lineSpacing(1.5).foregroundStyle(t.fg2).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 12)
-        case .chargerNotEnough: toEnergy(Charger.symbol, Charger.Words.line)
+        case .chargerNotEnough: linkedLine(line, Charger.symbol, Charger.Words.line)
         case .keepAwakeOn(let until):
             let snapshot = KeepAwake.Snapshot(state: .on, expires: until)
-            toEnergy(KeepAwake.cup, KeepAwake.Words.holding(snapshot))
-        case .keepAwakeWaiting: toEnergy(KeepAwake.cup, KeepAwake.Words.waiting)
-        case .keepAwakePaused(let floor): toEnergy("battery.25percent", KeepAwake.Words.paused(floor: floor))
-        case .holdingHot: toEnergy("cup.and.saucer", String(localized: "Keeping the Mac awake while it’s hot"))
-        case .hotBlocked: toEnergy("battery.25percent", String(localized: "Not keeping the Mac awake: battery at 20% or less"))
+            linkedLine(line, KeepAwake.cup, KeepAwake.Words.holding(snapshot))
+        case .keepAwakeWaiting: linkedLine(line, KeepAwake.cup, KeepAwake.Words.waiting)
+        case .keepAwakePaused(let floor): linkedLine(line, "battery.25percent", KeepAwake.Words.paused(floor: floor))
+        case .holdingHot: linkedLine(line, "cup.and.saucer", String(localized: "Keeping the Mac awake while it’s hot"))
+        case .hotBlocked: linkedLine(line, "battery.25percent", String(localized: "Not keeping the Mac awake: battery at 20% or less"))
         }
     }
 
-    private func toEnergy(_ symbol: String, _ text: String) -> some View {
-        Button(action: openEnergy) {
+    private func linkedLine(_ line: PanelModel.StatusLine, _ symbol: String, _ text: String) -> some View {
+        Button {
+            if let tab = line.destination { openTab(tab) }
+        } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(t.neutralIcon).frame(width: 18)
                     .accessibilityHidden(true)

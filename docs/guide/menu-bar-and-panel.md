@@ -1,7 +1,8 @@
 # The menu bar and the panel
 
-Fan Monitor lives in the menu bar: a temperature you can click. The click opens a panel with four tabs, **Overview**,
-**Energy**, **History** and **Processes**. Opening Fan Monitor again from Finder or Spotlight opens the same panel.
+Click the temperature in the menu bar to open the panel. Its tabs are **Overview**, **Energy**, **Battery**,
+**History** and **Processes**. The **Battery** tab appears on Macs that provide battery power readings. Opening
+Fan Monitor again from Finder or Spotlight opens the same panel.
 A second click on the temperature closes it, and so do a click anywhere else and Esc.
 Back to the [guide](../README.md#user-guide).
 
@@ -24,7 +25,7 @@ hottest sensor's reading. Its colour says who runs the fans.
 | a blue number and a hand | **By hand**: you set the fans |
 | a small tortoise | the fans are quiet, for a call, **Stay Quiet** or **Quiet Fans**, and the energy mode is no higher than Automatic. It takes the hand's place: manual mode waits during quiet |
 | a small cup | **Keep awake** is holding the Mac awake. It comes after the hand or the tortoise and before the red **1**; not while it waits for the screen to lock or is paused on battery. The tooltip and VoiceOver say **Keeping the Mac awake until 14:40**. The hot rule adds no symbol |
-| a small plug | **The charger isn't enough**: the Mac is plugged in and the battery drains. It comes after the cup and before the red **1**. The tooltip and VoiceOver add **The charger isn't enough**. [More](behaviours.md#the-charger) |
+| a small plug | **The charger isn't enough**: the Mac is plugged in and the battery drains. It comes after the cup and before the red **1**. The tooltip and VoiceOver add **The charger isn't enough**. Clicking the menu bar item with the plug opens **Battery**. [More](behaviours.md#the-charger) |
 | a red **1** | a browser or a call app uses the microphone, and **During calls** is **Ask**: the panel asks **Quiet the fans until the call ends?**; or a quiet call seems over: **The call seems over** |
 | a triangle | `fancurve` isn't running: the card says who has the fans. It wins over every other symbol |
 
@@ -82,12 +83,12 @@ From the top:
   A card that needs a decision carries its button, such as **Back to Moderate** while you set the fans by hand.
 - **One line under the card.** First, with a triangle, a fan `fancurve` drives that stands still: **Fan 2 isn't
   turning: fancurve asks for 5,777 rpm** ([what to do](../FAQ.md#a-fan-row-says-not-turning)). Then, with a plug,
-  **The charger isn't enough: the battery is draining** ([what to do](../FAQ.md#the-battery-drains-while-the-mac-is-plugged-in)).
-  Otherwise, for [Keep awake](behaviours.md#keep-the-mac-awake), **Keeping the Mac awake until 14:40**, **Will keep the Mac awake once
+  **The charger isn't enough: the battery is draining**, which opens the [Battery tab](#battery)
+  ([what to do](../FAQ.md#the-battery-drains-while-the-mac-is-plugged-in)). Otherwise, for [Keep awake](behaviours.md#keep-the-mac-awake), **Keeping the Mac awake until 14:40**, **Will keep the Mac awake once
   you lock the screen.** or **Keep awake paused: battery at 20% or less**. Otherwise **Keeping the Mac awake while it's
   hot**, when [that setting](behaviours.md#keep-the-mac-awake-while-its-hot) is holding off sleep, or **Not keeping the
-  Mac awake: battery at 20% or less**, when it would but the battery is low. Except for the fan that stands still,
-  these open the [Energy tab](#energy) when you click them.
+  Mac awake: battery at 20% or less**, when it would but the battery is low. The Keep awake and hot-rule lines
+  open the [Energy tab](#energy) when you click them.
 - **Profile**, with the power source in use and the profile menu: **Apple** under **Apple runs the fans**,
   **Moderate** and **Aggressive** under **fancurve runs the fans**, then **Settings…**, which shows the other power
   source's profile and opens **Settings › Fans**. [Profiles and the curve](fans.md) explains each one.
@@ -118,13 +119,9 @@ A Mac without fans shows **This Mac has no fans** and no fan rows or slider.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../img/energy-dark.png">
-  <img src="../img/energy-light.png" width="400" alt="The Energy tab: Power with the charger giving 84 W of 100 W, the bar split into the Mac's 21 W, the battery's +63 W and 16 W spare, and The charger covers the Mac with room to spare; Keep awake set to 1 hour with Turn Off, its caption and four switches and menus, the switch Keep the Mac awake while it's hot, on, with its note and an info button, and Energy mode with Automatic for the power adapter and for the battery">
+  <img src="../img/energy-light.png" width="400" alt="The Energy tab showing Keep awake and its options, the switch Keep the Mac awake while it's hot, and Energy mode for the power adapter and battery">
 </picture>
 
-- **Power**, at the top, on a Mac with a battery: what the charger gives, as a bar against the charger's rating. **Charger
-  gives** says, for example, **84 W of 100 W**; the bar splits it into what the **Mac** uses, what goes into the
-  **Battery** (with a sign: **+63 W** while it charges) and what is **Spare**. Under the bar, one line says how it is
-  going. See [the charger](behaviours.md#the-charger).
 - **Keep awake**: **Keep the Mac awake** for **15 minutes**, **1 hour**, **2 hours** or **Until I turn it off**, with
   **Turn Off** beside it while it is on, and under it **Only while the screen is locked**, **Keep the display on
   too**, **Only while I'm the user on screen** and **On battery, stop at**. It is the app's own and works without the
@@ -139,6 +136,21 @@ A Mac without fans shows **This Mac has no fans** and no fan rows or slider.
 
 The hot rule and Energy mode need the fan service: without it their controls are dimmed and the note says **Needs
 fancurve running.** Keep awake does not.
+
+## Battery
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../img/battery-dark.png">
+  <img src="../img/battery-light.png" width="400" alt="The Battery tab showing 69 W delivered by a 100 W charger, and one hour of charger delivery, Mac draw and battery charge. The chart marks when the battery drained while plugged in and when it recharged.">
+</picture>
+
+- **Power** shows what the charger gives against its rating, for example **69 W of 100 W**. The bar shows what the
+  **Mac** uses, what goes into the **Battery** and what is **Spare**. The line underneath says how it is going.
+  [The charger](behaviours.md#the-charger)
+- **Power history** defaults to **6 h**. Choose **10 min**, **1 h**, **6 h**, **24 h** or **7 days**. **Power**
+  enlarges the watts chart and **Battery** enlarges the charge chart. Point at either chart to read the values at
+  that time. The summary shows how much charge drained and recovered, the change from first to last, and the recorded
+  span when it covers less than the chosen range. [Power history](behaviours.md#power-history)
 
 ## History
 
@@ -159,8 +171,8 @@ Pick a range: **10 min**, **1 h**, **6 h**, **24 h** or **7 days**.
   **Asleep**.
 
 The history comes from `fancurve`: temperatures and fan speeds every 5 s for the last 24 hours and every minute for 7
-days, the events, and the processes that used the most power each minute. They are fixed-size files in
-`/var/db/fancurve`, about 5.4 MB in all, which never grow. The app reads new samples as they come.
+days, plus events and the processes that used the most power each minute. The app reads new samples from fixed-size
+files in `/var/db/fancurve`.
 
 ## Processes
 

@@ -8,7 +8,7 @@ enum DaemonLog {
     private static let modeName = "Automatic|Low Power|High Power"
     private static let fanMode = "on automatic|in MANUAL|in an unreadable state"
     /// fancurve's ring files by name, never a path, and the steps on one that can fail.
-    private static let ring = #"(?:temps-5s|temps-1m|fans-5s|fans-1m|events|procs-1m)\.ring"#
+    private static let ring = #"(?:temps-5s|temps-1m|fans-5s|fans-1m|events|procs-1m|power-1m)\.ring"#
     private static let step = "open|read|migration|create|write"
     /// "dev" from source, or the release's number as install.sh and release.sh take it from bundle.sh.
     static let version = #"dev|\d[\d.]{0,15}"#
@@ -59,6 +59,7 @@ enum DaemonLog {
         ("history %s: %s failed (%s), retrying every minute", [ring, step, systemError]),
         ("history %s: now holds %u records, the %u it had are kept", [ring]),
         ("history %s: back to normal", [ring]),
+        ("history power-1m.ring: wall clock moved backwards, restarting minute sampling", []),
         ("cannot write %s/settings (%s): after a restart the previous settings come back", [settingsFolder, systemError]),
         ("%s/settings written again", [settingsFolder]),
         ("live sensors dropped to %d (were %d): the SMC gives 0 on sensors that used to answer, reading not valid", []),

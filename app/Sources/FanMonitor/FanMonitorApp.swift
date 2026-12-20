@@ -43,7 +43,7 @@ private struct PanelHost: View {
             model: store.model, history: store.history, data: store.data, sheet: store.sheet, donation: donation.showing,
             notice: store.notice, service: service.model(running: store.model.link != .notRunning, outdated: store.model.link.isOld), report: report.sheet,
             crashOffer: crashes.showing != nil,
-            runaway: guardian.settings, language: language.setting, updates: updates.settings, loginItem: loginItem.status, energyRequests: store.energyRequests, actions: actions)
+            runaway: guardian.settings, language: language.setting, updates: updates.settings, loginItem: loginItem.status, batteryRequests: store.batteryRequests, actions: actions)
     }
 }
 
@@ -102,7 +102,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             await LoginItemDefault.settle(busy: { service.activity != nil }, sleep: { try? await Task.sleep(for: $0) })
             await loginItem.applyDefaultOnce(allowed: developerID && FanService.canInstall(), atLogin: atLogin)
         }
-        service.removed = { [loginItem] in _ = Task { await loginItem.serviceRemoved() } }
+        service.removed = { [loginItem, weak store] in
+            store?.clearPowerHistory()
+            Task { await loginItem.serviceRemoved() }
+        }
         active = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [loginItem] _ in
@@ -216,7 +219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     /// "Quiet Fans" or "Not Now" on the call notification, "Stay Quiet" on the one at its end; a click on either
     /// notification itself opens the panel.
-    /// "Don’t Show Again" on the update notification. A click on the charger notification opens the Energy tab.
+    /// "Don’t Show Again" on the update notification. A click on the charger notification opens the Battery tab.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let category = response.notification.request.content.categoryIdentifier
         let action = response.actionIdentifier
@@ -227,7 +230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if category == ChargerNotice.category {
             guard action == UNNotificationDefaultActionIdentifier else { return }
             await MainActor.run {
-                store.openEnergy()
+                store.openBattery()
                 if panel?.isVisible != true { showPanel() }
             }
             return
@@ -264,7 +267,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     @objc private func togglePanel() {
         switch PanelClicks.toggle(visible: panel?.isVisible == true, closedOutside: closedOutside, now: .now) {
-        case .open: showPanel()
+        case .open:
+            if PanelClicks.badgeDestination(store.model.menu) == .battery { store.openBattery() }
+            showPanel()
         case .close: closePanel()
         case .stay: break
         }

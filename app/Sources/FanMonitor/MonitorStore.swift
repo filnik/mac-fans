@@ -25,7 +25,7 @@ final class MonitorStore {
     @ObservationIgnored private let detector: any CallDetecting
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var panelOpen = false
-    @ObservationIgnored private var energyShown = false
+    @ObservationIgnored private var batteryShown = false
     @ObservationIgnored private var ticking = false
     /// A wake asked for a read while one was in flight: the loop reads again at once.
     @ObservationIgnored private var tickAgain = false
@@ -54,9 +54,11 @@ final class MonitorStore {
     @ObservationIgnored private var longRingsAt = Date.distantPast
     @ObservationIgnored private var readingShort = false
     @ObservationIgnored private var readingLong = false
+    @ObservationIgnored private var readingPower = false
+    @ObservationIgnored private var powerAt = Date.distantPast
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     #if DEBUG
-    var refreshing: Bool { processesTask != nil || readingShort || readingLong }
+    var refreshing: Bool { processesTask != nil || readingShort || readingLong || readingPower }
     #endif
     /// Quiet during calls. The clock also counts sleep, like fancurve's lease.
     @ObservationIgnored private lazy var calls = CallController(
@@ -70,8 +72,8 @@ final class MonitorStore {
     let awake: KeepAwake.Controller
     /// The charger: what the Mac uses and what the charger gives. Its observer and timer exist only while they are needed.
     let charger: Charger.Controller
-    /// A click on the charger notification asks the panel for the Energy tab.
-    private(set) var energyRequests = 0
+    /// A charger shortcut is pending until the panel handles it.
+    private(set) var batteryRequests = 0
     /// Whether the quiet was held until it was turned off (Stay Quiet, Quiet Fans with no call) when the app last ran.
     static let heldKey = "quietHeld"
     /// Commands go to fancurve one at a time, in the order they were sent: the exchange itself runs off the main thread.
@@ -138,7 +140,9 @@ final class MonitorStore {
             setQuiet: { [weak self] in self?.calls.setQuiet($0) },
             setCalls: { [weak self] in self?.setCalls($0) },
             setChargerNotice: { [weak self] in self?.setChargerNotice($0) },
-            energyVisible: { [weak self] in self?.setEnergyShown($0) })
+            batteryVisible: { [weak self] in self?.setBatteryShown($0) },
+            retryPowerHistory: { [weak self] in self?.refreshPowerHistory(.now, force: true) },
+            handledBatteryRequest: { [weak self] in self?.batteryRequests = 0 })
     }
 
     /// The microphone is in use, whatever "During calls" says. One that could not be read counts as in use.
@@ -246,14 +250,19 @@ final class MonitorStore {
         charger.shutdown()
     }
 
-    /// The Energy tab is on screen, or it is not, while the panel is open: the charger is read every 2 s only then.
-    func setEnergyShown(_ shown: Bool) {
-        energyShown = shown
-        charger.setEnergyVisible(shown && panelOpen)
+    /// Live power is read every 2 s with Battery visible. History is read here and on the regular tick.
+    func setBatteryShown(_ shown: Bool) {
+        batteryShown = shown
+        charger.setBatteryVisible(shown && panelOpen)
+        if shown { refreshPowerHistory(.now, force: true) }
     }
 
-    /// The charger notification was clicked: the panel opens on the Energy tab.
-    func openEnergy() { energyRequests += 1 }
+    func openBattery() { batteryRequests = 1 }
+
+    func clearPowerHistory() {
+        data.powerHistory = .ready([])
+        powerAt = .distantPast
+    }
 
     private func setChargerNotice(_ on: Bool) {
         defaults.set(on, forKey: Charger.noticeKey)
@@ -263,7 +272,8 @@ final class MonitorStore {
     func setPanelOpen(_ open: Bool) {
         guard open != panelOpen else { return }
         panelOpen = open
-        charger.setEnergyVisible(open && energyShown)
+        charger.setBatteryVisible(open && batteryShown)
+        if open { refreshPowerHistory(.now, force: true) }
         // The panel closed with the question still on its card: the notification takes it over for the time left.
         if !open, let left = calls.card?.endsIn, left > 0 { notifyEnd(seconds: left) }
         start()
@@ -297,7 +307,10 @@ final class MonitorStore {
                 reading: status?.reading ?? (needsSensors ? sample.hottest?.value : nil),
                 fans: sample.fans.map(\.current), level: status.map { ($0.curve ?? curve).clamped($0.level) }))
         }
-        if panelOpen { refreshData(now) }
+        if panelOpen {
+            refreshData(now)
+            refreshPowerHistory(now)
+        }
         publish(now)
     }
 
@@ -359,6 +372,21 @@ final class MonitorStore {
                 if let procs { self?.data.rings.procs = procs }
                 self?.readingLong = false
             }
+        }
+    }
+
+    /// One in-flight ring read, only while Battery is visible. A new minute does not redraw an unchanged ring.
+    private func refreshPowerHistory(_ now: Date, force: Bool = false) {
+        guard panelOpen, batteryShown, !readingPower, force || now < powerAt || now.timeIntervalSince(powerAt) >= 60 else { return }
+        readingPower = true
+        powerAt = now
+        if force, data.powerHistory == .failed { data.powerHistory = .loading }
+        Task { [weak self, rings] in
+            let result = await rings.power(in: RingFile.directory)
+            guard let self else { return }
+            // Remove clears powerAt so an in-flight read cannot bring the deleted records back.
+            if self.powerAt == now, self.data.powerHistory != result { self.data.powerHistory = result }
+            self.readingPower = false
         }
     }
 

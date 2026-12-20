@@ -332,6 +332,7 @@ struct ServiceModel: Sendable, Equatable {
     var title = ""
     var healthy = false
     var note = ""
+    var powerHistoryNote: AttributedString?
     var buttons: [Button] = []
     var busy = false
     /// The footer offers Settings while the service still needs the user.
@@ -340,11 +341,13 @@ struct ServiceModel: Sendable, Equatable {
     var report = false
 
     static let hidden = ServiceModel()
+    private static let cleanupFAQ = URL(string: "https://github.com/filnik/mac-fans/blob/main/docs/FAQ.md#how-do-i-uninstall-everything")!
 
     /// `running`: fancurve's status file is fresh. `outdated`: the fancurve that is running is older than this app.
     /// `problem`: what went wrong with the last Install, Remove, Update or Repair.
     static func make(
-        state: ServiceState, running: Bool, outdated: Bool = false, activity: Activity? = nil, problem: String? = nil, report: Bool = true
+        state: ServiceState, running: Bool, outdated: Bool = false, activity: Activity? = nil, problem: String? = nil,
+        report: Bool = true, powerHistoryRemains: Bool = false
     ) -> ServiceModel {
         var model = ServiceModel(visible: true)
         let outdated = running && outdated
@@ -414,6 +417,11 @@ struct ServiceModel: Sendable, Equatable {
             model.note = problem
             model.report = report
         }
+        if state == .notInstalled && activity == nil && powerHistoryRemains {
+            var link = AttributedString(String(localized: "See how to delete everything.", comment: "Link to the complete uninstall FAQ"))
+            link.link = cleanupFAQ
+            model.powerHistoryNote = AttributedString(String(localized: "Power history is still on this Mac.")) + AttributedString(" ") + link
+        }
         return model
     }
 }
@@ -426,6 +434,7 @@ final class ServiceController {
     private(set) var state = ServiceState.unavailable
     private(set) var activity: ServiceModel.Activity?
     private(set) var problem: String?
+    private var powerHistoryRemains = false
     /// The problem offers the report: not while the new service only waits for the approval.
     private(set) var reportsProblem = true
     @ObservationIgnored private let embedded = FanService.isEmbedded()
@@ -436,7 +445,8 @@ final class ServiceController {
     @ObservationIgnored var removed: (@MainActor () -> Void)?
 
     func model(running: Bool, outdated: Bool) -> ServiceModel {
-        ServiceModel.make(state: state, running: running, outdated: outdated, activity: activity, problem: problem, report: reportsProblem)
+        ServiceModel.make(state: state, running: running, outdated: outdated, activity: activity, problem: problem,
+                          report: reportsProblem, powerHistoryRemains: powerHistoryRemains)
     }
 
     /// While the panel is open: the approval happens in System Settings, and nothing announces it.
@@ -462,6 +472,7 @@ final class ServiceController {
         watching = nil
         problem = nil
         reportsProblem = true
+        powerHistoryRemains = false
     }
 
     /// At launch: installs the service when FirstLaunchInstall finds nothing against it. `developerID` comes from the
@@ -577,6 +588,7 @@ final class ServiceController {
             problem = nil
             reportsProblem = true
         }
+        if fresh != .notInstalled { powerHistoryRemains = false }
         state = fresh
     }
 
@@ -690,6 +702,11 @@ final class ServiceController {
         return FanHandback.proven(held).sentence(afterRemove: true) + " " + why
     }
 
+    /// Only the registered, approved bundled service can perform the privileged unlink for Remove.
+    nonisolated static func purgePowerHistory(before state: ServiceState, client: DaemonClient = DaemonClient()) async {
+        if state == .enabled { try? await client.command(DaemonClient.purgePowerHistory) }
+    }
+
     private func remove() async {
         let before = await Self.read()
         guard before == .enabled || before == .needsApproval else {
@@ -698,6 +715,8 @@ final class ServiceController {
         }
         // As Update and Repair judge it: a fresh status is a fancurve to stop, and the whole stop to wait for
         let running = FancurveStatus.load(now: .now) != nil
+        // The daemon owns the root-writable directory and can unlink its ring before it stops.
+        await Self.purgePowerHistory(before: before)
         let failure = await Self.unregister()
         if let failure, await Self.read() != .notInstalled {
             AppLog.service.error("remove: the service is still registered")
@@ -720,6 +739,8 @@ final class ServiceController {
         } else {
             AppLog.service.notice("remove: done, fans and power mode back to macOS")
         }
+        let powerRing = RingFile.directory.appendingPathComponent(RingFile.powerName)
+        powerHistoryRemains = FileManager.default.fileExists(atPath: powerRing.path)
     }
 
     private func finish() async {

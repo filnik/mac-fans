@@ -9,14 +9,16 @@ protocol SettingsRows {
 extension SettingsRows {
     /// `report`: the note ends with "Report…".
     func section(
-        _ title: LocalizedStringResource, report: Bool = false, @ViewBuilder rows: () -> some View, note: () -> String = { "" }
+        _ title: LocalizedStringResource, report: Bool = false, noteDetail: AttributedString? = nil,
+        @ViewBuilder rows: () -> some View, note: () -> String = { "" }
     ) -> some View {
         let text = note()
         return VStack(alignment: .leading, spacing: 8) {
             Text(String(localized: title)).font(.ui(13, .semibold)).foregroundStyle(t.fg)
             group(rows)
             if !text.isEmpty {
-                Text(ReportLink.text(text, linked: report)).font(.ui(11)).lineSpacing(2).foregroundStyle(t.fg2)
+                let detail = noteDetail.map { AttributedString("\n") + $0 } ?? AttributedString()
+                Text(ReportLink.text(text, linked: report) + detail).font(.ui(11)).lineSpacing(2).foregroundStyle(t.fg2)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 4)
             }

@@ -16,6 +16,7 @@ private final class Registrations: @unchecked Sendable {
 }
 
 private actor WaitingRings: MonitorRings {
+    func power(in directory: URL) async -> PowerHistoryLoad { .ready([]) }
     var shortReads = 0, longReads = 0
     var pending: [CheckedContinuation<Void, Never>] = []
     func short(in directory: URL) async -> (temps: [TempRecord]?, events: [EventRecord]?) {

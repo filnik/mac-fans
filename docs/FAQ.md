@@ -263,12 +263,13 @@ screen.** ([Keep the Mac awake](guide/behaviours.md#keep-the-mac-awake)).
 ## The battery drains while the Mac is plugged in
 
 The menu bar has a small plug after the number, **Overview** says **The charger isn't enough: the battery is draining**,
-and the **Energy** tab says **Not enough: the battery drains while plugged in.** The Mac uses more than the charger
+and the **Battery** tab says **Not enough: the battery drains while plugged in.** The Mac uses more than the charger
 gives: the battery makes up the rest, so it empties slowly even while plugged in. Usual causes are a charger of too few
 watts, a cable rated for less than the charger, or a port that gives less. **Power** shows **Charger gives** against
 what the charger and the cable agreed on, for example **30 W of 30 W** while the **Mac** uses 45 W.
+**Power history** highlights the times the battery drained while plugged in.
 
-**Solution:** use a charger of at least the size **Energy › Power** names, for example **Use a charger of at least
+**Solution:** use a charger of at least the size **Battery › Power** names, for example **Use a charger of at least
 60 W, and a cable rated for it.**, and a cable rated for that power, in a port that supplies it. A MacBook's own USB-C
 charger and cable are the safe choice. Or use less: quit the app that makes the Mac work hard. The warning clears 60
 seconds after the battery stops draining. To stop the notification, turn off **Settings › General › Notifications ›
@@ -355,7 +356,8 @@ says **Fan Monitor couldn't restart itself.**, quit it with ⌘Q and open it aga
 1. **Settings › About › Remove**, and wait until the section says **Not installed**. With no note that starts
    **Removed.**, the fans and the energy mode are back with macOS. A **Removed.** note says what isn't confirmed and
    what to do: who has the fans and when to restart the Mac, or to check the energy mode
-   ([Remove](guide/service.md#remove)).
+   ([Remove](guide/service.md#remove)). If the power history remains, **Power history is still on this Mac.** points
+   to this FAQ. Step 3 deletes it.
 2. Quit Fan Monitor and move it from Applications to the Trash.
 3. To delete what stays on disk too (the service's settings, the history, the logs, the app's preferences and its own
    files):
@@ -389,9 +391,10 @@ Nothing on its own, and there are no analytics. It connects only:
 - to `updates.neednerd.dev` and GitHub Releases, to check for and download updates, once you have allowed update
   checks or pressed **Check for Updates…**. No profile of the Mac is sent;
 - to `paypal.me`, in your browser, when you press **Donate 1 €**;
-- to `github.com`, in your browser, when you press **Open GitHub Issue** in a problem report.
+- to `github.com`, in your browser, when you press **Open GitHub Issue** in a problem report or follow the cleanup
+  FAQ link after **Remove**.
 
-The service makes no network connections. Temperatures, fan speeds and process names stay on your Mac.
+The service makes no network connections. Temperatures, fan speeds, process names and power history stay on your Mac.
 
 **Solution:** for no connection at all, choose not to check in the window Sparkle shows on the first launch, and
 keep **Settings › About › Updates › Automatic updates** off.

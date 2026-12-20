@@ -44,6 +44,7 @@ This is a one-person project, and the maintainer answers in spare time.
 ```sh
 cc -DTEST -Wall -Wextra -o fancurve-test fancurve.c && ./fancurve-test   # unit tests of the control logic
 sim/run.sh                                                               # the whole daemon against a simulated Mac
+bash fuzz/run.sh replay                                                  # protocol and ring corpus under ASan/UBSan
 ```
 
 `sim/run.sh` builds the real `fancurve.c` around a fake SMC, clock, power source and `pmset`, and drives it through
@@ -82,8 +83,14 @@ launchd allows in the two plists. Last, `uninstall.sh` itself runs on a fake dis
 and `fans`. It needs no `sudo` and touches nothing outside a temporary folder; time is virtual, so a run takes well
 under a minute.
 
-The app: `cd app && swift build && swift test`. `app/scripts/preview.sh <folder>` renders every view, light and dark,
-to PNG without launching the app.
+Power history tests cover minute aggregation and record sentinels. The simulator checks real zero watts on battery,
+missing minutes during sleep, wraparound at 10,080 records, startup file replacement and desktop behaviour. It
+also checks authorized and denied power history deletion and its removal by the source uninstaller. The fuzz corpus
+includes the deletion command and power history headers and records.
+
+Run the app tests with `cd app && swift build && swift test`. The Swift tests cover the power ring reader, chart gaps,
+the battery summary and navigation. `app/scripts/preview.sh <folder>` renders every view, light and dark, to PNG
+without launching the app.
 `app/scripts/guard-list.sh 5 --any-command` lists for five seconds, without stopping anything, the processes the
 runaway-process guard would watch.
 

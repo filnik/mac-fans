@@ -354,12 +354,12 @@ struct PanelModel: Sendable, Equatable {
     var awakeBlocked = false
     /// The app's own Keep awake: what the user chose and where it stands.
     var awake = KeepAwake.Snapshot()
-    /// The charger and the Mac's power, for the Power card at the top of the Energy tab.
+    /// The charger and the Mac's power, for the Power card at the top of the Battery tab.
     var charger = Charger.Snapshot()
     /// Under the card, in keep-awake's place, when a fan fancurve drives isn't turning: which one and what it is asked for.
     var notTurning: String?
 
-    /// The one line under Overview's card, the more urgent first; it opens the Energy tab.
+    /// The one line under Overview's card, the more urgent first.
     enum StatusLine: Equatable {
         /// A fan fancurve drives stands still: the sentence.
         case fanNotTurning(String)
@@ -375,6 +375,14 @@ struct PanelModel: Sendable, Equatable {
         case holdingHot
         /// Hot, but the battery is at 20 % or less.
         case hotBlocked
+
+        var destination: PanelTab? {
+            switch self {
+            case .fanNotTurning: nil
+            case .chargerNotEnough: .battery
+            case .keepAwakeOn, .keepAwakeWaiting, .keepAwakePaused, .holdingHot, .hotBlocked: .energy
+            }
+        }
     }
 
     var statusLine: StatusLine? {

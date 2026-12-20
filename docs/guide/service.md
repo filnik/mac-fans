@@ -90,8 +90,10 @@ fans.**). The app then checks both results and tells you when something is off:
   from Login Items), when you press **Login Items…** or **Remove**, or when you close the panel.
 - **Removed. Check the energy mode in System Settings › Battery.** `fancurve` could not confirm the final mode.
 
-Remove also turns off **Open at login** in **Settings › General**. It leaves the settings, the history and the logs
-on disk, and from then on the app does not install the service by itself again. To delete everything, see the [FAQ](../FAQ.md#how-do-i-uninstall-everything).
+**Remove** turns off **Open at login** in **Settings › General**. It asks the running service to delete power history
+before it stops. If the service was stopped or could not delete the history, the **Not installed** note also says
+**Power history is still on this Mac.** and links to [the cleanup FAQ](../FAQ.md#how-do-i-uninstall-everything). The app
+keeps the other history, settings and logs, and waits for you to install the service again.
 
 ## When the service stops
 
@@ -120,7 +122,8 @@ also accepts a local build it names ([building](../BUILDING.md)). The details ar
 |---|---|---|
 | The service | inside the app; registered with macOS | yes |
 | Its settings: profiles, keep awake, energy mode | `/Library/Application Support/fancurve/settings` | no |
-| History | `/var/db/fancurve`, about 5.4 MB, fixed size | no |
+| Temperature, fan, event and process history | `/var/db/fancurve`, about 5.4 MB (6.7 MB with more than two fans), fixed size | no |
+| Power history | `/var/db/fancurve/power-1m.ring`, 322,592 bytes on supported Macs | yes, when the running service can remove it |
 | Status, for the app | `/var/run/fancurve.json` | no |
 | Logs | `/var/log/fancurve.log`, `/var/log/fancurve.err` ([logs](../LOGS.md)) | no |
 | The app's settings: language, calls, runaway processes, notices | the app's preferences, `dev.neednerd.fanmonitor` | no |

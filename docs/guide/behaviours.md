@@ -1,7 +1,7 @@
 # What Fan Monitor does on its own
 
-Calls, keeping the Mac awake, the energy mode, runaway processes, notifications, updates, donations and problem
-reports. Back to the [guide](../README.md#user-guide).
+Calls, the charger, power history, keeping the Mac awake, the energy mode, runaway processes, notifications,
+updates, donations and problem reports. Back to the [guide](../README.md#user-guide).
 
 ## Calls
 
@@ -91,9 +91,9 @@ you chose for Fan Monitor in System Settings › Notifications: **Persistent** k
 
 ## The charger
 
-The **Energy** tab, **Power**, on a Mac with a battery. Fan Monitor reads what the Mac uses, what the charger gives and
-what the battery takes or gives from the battery's own registry entry, without the fan service and without any
-permission. It shows whole watts and says one of these:
+**Battery › Power** shows what the Mac uses, what the charger gives and what the battery takes or gives. Fan Monitor
+reads whole watts from the battery's own registry entry. The live card works without the fan service or
+additional permissions.
 
 | The line says | When |
 |---|---|
@@ -106,7 +106,7 @@ permission. It shows whole watts and says one of these:
 | **Power reading unavailable.** | the Mac gave no usable numbers |
 
 When two hold at once the worse wins: **Not enough**, then **The charger is near its maximum**, then the rest. A Mac
-with no battery, or one that gives no power readings, has no Power card, no plug and no notification.
+with no battery power telemetry hides **Battery**, the plug and the notification.
 
 **Not enough** adds **Use a charger of at least 60 W, and a cable rated for it.** The size is the next standard one
 (30, 35, 45, 60, 65, 70, 96, 100 or 140 W) at or above the Mac's highest use in the last 10 minutes plus 10%; above
@@ -116,12 +116,32 @@ on, not what is printed on the box.
 While **Not enough** holds, a small plug shows in the menu bar after the number, **Overview** says **The charger
 isn't enough: the battery is draining**, and after 2 minutes of it a notification says **The charger isn't enough**
 with the real numbers: **The battery drains while the Mac is plugged in: it uses 45 W and the charger gives 30 W. Use a
-charger of at least 60 W.** It comes once each time you plug in; clicking it opens the Energy tab. **Settings ›
-General › Notifications › Notify when the charger isn't enough** turns it off; it is on by default.
+charger of at least 60 W.** It comes once each time you plug in. The notification, menu bar plug and charger line
+on **Overview** open **Battery**. **Settings › General › Notifications › Notify when the charger isn't enough**
+turns the notification off. It is on by default.
 
-It reads every 2 seconds while the Energy tab is on screen. Otherwise it reads every 30 seconds, and only while the Mac
-is plugged in, and once more whenever the power source changes. On battery with the panel closed it reads nothing.
-The charger's serial number, maker and model are never read into anything Fan Monitor keeps, logs or reports.
+The live card reads every 2 seconds while the Battery tab is on screen. Otherwise it reads every 30 seconds while
+plugged in. It also reads whenever the power source changes. Fan Monitor never keeps or shares the charger’s
+serial number, maker, model or name.
+
+## Power history
+
+**Battery › Power history** compares charger delivery (solid blue) with Mac draw (dashed grey) in watts. The second
+trace shows battery charge. **Battery** makes the charge trace larger and **Power** makes the watts trace larger.
+Amber stripes mark when the battery supplied power while the Mac was plugged in. Green marks charging.
+
+Point at the chart to see the time, the charger's watts, the Mac's watts, battery charge and signed battery watts.
+Positive battery watts mean charging and negative watts mean the battery supplied power. The charger line reads
+0 W on battery. **Now** shows the latest recorded sample when the pointer leaves the chart. Missing readings leave
+gaps, including while the Mac sleeps. Drain and recovery calculations use contiguous readings. The change from
+first to last compares the endpoints, and **pp** means percentage points.
+
+The fan service samples about every 10 seconds while the Mac is awake. It skips Power Nap. Each minute it stores
+average charger watts, Mac watts and signed battery watts, plus the latest battery percentage, plug state and
+negotiated charger rating. If the plug state changes during a minute, the average uses readings from the last
+state. The service keeps 10,080 readings in a fixed-size file, enough for seven days of continuous recording.
+History starts when the service starts recording and stays on your Mac. The **Power** card shows live
+readings even while history is empty or unavailable. Choose **Retry** if the chart says **Power history unavailable.**
 
 ## Keep the Mac awake
 

@@ -260,9 +260,9 @@ static uint32_t fz_hash(const uint8_t *d, size_t n) {
 }
 // Everything a command may change, as one number.
 static uint32_t state_hash(void) {
-  struct { Settings set; int man, pct, quiet, dark; double until; int dev[6]; } v;
+  struct { Settings set; int man, pct, quiet, dark, power_paused; double until; int dev[6]; } v;
   memset(&v, 0, sizeof v);
-  v.set = settings; v.man = manual.active; v.pct = manual.percent; v.quiet = quiet.active; v.dark = dark_wake; v.until = take.until;
+  v.set = settings; v.man = manual.active; v.pct = manual.percent; v.quiet = quiet.active; v.dark = dark_wake; v.until = take.until; v.power_paused = power_paused_until != 0;
 #ifdef DEV_PROBES
   // the dev build's switches, without the times and the uid, which differ between root and the app
   int d[6] = {dev.lease_until > 0, dev.test, dev.refuse, dev.real, dev.sleep.first != 0, dev.sleep.heat};
@@ -274,6 +274,7 @@ static uint32_t state_hash(void) {
 // which a valid command is refused: bit 0 max cooling, bit 1 no fans, bit 2 power mode unknown, bit 4 a Mac without
 // High Power (only lowpowermode: energy-mode 2 is refused). Otherwise the last read found powermode on both sources.
 static void fz_reset(unsigned variant) {
+  power_paused_until = 0;
   for (int i = 0; i < NCLIENTS; i++) {
     if (clients[i].fd >= FZ_FD0) free(clients[i].out);
     memset(&clients[i], 0, sizeof clients[i]);
@@ -431,6 +432,7 @@ static void canonical(const Command *c, char *out, size_t n) {
   case CMD_KEEP_AWAKE: snprintf(out, n, "keep-awake %s", c->on ? "on" : "off"); break;
   case CMD_PROCS: snprintf(out, n, "procs"); break;
   case CMD_QUIET: if (c->seconds) snprintf(out, n, "quiet %d", c->seconds); else snprintf(out, n, "quiet off"); break;
+  case CMD_PURGE_POWER: snprintf(out, n, "purge-power-history"); break;
   case CMD_ENERGY: snprintf(out, n, "energy-mode %s %d", src[c->source], c->mode); break;
 #ifdef DEV_PROBES
   case CMD_DEV: {
@@ -883,8 +885,12 @@ static void t_text(const uint8_t *d, size_t n) {
 // --- ring -------------------------------------------------------------------------------------------------------
 // A history file as found on disk at start: it may be from another version, cut short, or not ours at all.
 static void t_ring(const uint8_t *d, size_t n) {
-  static const struct { const char *magic; uint32_t rec; } kind[] = {{"FT5S", TEMP_REC}, {"FTEV", EVENT_REC}, {"FTP1", PROCS_REC}};
-  unsigned k = n >= 4 && !memcmp(d, "FTEV", 4) ? 1 : n >= 4 && !memcmp(d, "FTP1", 4) ? 2 : n >= 4 && !memcmp(d, "FT5S", 4) ? 0 : (unsigned)(n % 3);
+  static const struct { const char *magic; uint32_t rec; } kind[] = {
+    {"FT5S", TEMP_REC}, {"FTEV", EVENT_REC}, {"FTP1", PROCS_REC}, {"FP1M", POWER_REC}
+  };
+  unsigned k = (unsigned)(n % (sizeof kind / sizeof *kind));
+  for (unsigned i = 0; n >= 4 && i < sizeof kind / sizeof *kind; i++)
+    if (!memcmp(d, kind[i].magic, 4)) { k = i; break; }
   Ring r = {"fuzz.ring", kind[k].magic, kind[k].rec, 24, 0, 0, -1, 0};
   uint32_t next = 0, count = 0;
   if (n >= RING_HEADER && ring_header_parse(d, r.magic, r.rec, r.cap, &next, &count) == 0 && (next >= r.cap || count > r.cap))
@@ -902,6 +908,10 @@ static void t_ring(const uint8_t *d, size_t n) {
   if (r.fd < 0) fz_fail("a ring file that cannot be opened");
   for (int i = 0; i < 3; i++) {
     uint8_t rec[PROCS_REC]; memset(rec, 0x5a, sizeof rec);
+    if (r.rec == POWER_REC) {
+      PowerReading v = power_values(0, 12, -12, NAN, 80, 0);
+      power_pack(rec, 1800000000 + i * 60, &v);
+    }
     ring_append(&r, rec);
   }
   struct stat sb; uint8_t h[RING_HEADER];
@@ -920,7 +930,7 @@ const char *const fz_dict[] = {
   "AC Power:\n", "Battery Power:\n", " powermode ", " lowpowermode ", "profile_ac=", "profile_battery=", "keep_awake=", "saved_powermode_ac=",
   "saved_powermode_battery=", "user_powermode_ac=", "user_powermode_battery=", "-1", "=", "java", "\t", "|",
   "GradleDaemon", "KotlinCompileDaemon", "/.local/share/claude/versions/", "2.1.334", "\"", "\\", "\x7f", "\xc3\xa8", "\xff", "\xed\xa0\x80",
-  "FT5S", "FTEV", "FTP1", "\x01", "\x18", "response ", "challenge ", "0123456789abcdef", NULL};
+  "FT5S", "FTEV", "FTP1", "FP1M", "purge-power-history", "\x01", "\x18", "response ", "challenge ", "0123456789abcdef", NULL};
 
 void fz_init(const char *dir) {
   if (chdir(dir)) { perror(dir); exit(2); }
