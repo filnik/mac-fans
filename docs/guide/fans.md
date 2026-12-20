@@ -153,9 +153,11 @@ them to macOS.**
 - **Before sleep**, at the first warning, `fancurve` hands the fans back to Apple. If the Mac goes from Power
   Nap (DarkWake) to sleep, a second notification (`IOPMConnection`) lets `fancurve` hand them back before the
   CPU powers down.
-- **During Power Nap**, macOS can keep the fans quiet under load with the display off. If the Mac stays in DarkWake
-  on the power adapter and a `PreventSystemSleep` assertion is active, `fancurve` resumes control about
-  10 seconds after the warning. Without confirmation it waits up to 60 seconds. A full wake ends the wait.
+- **During Power Nap**, macOS can keep the fans quiet under load with the display off. After a CPU power-down
+  warning, `fancurve` resumes control when macOS reports that the CPU is back, even after a very brief sleep.
+  If the Mac stays in DarkWake on the power adapter with a `PreventSystemSleep` assertion active, `fancurve`
+  resumes control about 10 seconds after the sleep warning. The clocks can detect sleep without a callback.
+  Without confirmation the fallback is 60 seconds. A full wake ends the wait.
 - **If neither warning arrives**, the fans can keep their last speed during sleep.
   On waking, `fancurve` detects the sleep by comparing two system clocks and starts measuring again. It keeps
   **Max cooling** or full speed for unreadable sensors until a new reading clears the condition.

@@ -530,7 +530,7 @@ int merge_keys(const uint32_t *old, int nold, const uint32_t *found, int nfound,
 typedef struct { int active, percent; double until, until_wall; } Manual;
 enum { ACT_APPLE, ACT_CURVE, ACT_MAX, ACT_MANUAL };
 // Events, in PROTOCOL.md order: the number ends up in events.ring. A wake with argument WAKE_NO_SLEEP closes a
-// sleep that was announced and never came.
+// sleep notice for which no sleep was observed.
 enum { WAKE_NO_SLEEP = 1 };
 enum { EV_NONE = -1, EV_PROFILE, EV_MANUAL_ON, EV_MANUAL_OFF, EV_MANUAL_OFF_MAX, EV_MAX_ON, EV_MAX_OFF, EV_SLEEP,
        EV_WAKE, EV_QUIET_ON, EV_QUIET_OFF, NEVENTS };
@@ -2377,6 +2377,7 @@ static void test_lid(void) {
 static void test_sleep_clocks(void) {
   SleepClock before = {200, 100};
   assert(!sleep_gap(before, (SleepClock){600, 500}));
+  assert(!sleep_gap(before, (SleepClock){201.328, 101}));
   assert(!sleep_gap(before, (SleepClock){201.5, 101}));
   assert(sleep_gap(before, (SleepClock){202, 101}) == 1);
   assert(sleep_gap(before, (SleepClock){315, 105}) == 110);
@@ -5547,12 +5548,17 @@ static void connection_failure(const char *where) {
   connection_warning(where);
 }
 
-// Every sleep, even one too short for the old 30 s reading-gap rule. Called by the cycle
-// and before a full wake or another sleep can hide a gap.
-static int check_sleep(void) {
+static double take_sleep_gap(void) {
   SleepClock now = sleep_clock();
   double slept = sleep_gap(last_clock, now);
   last_clock = now;
+  return slept;
+}
+
+// Every sleep, even one too short for the old 30 s reading-gap rule. Called by the cycle
+// and before a wake or another sleep can hide a gap.
+static int check_sleep(void) {
+  double slept = take_sleep_gap();
   if (!slept) return 0;
   if (!asleep) {
     // Drop stale targets, but keep a safety maximum until a fresh reading clears it.
@@ -5609,6 +5615,14 @@ static void on_capabilities(void *ref, PowerConnection connection, uint32_t toke
   // No deferral or veto. powerd expects a reply for CPU loss; a zero token is a no-op in IOKit.
   if (IOPMConnectionAcknowledgeEvent(connection, token) != kIOReturnSuccess) connection_failure("acknowledgement");
   publish_sleep(ok);
+  // Only a matching CPU-on notice ends this wait here. The clocks measure any sleep.
+  if ((caps & PM_CPU) && asleep && cpu_off && !connection_failed) {
+    double slept = take_sleep_gap();
+    int video = caps & PM_VIDEO;
+    logf_("CPU back after %.0f s: resuming (video %s)", slept, video ? "on" : "off");
+    resumed(1, !slept);
+    dark_wake = !video;
+  }
   pthread_mutex_unlock(&smc_lock);
 }
 

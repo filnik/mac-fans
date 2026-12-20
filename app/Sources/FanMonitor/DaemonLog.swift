@@ -100,6 +100,7 @@ enum DaemonLog {
         ("the Mac is going to sleep: could NOT give all the fans back to Apple", []),
         ("full wake: System Capabilities %s at the notification", [capabilities]),
         ("full wake (control had already resumed): System Capabilities %s at the notification", [capabilities]),
+        ("CPU back after %.0f s: resuming (video %s)", ["on|off"]),
         ("woke after %.0f s of sleep: Power Nap rules until the full wake (System Capabilities %s)", [capabilities]),
         ("the announced sleep did not arrive: Power Nap rules until the full wake (System Capabilities %s)", [capabilities]),
         ("IOPMConnection %s failed: relying on legacy sleep notifications and clocks", [

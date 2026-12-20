@@ -302,8 +302,9 @@ it end by itself, choose a time instead of **Until I turn it off**
 
 During Power Nap (DarkWake), Fan Monitor runs the fans if the chip is hot. If the Mac stays in DarkWake on
 the power adapter with `PreventSystemSleep` active, control resumes about 10 seconds after the sleep warning.
-When macOS signals that the CPU will power down, `fancurve` hands the fans back to Apple. If macOS sends no
-warning, the service detects the sleep from the system clocks on waking and starts measuring again.
+When macOS signals that the CPU will power down, `fancurve` hands the fans back to Apple and resumes control
+when macOS reports that the CPU is back. If macOS sends no warning, the service detects the sleep from the
+system clocks on waking and starts measuring again.
 
 **Solution:** leave **Energy › Keep the Mac awake while it's hot** on to prevent idle sleep while the chip is hot.
 Closing the lid can still put the Mac to sleep. See [Sleep, Power Nap and wake](guide/fans.md#sleep-power-nap-and-wake).

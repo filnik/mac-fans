@@ -147,6 +147,8 @@ for the menu bar app.
 
 - `the Mac is going to sleep: fans to Apple` reports a handback. It can come from the usual sleep warning
   or from powerd reporting CPU power loss during DarkWake. Two warnings for one transition give one line.
+- `CPU back after N s: resuming (video on|off)` reports a return from a CPU-loss warning. The daemon
+  uses the measured sleep gap, rounded to seconds, or 0 if no sleep was observed. Video off means DarkWake.
 - `PreventSystemSleep on AC: resuming in DarkWake after 10 s (System Capabilities 9)` means the CPU stayed
   awake, video went off and an assertion was still in force at the check. The elapsed time can vary by a cycle.
   Without confirmation, `the announced sleep did not arrive` still marks the 60 s fallback.

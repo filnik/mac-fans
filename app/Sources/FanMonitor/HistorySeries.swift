@@ -327,8 +327,7 @@ struct HistorySeries: Sendable, Equatable {
         return HistoryPoint(time: from.addingTimeInterval(to.timeIntervalSince(from) / 2), from: from, to: to, isGap: true)
     }
 
-    /// Each `sleep` event up to the next `wake`, clipped to the range. A `wake` with arg 1 closes a sleep macOS
-    /// announced and never went through with: that span was not a sleep.
+    /// Each `sleep` event up to the next `wake`, clipped to the range. A `wake` with arg 1 ("no sleep observed") omits the span.
     static func sleepSpans(_ events: [EventRecord], start: Date, end: Date) -> [TimeSpan] {
         var spans: [TimeSpan] = []
         var asleep: Double?

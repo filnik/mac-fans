@@ -3622,6 +3622,7 @@ static void test_dark_sleep(pthread_t th, int m4) {
   CHECK(tg(0) == 5777 && tg(1) == (m4 ? 6100 : 5777) && (!m4 || ftst() == 1));
 
   // The holder dies. No legacy WillSleep. Both fans must be Apple's BEFORE the ack.
+  // Drop the CPU-on callback: the clock gap must recover control on its own.
   sim_pss = 0;
   capability(17, 0);
   CHECK(sim_ack_safe && has("\"state\":\"asleep\"") && !sim_assertions);
@@ -3671,8 +3672,13 @@ static void test_dark_sleep(pthread_t th, int m4) {
   capability(19, 0); wait_s(5);
   CHECK(sim_ack_safe && sim_smc_writes == writes && has("\"state\":\"asleep\"") && sim_pss_reads == 1);
   CHECK(logged("the Mac is going to sleep:") == 3);
-  sim_slept += 2; wait_s(2);
-  CHECK(has("\"dark\":true") && logged("woke after 2 s") == 1);
+  int gaps = logged("an unannounced sleep");
+  sim_slept += 2;
+  capability(0, 0x19); wait_s(2);
+  CHECK(has("\"dark\":true") && logged("CPU back after 2 s: resuming (video off)") == 1 &&
+        logged("woke after 2 s") == 0 && logged("an unannounced sleep") == gaps);
+  wait_s(8);
+  CHECK(sim_fan_manual(0) && sim_fan_manual(1) && (!m4 || ftst() == 1));
 
   // Without a current assertion or on battery, even a dark target alone is insufficient.
   for (int i = 0; i < 3; i++) {
@@ -3687,7 +3693,8 @@ static void test_dark_sleep(pthread_t th, int m4) {
     CHECK(has("\"state\":\"asleep\"") && logged("resuming in DarkWake") == 1);
   }
   CHECK(sim_pss_reads == 3 && !sim_stray && !sim_order_bad);
-  // CPU loss can be first. Even a late dark notification cannot override the park.
+  // CPU loss can be first. This used to expect the park to survive a late dark
+  // target. A fresh CPU-on after CPU loss now ends it, even below the clock threshold.
   sim_battery = 0;
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
   sim_temp = 107; wait_s(24);
@@ -3697,14 +3704,101 @@ static void test_dark_sleep(pthread_t th, int m4) {
   CHECK(m4 ? ftst() == 1 && MD(0) == 1 && MD(1) == 1 && tg(0) == 5777 && tg(1) == 6100 &&
              has("\"fans_by\":\"max_held\"") : sim_ack_safe);
   sim_ftst_stuck = 0;
+  vt_sync();
   on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
-  capability(0, 0x19); wait_s(12);
+  wait_s(2);
   CHECK(!sim_fan_manual(0) && !sim_fan_manual(1) && (!m4 || !ftst()) && has("\"state\":\"asleep\""));
-  CHECK(sim_pss_reads == 3 && !sim_order_bad);
+  unsigned sleep_seq = ev_seq;
+  sim_pss = 0;
+  sim_slept += 0.328;
+  capability(0, 0x19); wait_s(8);
+  CHECK(ev_seq == sleep_seq + 1 && ev_type == EV_WAKE && has("\"state\":\"running\"") && has("\"dark\":true"));
+  CHECK(sim_fan_manual(0) && sim_fan_manual(1) && tg(0) == 5777 && tg(1) == (m4 ? 6100 : 5777));
+  CHECK(sim_pss_reads == 3 && !sim_order_bad && logged("CPU back after 0 s: resuming (video off)") == 1);
+
+  // Initial or repeated CPU-on notices without a CPU-off wait do not transition or hand back.
+  unsigned wake_seq = ev_seq;
+  int returns = logged("CPU back after ");
+  writes = sim_smc_writes;
+  capability(0, 0x19);
+  capability(0, 0x1b);
+  CHECK(ev_seq == wake_seq && dark_wake && sim_smc_writes == writes);
+  CHECK(logged("CPU back after ") == returns);
+
+  // After that return, the next real sleep is announced only through WillSleep.
+  int legacy_acks = sim_sleep_allowed, cpu_acks = sim_acks;
+  on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+  CHECK(sim_sleep_allowed == legacy_acks + 1 && sim_acks == cpu_acks &&
+        ev_seq == wake_seq + 1 && ev_type == EV_SLEEP && has("\"state\":\"asleep\""));
+  CHECK(m4 ? !ftst() && MD(0) == 3 && MD(1) == 3 : !md(0) && !md(1));
+  sim_slept += 4; wait_s(8);
+  CHECK(ev_seq == wake_seq + 2 && ev_type == EV_WAKE && logged("woke after 4 s of sleep") == 1);
+  CHECK(has("\"dark\":true") && sim_fan_manual(0) && sim_fan_manual(1) && (!m4 || ftst() == 1));
+
+  // Abort before sleeping, once returning to DarkWake and once returning to full wake.
+  for (int full = 0; full < 2; full++) {
+    capability(24 + full, 0);
+    CHECK(sim_ack_safe && has("\"state\":\"asleep\""));
+    sleep_seq = ev_seq;
+    sim_caps = full ? 15 : 9;
+    capability(0, full ? 0x1b : 0x19); wait_s(8);
+    CHECK(ev_seq == sleep_seq + 1 && ev_type == EV_WAKE && has("\"state\":\"running\""));
+    CHECK(has(full ? "\"dark\":false" : "\"dark\":true") && sim_fan_manual(0) && sim_fan_manual(1) && (!m4 || ftst() == 1));
+    CHECK(logged("CPU back after ") == returns + full + 1);
+  }
+
+  // After a real gap, either full-wake notice can be first. Only the first resumes.
+  for (int legacy_first = 0; legacy_first < 2; legacy_first++) {
+    capability(26 + legacy_first, 0);
+    CHECK(sim_ack_safe && has("\"state\":\"asleep\""));
+    sleep_seq = ev_seq;
+    const char *legacy_log = legacy_first ? "full wake: System Capabilities" : "full wake (control had already resumed)";
+    int legacy_wakes = logged(legacy_log);
+    int cpu_wakes = logged("CPU back after 3 s: resuming (video on)");
+    sim_caps = 15; sim_slept += 3;
+    if (legacy_first) on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+    else capability(0, 0x1b);
+    CHECK(ev_seq == sleep_seq + 1 && ev_type == EV_WAKE && !dark_wake);
+    if (legacy_first) capability(0, 0x1b);
+    else on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+    wait_s(8);
+    CHECK(ev_seq == sleep_seq + 1 && has("\"state\":\"running\"") && has("\"dark\":false"));
+    CHECK(logged(legacy_log) == legacy_wakes + 1 && logged("CPU back after 3 s: resuming (video on)") == cpu_wakes + !legacy_first);
+    CHECK(sim_fan_manual(0) && sim_fan_manual(1) && (!m4 || ftst() == 1));
+  }
+
+  // Close the lid again and stay in DarkWake without CPU loss. This gets a fresh 10 s check.
+  sim_caps = 9; sim_clamshell = 1; sim_pss = 1;
+  on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+  capability(0, 0x19); wait_s(9.9);
+  CHECK(has("\"state\":\"asleep\"") && sim_pss_reads == 3);
+  wait_s(1.2);
+  CHECK(has("\"dark\":true") && has("\"state\":\"running\"") && sim_pss_reads == 4);
+  wait_s(7);
+  CHECK(sim_fan_manual(0) && sim_fan_manual(1) && (!m4 || ftst() == 1));
+
+  // The event records a clock-confirmed sleep separately from the short and aborted returns.
+  uint32_t next, count;
+  uint8_t *b = load_ring("events.ring", "FTEV", EVENT_REC, 4096, &next, &count);
+  int observed = 0, unobserved = 0;
+  for (uint32_t i = 0; b && i < count; i++) {
+    int pair = ev_type_arg(b, i);
+    observed += pair == EV_WAKE * 256;
+    unobserved += pair == EV_WAKE * 256 + WAKE_NO_SLEEP;
+  }
+  CHECK(observed == 8 && unobserved == 5);
+  free(b);
   sim_ack_error = 1;
   capability(21, 0); capability(22, 0);
+  sim_ack_error = 0;
+  capability(0, 0x19); wait_s(12);
   CHECK(logged("IOPMConnection acknowledgement failed") == 1);
+  CHECK(has("\"state\":\"asleep\"") && sim_pss_reads == 4);
   term(th);
+  if (m4) {
+    printf("sleep-dark-m4: longest time with Ftst at 1 and a fan on automatic %.3f s\n", sim_unmanaged_max);
+    CHECK(sim_unmanaged_max < 1 && !sim_order_bad && !sim_stray);
+  }
 }
 
 static void cpu_off_during_query(void) {

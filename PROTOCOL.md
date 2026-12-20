@@ -186,16 +186,19 @@ Curves (average temperature → rpm of a fan whose maximum is 5777 rpm, see Each
     If no warning arrived, the first cycle or full-wake callback returns stale targets to Apple, except
     that a safety maximum stays in force without interrupting manual control or restarting the `Ftst` unlock.
     The log says `an unannounced sleep of N s`. This recovery cannot undo time in manual during sleep.
-  - If the clocks show no sleep, the first cycle at or after 10 s checks for DarkWake once. It takes control
-    again if powerd reported CPU on with video off, the Mac is on AC, `System Capabilities` reads 9 and
-    `PreventSystemSleep` is active. The daemon only reads that assertion. Neither the lid nor
+  - A fresh CPU-on notification after a CPU-loss warning ends that wait, even if the clocks saw no sleep.
+    The next cycle applies full-wake rules if video is on and Power Nap rules otherwise.
+  - While waiting after `WillSleep` with no CPU-loss warning or clock gap, the first cycle at or after 10 s checks
+    for DarkWake once. It takes control again if powerd reported CPU on with video off, the Mac is on AC,
+    `System Capabilities` reads 9 and `PreventSystemSleep` is active. The daemon only reads that assertion. Neither the lid nor
     `AppleClamshellCausesSleep` decides this. The assertion query leaves the power callbacks free to run.
     A CPU-loss warning cancels the check and starts a fresh wait. A full wake ends either wait at once.
   - Otherwise the fallback is 60 s awake after the warning. The optional listener logs its first failure
     per run. A missing dark notification rules out the 10 s resume for this wait only. Setup or acknowledgement
     failure disables early resume until the daemon restarts.
-- **Power Nap (DarkWake).** After a wake detected by the clocks or a resume without sleep, until macOS
-  announces the full wake, the status has `"dark": true` and the following rules apply.
+- **Power Nap (DarkWake).** A wake detected by the clocks, a CPU-on return with video off, or a resume after
+  the 10 s check or 60 s fallback sets `"dark": true`. The following rules apply until the full wake or an
+  accepted command.
   - the Apple profile runs the `moderate` curve with all its safety rules (max cooling, failed readings →
     max). DarkWake is where macOS keeps the fans quiet under load. The status then shows what is running:
     `reason: "curve"` (or `sensors` / `emergency`), `curve` = the moderate curve, `level` and `target_rpm` from it,
@@ -811,8 +814,9 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
 - `event`: the last event; `seq` increases by one per event (0 = none yet: then `type` is `""` and `time` 0). The
   app notifies once per new `seq` of type `manual_off_max_cooling`. Other types: `profile`, `manual_on`,
   `manual_off`, `max_cooling_on`, `max_cooling_off`, `sleep`, `wake`, `quiet_on`, `quiet_off`.
-  - `wake` follows every `sleep`. A resume after the 10 s check or the 60 s timeout sets the `wake` arg in
-    `events.ring` to 1 (no sleep observed). A sleep found only by the clocks has no known start time.
+  - `wake` follows every `sleep`. A CPU-on return without a measurable clock gap, a resume after the 10 s check
+    or the 60 s timeout sets the `wake` arg in `events.ring` to 1 (no sleep observed).
+    A sleep found only by the clocks has no known start time.
     It leaves a gap in temperature history and a log line, with no synthetic event pair.
   - Order: every event is written to `events.ring` before the status file that shows it. When `seq` jumps by more
     than one, the missing events are in the ring.
@@ -873,7 +877,7 @@ records with `time == 0` or times out of order (a record caught mid-write).
 - `events.ring`, magic `FTEV`, 4,096 records of 16 bytes: `double time`, `uint32 seq`, `uint16 type`
   (0 profile, 1 manual_on, 2 manual_off, 3 manual_off_max_cooling, 4 max_cooling_on, 5 max_cooling_off, 6 sleep,
   7 wake, 8 quiet_on, 9 quiet_off), `uint16 arg` (profile index for 0, percent for 1, 1 for a 9 whose lease ran
-  out, 1 for a 7 whose sleep never came).
+  out, 1 for a 7 with no sleep observed).
 - `procs-1m.ring`, magic `FTP1`, 10,080 records, one per minute. Record, 400 bytes: `double time`,
   `float other_watts` (everything outside the top 8), `float total_watts`, then 8 entries of 48 bytes:
   `char name[32]` (NUL-terminated: process name, plus " (hint)" when there is one; short-lived processes with the

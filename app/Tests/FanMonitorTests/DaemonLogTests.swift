@@ -339,6 +339,9 @@ struct DaemonLogTests {
         let gap = stamp + "an unannounced sleep of 110 s: restarting fan control"
         #expect(DaemonLog.isKnown(gap) && DaemonLog.isKnown(gap + " (handback failed)"))
         #expect(DaemonLog.isKnown(stamp + "PreventSystemSleep on AC: resuming in DarkWake after 10 s (System Capabilities 9)"))
+        let returns = [stamp + "CPU back after 0 s: resuming (video off)", stamp + "CPU back after 3 s: resuming (video on)"]
+        #expect(DaemonLog.reportable(returns) == returns)
+        #expect(!DaemonLog.isKnown(stamp + "CPU back after 3 s: resuming (video alice)"))
         #expect(!DaemonLog.isKnown(gap + " (alice)"))
         #expect(!DaemonLog.isKnown(stamp + "IOPMConnection alice failed: relying on legacy sleep notifications and clocks"))
     }

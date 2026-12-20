@@ -17,7 +17,8 @@
 # ("pm-timeout"), the faults of Ftst and of single fans ("ftst",
 # "stuck2", "restart", "m5x"), the power mode across a restart ("release", "release2"), the slowest stop ("stop10",
 # compared with ExitTimeOut in the two plists), DarkWake and sleep with and without powerd notifications
-# ("sleep-dark", "sleep-dark-m4", "sleep-fallback", "sleep-silent"), a start inside a DarkWake ("wake-start", "wake-unsure"), a restart after
+# ("sleep-dark", "sleep-dark-m4", "sleep-fallback", "sleep-silent"), including CPU-on returns after a short sleep or
+# an aborted sleep, a start inside a DarkWake ("wake-start", "wake-unsure"), a restart after
 # the user changed the power mode during a call ("energy-crash", and "energy-crash-call" with the call renewed before the first read), a day of use and a day of faults against the log's
 # budget ("day", "day-faults"), the caps of fancurve.err and fancurve.log ("errcap", "logcap"), a fan taken back while it
 # coasts after a stop that reads 0 rpm, on the 16" M1 Pro of 9 Dec 2026 and on the M4 laptop with Ftst ("stall",

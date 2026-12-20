@@ -36,7 +36,7 @@ the Trash (with Homebrew, `brew uninstall --cask fan-monitor`); [to remove every
   as on every Mac, the others spread below it, and every level faster on a faster fan.
 - **Power Nap covered.** macOS keeps the fans quiet when the Mac wakes for Power Nap, even under load. Fan Monitor
   runs them there too and [hands them back to Apple](docs/guide/fans.md#sleep-power-nap-and-wake) when macOS
-  signals that the CPU is about to sleep.
+  signals that the CPU is about to sleep. The service resumes control when macOS reports that the CPU is back.
 - **When in doubt, louder.** **Max cooling** at 105 °C, full speed when the sensors stop answering, and the fans back
   to Apple before sleep and whenever [the service](docs/guide/service.md) stops.
 - **A profile and an energy mode per power source**: one for the power adapter, one for the battery. The energy mode
