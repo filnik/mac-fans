@@ -145,6 +145,9 @@ restore_power_modes() {
     # Old profile snapshots are superseded by the choice migrated by fancurve.
     case "$(sed -n "s/^profile_${src}=//p" "$1" 2>/dev/null | tail -1)" in low-power|high-power) saved=;; esac
     pending=$(sed -n "s/^pending_powermode_${src}=//p" "$1" 2>/dev/null | tail -1)
+    if [ "$src" = ac ] && [ -z "$saved" ]; then
+      saved=$(sed -n 's/^lid_saved_powermode_ac=\([0-2]\)$/\1/p' "$1" 2>/dev/null | tail -1)
+    fi
     [ -n "$saved" ] || [ "$pending" = 1 ] || continue
     # The key this source has, read once. No High Power here (only lowpowermode): a 2 is Automatic, the nearest mode,
     # as fancurve plans it (fit_mode).

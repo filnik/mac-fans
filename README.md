@@ -47,6 +47,9 @@ the Trash (with Homebrew, `brew uninstall --cask fan-monitor`); [to remove every
 - **Keep awake**: the Mac stays awake for 15 minutes, 1 or 2 hours, or until you turn it off, with a cup in the menu
   bar and no fan service needed. **Keep the Mac awake while it's hot**, 7 days of **history**, the
   **processes** that used the power, and **runaway processes** stopped if you want.
+- **Stay awake on power** keeps a fan-equipped MacBook awake with the lid closed and a power adapter connected.
+  Fan Monitor can lower power, put the Mac to sleep or shut it down to protect it.
+  See [Lid closed and safeguards](docs/guide/behaviours.md#lid-closed-and-safeguards).
 - **Battery** shows what the Mac uses and what the charger gives, with a plug in the menu bar and a notification
   when the battery drains while plugged in. **Power history** shows up to 7 days of charger power, Mac draw and
   battery charge.

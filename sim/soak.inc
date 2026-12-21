@@ -52,6 +52,18 @@ static void soak_daemon(pthread_t th, int rounds) {
     sim_proc(0, "compiler", 4); wait_s(12);
     CHECK(strstr(ask("procs"), "compiler") != NULL);
     sim_proc(0, "compiler", -1); wait_s(12);
+    sim_peer = 0;
+    CHECK(!strcmp(ask("lid-awake ac 90 0"), "ok\n"));
+    wait_s(12);
+    CHECK(lid_assertion);
+    phase4_lid(1);
+    CHECK(lid_state.regime);
+    CHECK(!strcmp(ask("lid-awake off"), "ok\n"));
+    wait_s(7);
+    CHECK(!lid_assertion && lid_state.level == LID_L2);
+    phase4_lid(0);
+    sim_peer = getuid();
+    wait_s(7);
     CHECK(pm.pid == 0);
     siginfo_t exited;
     CHECK(waitid(P_ALL, 0, &exited, WEXITED | WNOHANG | WNOWAIT) == -1 && errno == ECHILD);

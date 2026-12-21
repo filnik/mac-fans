@@ -355,6 +355,10 @@ enum DiagnosticReport {
             "energy_override": .object(["ac": override, "battery": override]),
             "keep_awake_blocked": .code, "energy_mode_pending": modes,
             "battery_temp": .number, "lid": .object(["closed": .flag, "causes_sleep": .flag, "sleep_disabled": .flag]),
+            "lid_awake": .object(["enabled": .flag, "armed": .flag, "regime": .flag, "level": .number, "latched": .flag,
+                                  "threshold": .number, "trip": .object(["reason": .code, "time": .number]), "blocked": .code,
+                                  "slept_at": .number, "slept_for_heat": .flag]),
+            "last_shutdown": .object(["time": .number, "reason": .code]),
             "service": .object(["version": .text(DaemonLog.version), "build": .number]),
             "event": .object(["seq": .number, "type": .code, "time": .number]),
         ]

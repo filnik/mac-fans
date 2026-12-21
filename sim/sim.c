@@ -14,6 +14,7 @@
 #include <IOKit/pwr_mgt/IOPMLib.h>
 #include <SystemConfiguration/SCDynamicStoreCopySpecific.h>
 #include <dispatch/dispatch.h>
+#include <bsm/libbsm.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <libproc.h>
@@ -42,6 +43,8 @@
 
 enum { SPEED = 20 };
 static volatile float sim_temp = 50;
+static volatile int sim_shutdowns, sim_lid_full_rpm, sim_shutdown_faults;
+static double sim_shutdown_at[4];
 static volatile int sim_fail, sim_battery, sim_assertions, sim_smc_writes;
 // Set before a stop: the fan writes from then on, and how many came after the log said who stopped the daemon.
 static volatile int sim_stop_watch, sim_stop_writes, sim_stop_late;
@@ -444,6 +447,7 @@ static IOReturn sim_status(CFDictionaryRef *out) {
 #define IOServiceClose(x) (void)0
 #define geteuid() 0
 #define getpeereid sim_getpeereid
+#define audit_token_to_euid(token) ((void)(token), sim_peer)
 #define PEER_SIGNED(t) sim_signed(t)
 #define LOG_PATH RUN_DIR "/fancurve.log"
 #define ERR_PATH RUN_DIR "/fancurve.err"
@@ -465,7 +469,7 @@ static IOReturn sim_status(CFDictionaryRef *out) {
 #define proc_pid_rusage sim_rusage
 #define proc_pidinfo sim_pidinfo
 #define IOPMAssertionCreateWithName(a, b, c, d) (sim_assertions++, *(d) = 7, kIOReturnSuccess)
-#define IOPMAssertionRelease(id) (void)(sim_assertions--)
+#define IOPMAssertionRelease(id) (sim_assertions--, kIOReturnSuccess)
 #define IORegisterForSystemPower(a, b, c, d) (sim_power_unavailable ? 0 : 1)
 // This fake port does not need to retain the queue. Its creator must still relinquish ownership.
 static dispatch_semaphore_t queue_released;
@@ -560,6 +564,20 @@ static int sim_usleep(useconds_t us) {
 // One hung write (pm_hang_write): we wait for the fake to take the mark, so exactly that write hangs.
 static int sim_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *at,
                      char *const argv[], char *const envp[]) {
+  // Every shutdown in sim is a real short-lived child, with an inert executable and the production file actions.
+  if (!strcmp(path, "/sbin/shutdown")) {
+    if (strcmp(argv[0], path) || strcmp(argv[1], "-h") || strcmp(argv[2], "now") || argv[3] || envp[0]) return EINVAL;
+    int attempt = sim_shutdowns++;
+    if (attempt < 4) sim_shutdown_at[attempt] = mono();
+    if (sim_shutdown_faults && attempt == 0) return EAGAIN;
+    if (sim_shutdown_faults && attempt == 2) {
+      char *args[] = {"/bin/cat", RUN_DIR "/shutdown-hold", NULL};
+      return posix_spawn(pid, args[0], fa, at, args, envp);
+    }
+    char *args[] = {sim_shutdown_faults && attempt == 1 ? "/usr/bin/false" : "/usr/bin/true", NULL};
+    return posix_spawn(pid, args[0], fa, at, args, envp);
+  }
+  if (strcmp(path, PMSET)) return EPERM;
   int hung_write = strcmp(argv[1], "-g") && access(RUN_DIR "/pm_hang_write", F_OK) == 0;
   int rc = posix_spawn(pid, path, fa, at, argv, envp);
   for (int i = 0; !rc && hung_write && i < 20000 && access(RUN_DIR "/pm_hang_write", F_OK) == 0; i++) usleep(500);
@@ -703,6 +721,11 @@ static int sim_smc_keys(const void *vin, void *vout) {
     }
     if (!strcmp(k->name, "#KEY")) { out->bytes[3] = (uint8_t)NKEYS; return 0; }
     if (!strcmp(k->name, "FNum") && sim_fans > 0) { out->bytes[0] = (uint8_t)sim_fans; return 0; }
+    if (fan && k->name[2] == 'A' && sim_lid_full_rpm) {
+      float max = getf(k->name[1] == '0' ? "F0Mx" : "F1Mx");
+      memcpy(out->bytes, &max, 4);
+      return 0;
+    }
     if (k->name[0] == 'F' && k->name[2] == 'A' && sim_coast > 0) { float v = sim_rpm(k->name[1] - '0', coast_now()); memcpy(out->bytes, &v, 4); return 0; }
     if (k->name[0] == 'F' && k->name[2] == 'A') { char tg[5]; snprintf(tg, 5, "F%cTg", k->name[1]); memcpy(out->bytes, key_named(tg)->b, 4); return 0; }
     memcpy(out->bytes, k->b, (size_t)k->size);
@@ -2873,10 +2896,260 @@ static void test_lid(pthread_t th) {
   // L3's record: one record of L3_RECORD bytes, replaced whole, however long the reason
   char longer[400]; memset(longer, 'a', sizeof longer - 1); longer[sizeof longer - 1] = 0;
   struct stat sb;
-  CHECK(l3_write("battery_l3") == 0 && stat(DB_DIR "/last-shutdown", &sb) == 0 && sb.st_size == L3_RECORD);
-  CHECK(l3_write(longer) == 0 && stat(DB_DIR "/last-shutdown", &sb) == 0 && sb.st_size == L3_RECORD);
+  CHECK(l3_write((long long)wall(), "battery_l3") == 0 && stat(DB_DIR "/last-shutdown", &sb) == 0 && sb.st_size == L3_RECORD);
+  CHECK(l3_write((long long)wall(), longer) == 0 && stat(DB_DIR "/last-shutdown", &sb) == 0 && sb.st_size == L3_RECORD);
   term(th);
 }
+static void phase4_lid(int closed) {
+  sim_clamshell = closed;
+  key_named("MSLD")->b[0] = (uint8_t)closed;
+  wait_s(12);
+}
+
+// A saved enable from before the shutdown models a settings write that was lost before L3.
+static void lid_shutdown_restart_fixture(int malformed) {
+  FILE *f = fopen(SETTINGS_DIR "/settings", "w");
+  CHECK(f != NULL);
+  if (!f) return;
+  fputs("lid_awake=1\nlid_trip=85\nkeep_awake=0\n", f);
+  fclose(f);
+  struct timespec older[2] = {{1, 0}, {1, 0}};
+  CHECK(!utimensat(AT_FDCWD, SETTINGS_DIR "/settings", older, 0));
+  if (malformed) {
+    char rec[L3_RECORD];
+    const char prefix[] = "shutdown +123 battery";
+    memset(rec, ' ', sizeof rec);
+    memcpy(rec, prefix, sizeof prefix - 1);
+    rec[sizeof rec - 1] = '\n';
+    CHECK(!replace_file(DB_DIR, DB_DIR "/last-shutdown", DB_DIR "/last-shutdown.tmp", rec, sizeof rec, 1));
+  } else {
+    CHECK(access(DB_DIR "/last-shutdown", F_OK) == 0); // created by lid-batt before this restart
+  }
+}
+
+// M4 hardware for every path: the fake SMC checks Ftst invariants on each write.
+static void test_lid_phase4(pthread_t th, const char *test) {
+  int previous_sleeps;
+  wait_s(13);
+  sim_peer = 501;
+  if (!strcmp(test, "reboot")) {
+    CHECK(settings.lid_awake && !lid_assertion && !lid_state.regime && !sim_sleeps);
+    CHECK(!strcmp(ask("lid-awake renew 90 0"), "ok\n"));
+    wait_s(6);
+    CHECK(!lid_assertion && !lid_state.regime);
+    phase4_lid(0);
+    CHECK(lid_assertion && lid_state.armed);
+    term(th);
+    CHECK(!sim_assertions && !ftst());
+    return;
+  }
+  if (!strcmp(test, "l3-restart") || !strcmp(test, "l3-malformed")) {
+    CHECK(settings.lid_trip == 85 && !settings.keep_awake && !lid_assertion && !sim_shutdowns);
+    if (!strcmp(test, "l3-restart")) {
+      CHECK(!settings.lid_awake && strstr(settings_file(), "lid_awake=0\n"));
+      CHECK(shutdown_time > 0 && !strcmp(shutdown_reason, "battery"));
+      CHECK(has("\"last_shutdown\":{") && has("\"reason\":\"battery\""));
+      CHECK(!strcmp(ask("lid-awake renew 90 0"), "error lid off\n"));
+    } else {
+      CHECK(settings.lid_awake && !shutdown_time && !has("\"last_shutdown\""));
+      CHECK(!strcmp(ask("lid-awake renew 90 0"), "ok\n"));
+      wait_s(6);
+      CHECK(lid_assertion && lid_state.armed && !lid_state.regime);
+    }
+    term(th);
+    CHECK(!sim_assertions && !ftst());
+    return;
+  }
+  if (!strcmp(test, "arm")) {
+    set_unsigned(1);
+    CHECK(!strcmp(ask("lid-awake ac 90"), "error permission denied\n"));
+    CHECK(!strcmp(ask("lid-trip 80"), "error permission denied\n"));
+    set_unsigned(0);
+    sim_peer = 502;
+    CHECK(!strcmp(ask("lid-awake ac 90 0"), "error permission denied\n"));
+    CHECK(!strcmp(ask("lid-trip 80"), "error permission denied\n"));
+    sim_peer = 501;
+    sim_sleep_off = 1;
+    CHECK(!strcmp(ask("lid-awake ac 90 0"), "error sleep disabled\n") && !lid_assertion);
+    sim_sleep_off = 0;
+    CHECK(!strcmp(ask("lid-trip 85"), "ok\n") && settings.lid_trip == 85);
+    CHECK(!strcmp(ask("lid-awake renew 90 1"), "error lid off\n"));
+    phase4_lid(1);
+    CHECK(!strcmp(ask("lid-awake ac 90 1"), "ok\n"));
+    wait_s(6);
+    CHECK(!lid_assertion && !lid_state.regime);
+    phase4_lid(0);
+    CHECK(lid_assertion && lid_state.armed && !lid_state.regime);
+    sim_sleep_off = 1; wait_s(12);
+    CHECK(!lid_assertion && !lid_state.armed && !lid_state.level && !sim_sleeps);
+    CHECK(has("\"blocked\":\"sleep_disabled\"") && has("\"sleep_disabled\":true"));
+    CHECK(!strcmp(ask("lid-awake ac 90 1"), "error sleep disabled\n"));
+    sim_sleep_off = 0; wait_s(12);
+    CHECK(lid_assertion && lid_state.armed);
+    CHECK(!strcmp(ask("lid-awake off"), "ok\n"));
+    wait_s(6);
+    CHECK(!lid_assertion && !settings.lid_awake);
+    term(th);
+    return;
+  }
+  CHECK(!strcmp(ask(!strcmp(test, "lease") ? "lid-awake ac 90 1" : "lid-awake ac 180 1"), "ok\n"));
+  wait_s(5);
+  CHECK(lid_assertion && lid_state.armed && !lid_state.regime);
+  if (!strcmp(test, "term") || !strcmp(test, "crash")) {
+    CHECK(settings.lid_awake);
+    if (!strcmp(test, "crash")) return; // the sim process exits, and its assertion storage goes with it
+    term(th);
+    CHECK(!sim_assertions && !ftst());
+    return;
+  }
+  if (!strcmp(test, "regime")) {
+    CHECK(!strcmp(ask("profile ac apple"), "ok\n"));
+    CHECK(!strcmp(ask("manual 60 0"), "ok\n"));
+    CHECK(!strcmp(ask("quiet 120"), "ok\n"));
+  }
+  phase4_lid(1);
+  CHECK(lid_assertion && lid_state.regime && !lid_state.level);
+  if (!strcmp(test, "regime")) {
+    sim_temp = 73; wait_s(55);
+    CHECK(lid_assertion && ctl.c == &AGGRESSIVE && cur_act == ACT_CURVE && manual.active && quiet.active);
+    CHECK(awake_held && lid_external(mono()));
+    CHECK(!strcmp(ask("lid-awake renew 90"), "ok\n")); wait_s(6);
+    CHECK(!awake_held && !lid_external(mono()) && lid_assertion);
+    CHECK(!strcmp(ask("lid-awake renew 90 1"), "ok\n")); wait_s(6);
+    CHECK(awake_held && lid_assertion);
+    phase4_lid(0);
+    CHECK(!lid_state.regime && ctl.c == tracking_curve(P_APPLE));
+    term(th);
+    CHECK(!sim_assertions && !ftst());
+    return;
+  }
+  if (!strcmp(test, "darkwake")) {
+    on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+    CHECK(asleep && !ftst());
+    sim_slept += 60;
+    wait_s(7);
+    CHECK(dark_wake && lid_state.regime && lid_assertion);
+    term(th);
+    CHECK(!sim_assertions && !ftst());
+    return;
+  }
+  const char *reason = NULL;
+  if (!strcmp(test, "heat")) {
+    CHECK(!strcmp(ask("energy-mode ac 2"), "ok pending\n")); wait_s(9);
+    sim_temp = 87; wait_s(120);
+    CHECK(lid_state.level == LID_L1 && pm_is('1', '0') && settings.lid_saved_ac == 2);
+    phase4_lid(0);
+    CHECK(lid_low && pm_is('1', '0'));
+    sim_temp = 57; wait_s(120);
+    CHECK(!lid_low && pm_is('2', '0') && settings.lid_saved_ac == -1);
+  } else if (!strcmp(test, "spike")) {
+    sim_temp = 101; wait_s(16); reason = "spike";
+  } else if (!strcmp(test, "airflow")) {
+    // At 81 °C the average is below its L1 threshold. Feed the RPM model at full speed.
+    sim_temp = 79;
+    sim_lid_full_rpm = 1;
+    wait_s(165);
+    CHECK(lid_state.level == LID_L1 && !strcmp(lid_state.reason, "fans_at_max"));
+  } else if (!strcmp(test, "unplug")) {
+    sim_battery = 1; wait_s(7); reason = "unplugged";
+  } else if (!strcmp(test, "lease")) {
+    sim_temp = 73; wait_s(55);
+    CHECK(awake_held && lid_external(mono()));
+    wait_s(30); reason = "lease_expired";
+    CHECK(!lid_external(mono()) && !awake_held);
+  } else if (!strcmp(test, "console")) {
+    sim_console = 502;
+    CHECK(!strcmp(ask("lid-awake renew 90 1"), "error permission denied\n"));
+    sim_peer = 502;
+    CHECK(!strcmp(ask("lid-awake renew 90 1"), "ok\n"));
+    wait_s(12); reason = "console_left";
+  } else if (!strcmp(test, "refused")) {
+    sim_sleep_off = 1; wait_s(12); reason = "sleep_disabled";
+    CHECK(!strcmp(ask("lid-awake ac 90 0"), "error sleep disabled\n"));
+  } else if (!strcmp(test, "reading")) {
+    sim_fail = 1; wait_s(7); reason = "reading_lost";
+  } else if (!strcmp(test, "low-power-timeout")) {
+    FILE *f = fopen(RUN_DIR "/pm_hang_write", "w");
+    CHECK(f != NULL);
+    if (f) fclose(f);
+    key_named("TB1T")->value = 40;
+    wait_s(32);
+    CHECK(lid_state.level == LID_L1 && settings.lid_saved_ac == 0 && pm_is('0', '0'));
+    CHECK(has("\"error\":\"pmset timed out\"") && has("\"energy_mode_pending\":{\"ac\":1,") && !energy_refused[0]);
+    size_t write_log_bytes = pm_sets();
+    wait_s(20);
+    CHECK(write_log_bytes > 0 && pm_sets() == write_log_bytes && pm_is('0', '0'));
+    wait_s(45);
+    CHECK(pm_sets() == 2 * write_log_bytes && pm_is('1', '0') && has("\"energy_mode\":{\"ac\":1,\"battery\":0,\"error\":null}"));
+  } else if (!strcmp(test, "shutdown-retry")) {
+    CHECK(mkfifo(RUN_DIR "/shutdown-hold", 0600) == 0);
+    int hold = open(RUN_DIR "/shutdown-hold", O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    CHECK(hold >= 0);
+    sim_shutdown_faults = 1;
+    sim_sleep_result = kIOReturnNotPermitted;
+    key_named("TB1T")->value = 56;
+    wait_s(35);
+    CHECK(lid_state.level == LID_L3 && sim_shutdowns == 1 && !shutdown_pid && !settings.lid_awake);
+    CHECK(logged("L3: could not start /sbin/shutdown") == 1);
+    long long first_record = shutdown_time;
+    wait_s(30);
+    CHECK(sim_shutdowns == 2 && sim_shutdown_at[1] - sim_shutdown_at[0] >= 30 && !shutdown_pid);
+    CHECK(logged("L3: /sbin/shutdown failed") == 1);
+    wait_s(30);
+    CHECK(sim_shutdowns == 3 && sim_shutdown_at[2] - sim_shutdown_at[1] >= 30 && shutdown_pid > 0);
+    pid_t child = shutdown_pid;
+    wait_s(65);
+    CHECK(sim_shutdowns == 3 && shutdown_pid == child && shutdown_time == first_record && first_record > 0);
+    CHECK(logged("L3 runs /sbin/shutdown -h now (battery)") == 1); // retries use the same hourly log cap
+    phase4_lid(0);
+    int child_ended = 0;
+    pthread_mutex_lock(&smc_lock);
+    if (hold >= 0) close(hold);
+    for (int i = 0; child > 0 && i < 1000; i++) {
+      siginfo_t info = {0};
+      if (waitid(P_PID, (id_t)child, &info, WEXITED | WNOWAIT | WNOHANG)) break;
+      if (info.si_pid) { child_ended = info.si_code == CLD_EXITED && info.si_status == 0; break; }
+      usleep(1000);
+    }
+    pthread_mutex_unlock(&smc_lock);
+    wait_s(7);
+    CHECK(child_ended && !shutdown_pid && sim_shutdowns == 3);
+  } else if (!strcmp(test, "batt")) {
+    key_named("TB1T")->value = 40;
+    wait_s(10);
+    CHECK(lid_state.level == LID_L0);
+    wait_s(12);
+    CHECK(lid_state.level == LID_L1 && !strcmp(lid_state.reason, "battery"));
+    sim_sleep_result = kIOReturnNotPermitted;
+    key_named("TB1T")->value = 56;
+    wait_s(36);
+    CHECK(sim_shutdowns == 1 && shutdown_pid == 0 && lid_state.level == LID_L3 && !settings.lid_awake);
+    CHECK(has("\"last_shutdown\":{") && logged("L3 runs /sbin/shutdown -h now (battery)") == 1);
+    CHECK(!strcmp(ask("lid-awake renew 90 1"), "error lid off\n"));
+    Settings saved;
+    char data[512] = "";
+    FILE *f = fopen(SETTINGS_DIR "/settings", "r");
+    if (f) { (void)fread(data, 1, sizeof data - 1, f); fclose(f); }
+    settings_parse(data, &saved);
+    CHECK(f && !saved.lid_awake);
+  } else if (!strcmp(test, "powerd")) {
+    sim_temp = 101; wait_s(116); reason = "spike";
+    CHECK(sim_sleeps >= 6 && !strcmp(sim_sleep_reason, "Dark Wake Thermal Emergency"));
+  }
+  if (reason) {
+    CHECK(lid_state.level == LID_L2 && !lid_assertion && lid_state.reason && !strcmp(lid_state.reason, reason) && sim_sleeps > 0);
+    CHECK(cur_act == ACT_MAX && ftst() == 1 && MD(0) == 1 && MD(1) == 1);
+    previous_sleeps = sim_sleeps;
+    on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+    CHECK(!ftst() && !sim_fan_manual(0) && !sim_fan_manual(1) && asleep);
+    sim_slept += 5;
+    wait_s(9);
+    CHECK(sim_sleeps > previous_sleeps && lid_state.latched && !lid_assertion && lid_slept_time > 0);
+  }
+  term(th);
+  CHECK(!ftst() && !sim_assertions && !sim_fan_manual(0) && !sim_fan_manual(1) && !sim_order_bad);
+}
+
 #ifdef DEV_PROBES
 // The dev build ("dev", built with -DDEV_PROBES): never an SMC write; the dev commands from root and the trusted app only;
 // the ladder on the readings with R6's limits: L1 logged, L2 asks for the sleep, which goes through; the Mac wakes with
@@ -2896,10 +3169,10 @@ static void test_dev(pthread_t th) {
   key_named("TB1T")->value = 31.5; wait_s(21);
   CHECK(logged("dev: lid ladder L2: sleep (battery)") == 1 && logged("dev: sleep asked: accepted") >= 1 && sim_sleeps >= 1);
   on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
-  CHECK(logged("dev: the Mac is going to sleep: the sleep asked went through") == 1 && has("\"state\":\"asleep\""));
+  CHECK(has("\"state\":\"asleep\""));
   sim_peer = 0; CHECK(!strcmp(ask("dev sleep-refused on"), "ok\n")); sim_peer = getuid();
   sim_slept += 600; wait_s(3);  // the daemon sees the wake on its clocks, before the notification
-  CHECK(logged("dev: lid ladder L2: sleep (battery)") == 2 && logged("dev: sleep asked: refused") == 1 && !logged("dev: the guard would act"));
+  CHECK(logged("dev: sleep confirmed") == 1 && logged("dev: lid ladder L2: sleep (battery)") == 2 && logged("dev: sleep asked: refused") == 1 && !logged("dev: the guard would act"));
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL); wait_s(25);
   CHECK(logged("dev: sleep asked: refused") == 2 && logged("dev: the sleep path failed: L3 possible") == 1);
   key_named("TB1T")->value = 32.5; wait_s(21);
@@ -2908,6 +3181,9 @@ static void test_dev(pthread_t th) {
   if (f) { rec[fread(rec, 1, L3_RECORD, f)] = 0; fclose(f); }
   CHECK(logged("L3 would run /sbin/shutdown -h now (battery)") == 1 && strlen(rec) == L3_RECORD && !strncmp(rec, "shutdown ", 9));
   wait_s(60);
+  CHECK(!sim_shutdowns && has("\"enabled\":false,\"armed\":false,\"regime\":true,\"level\":3"));
+  CHECK(!strcmp(ask("dev sleep emergency"), "ok\n"));
+  wait_s(7);
   CHECK(logged("dev: sleep asked (Dark Wake Thermal Emergency): accepted") >= 1 && !strcmp(sim_sleep_reason, "Dark Wake Thermal Emergency"));
   sim_clamshell = 0; key_named("MSLD")->b[0] = 0; wait_s(11);
   CHECK(logged("dev: lid ladder back to L0 (lid open)") == 1);
@@ -4270,6 +4546,7 @@ int main(int argc, char **argv) {
     static const char *const m4[] = {"m4", "stuck", "lowtg", "ftst", "stuck2", "restart", "cli", "soak", "cli-soak", "stall-m4", "m4-limits", "sleep-dark-m4"};
     int is_m4 = 0;
     for (size_t i = 0; i < sizeof m4 / sizeof *m4; i++) is_m4 |= !strcmp(machine, m4[i]);
+    is_m4 |= !strncmp(machine, "lid-", 4);
     sim_use(is_m4 ? SIM_M4 : !strcmp(machine, "m1") || !strcmp(machine, "m1-limits") ? SIM_M1 : SIM_M5);
     sim_no_fans = !strcmp(machine, "air"); sim_no_mode = !strcmp(machine, "nomode"); sim_refuse = !strcmp(machine, "refuse");
   }
@@ -4315,6 +4592,17 @@ int main(int argc, char **argv) {
   if (machine && !strcmp(machine, "energy-crash-call")) energy_crash_call_fixture();
   if (machine && !strncmp(machine, "logcap", 6)) logcap_fixture(!strcmp(machine, "logcap-fail"));
   if (machine && !strcmp(machine, "m5x")) sim_fans = 1;
+  if (machine && (!strncmp(machine, "lid-", 4) || !strcmp(machine, "soak"))) {
+    static Key laptop[sizeof keys_m4 / sizeof *keys_m4 + 4];
+    memcpy(laptop, keys_m4, sizeof keys_m4);
+    memcpy(laptop + sizeof keys_m4 / sizeof *keys_m4, keys_lid + sizeof keys_lid / sizeof *keys_lid - 4, 4 * sizeof *laptop);
+    sim_table(laptop, sizeof laptop / sizeof *laptop);
+    sim_clamshell = !strcmp(machine, "lid-reboot"); sim_causes = !sim_clamshell;
+    key_named("MSLD")->b[0] = (uint8_t)sim_clamshell;
+    if (strcmp(machine, "soak")) sim_temp = 60;
+  }
+  if (machine && (!strcmp(machine, "lid-l3-restart") || !strcmp(machine, "lid-l3-malformed")))
+    lid_shutdown_restart_fixture(!strcmp(machine, "lid-l3-malformed"));
   if (machine && !strcmp(machine, "lid")) { sim_table(keys_lid, sizeof keys_lid / sizeof *keys_lid); sim_clamshell = 0; sim_causes = 1; }
   if (machine && !strcmp(machine, "dev")) {
     sim_table(keys_lid, sizeof keys_lid / sizeof *keys_lid); sim_clamshell = 0; sim_causes = 1; key_named("TB1T")->value = 30.5;
@@ -4404,6 +4692,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(machine, "restart")) test_restart(th);
     else if (!strcmp(machine, "m5x")) test_m5x(th);
     else if (!strcmp(machine, "lid")) test_lid(th);
+    else if (!strncmp(machine, "lid-", 4)) test_lid_phase4(th, machine + 4);
 #ifdef DEV_PROBES
     else if (!strcmp(machine, "dev")) test_dev(th);
 #endif

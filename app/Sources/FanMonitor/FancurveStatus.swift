@@ -139,7 +139,7 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
     enum State: String, Decodable, Sendable { case running, asleep, stopped }
     enum Reason: String, Decodable, Sendable {
         /// `quiet`: a call is on, and the fans are with Apple in place of the curve or of manual mode.
-        case curve, manual, apple, emergency, sensors, quiet, other
+        case curve, manual, apple, emergency, sensors, quiet, lid, other
         init(from decoder: Decoder) throws {
             self = Reason(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .other
         }
@@ -219,13 +219,14 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
 
     /// The status when fancurve is running; nil when the file is unreadable, says "stopped" or is stale, also when it
     /// is dated ahead of `now` (a clock set back would otherwise keep an old file fresh). `wokeAt`: the Mac woke then,
-    /// with fancurve running before the sleep; a file written before it still counts for `wakeGrace`.
-    static func current(from data: Data?, now: Date, wokeAt: Date? = nil) -> FancurveStatus? {
+    /// with fancurve running before the sleep; a file written before it still counts for `wakeGrace`. The lid watchdog
+    /// also accepts a fresh stopped file so it can distinguish a clean stop from losing contact.
+    static func current(from data: Data?, now: Date, wokeAt: Date? = nil, includingStopped: Bool = false) -> FancurveStatus? {
         guard let data else { return nil }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         guard var status = try? decoder.decode(FancurveStatus.self, from: data),
-              status.state != .stopped, status.curve?.isValid ?? true,
+              (includingStopped || status.state != .stopped), status.curve?.isValid ?? true,
               abs(now.timeIntervalSince1970 - status.updated) <= staleAfter || waking(status.updated, now: now, wokeAt: wokeAt)
         else { return nil }
         status.v2 = (try? decoder.decode(StatusV2.self, from: data)).flatMap { $0.version >= 2 ? $0 : nil }
@@ -240,8 +241,8 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
         return since >= 0 && since < wakeGrace && updated <= wokeAt.timeIntervalSince1970
     }
 
-    static func load(now: Date, wokeAt: Date? = nil) -> FancurveStatus? {
-        current(from: DaemonFile.read(path, limit: 64 << 10), now: now, wokeAt: wokeAt)
+    static func load(now: Date, wokeAt: Date? = nil, includingStopped: Bool = false) -> FancurveStatus? {
+        current(from: DaemonFile.read(path, limit: 64 << 10), now: now, wokeAt: wokeAt, includingStopped: includingStopped)
     }
 
     /// Every fan stays with Apple because Apple already spins it at least as fast as the curve.
@@ -263,14 +264,14 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
     /// a status written between its cycles without the word.
     var noFanDriven: Bool { !fans.isEmpty && fans.allSatisfy { $0.noLimits && $0.error } }
     var isSafetyMaximum: Bool {
-        reason == .emergency || reason == .sensors || curve.map { level > $0.topLevel } ?? false
+        reason == .emergency || reason == .sensors || (reason != .lid && (curve.map { level > $0.topLevel } ?? false))
     }
     /// False with the Apple profile, which leaves the fans to macOS.
     var profileRunsFans: Bool { v2 == nil || curve != nil }
     /// Manual mode as it is running: during Power Nap the daemon suspends it and the profile runs instead, and
     /// during a quiet call the fans are with Apple.
-    var manual: StatusV2.Manual? { v2.flatMap { $0.manual.active && !$0.isDark && !$0.isQuiet ? $0.manual : nil } }
-    var manualSuspended: Bool { v2.map { $0.manual.active && ($0.isDark || $0.isQuiet) } ?? false }
+    var manual: StatusV2.Manual? { v2.flatMap { $0.manual.active && !$0.isDark && !$0.isQuiet && $0.lidAwake?.regime != true ? $0.manual : nil } }
+    var manualSuspended: Bool { v2.map { $0.manual.active && ($0.isDark || $0.isQuiet || $0.lidAwake?.regime == true) } ?? false }
     /// fancurve drives the fans above Apple's own speed (a curve level, or max cooling), or the chip is hot: macOS
     /// alone, for the seconds of a service update, would let them drop while the heat is there. The average, the
     /// reading while it warms up; hot from where fancurve keeps the Mac awake.
@@ -409,6 +410,24 @@ struct StatusV2: Decodable, Sendable, Equatable {
         }
     }
     /// Who holds a power source's energy mode in place of the user's choice.
+    struct LidAwake: Decodable, Sendable, Equatable {
+        var enabled: Bool
+        var armed: Bool
+        var regime: Bool
+        var level: Int
+        var latched: Bool
+        var threshold: Int
+        var trip: LidTrip?
+        var blocked: String?
+        var sleptAt: Double?
+        var sleptForHeat: Bool?
+    }
+
+    struct LidTrip: Decodable, Sendable, Equatable {
+        var reason: String
+        var time: Double
+    }
+
     struct EnergyOverride: Decodable, Sendable, Equatable {
         struct Owner: Decodable, Sendable, Equatable {
             enum By: String, Decodable, Sendable { case quiet }
@@ -471,6 +490,8 @@ struct StatusV2: Decodable, Sendable, Equatable {
     var batteryTemp: Double?
     /// Absent on a Mac without a lid and in daemons from before 13 Dec 2026.
     var lid: Lid?
+    var lidAwake: LidAwake?
+    var lastShutdown: LidTrip?
 
     var isDark: Bool { dark == true }
     var keepAwakeBatteryLow: Bool { keepAwakeBlocked == "battery_low" }

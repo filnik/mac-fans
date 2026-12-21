@@ -847,6 +847,35 @@ enum Preview {
             shots.append(Shot(name: "energy-keep-awake-\(name)", model: shown, tab: .energy))
             if ["on", "until-off", "waiting", "paused"].contains(name) { shots.append(Shot(name: "overview-keep-awake-\(name)", model: shown)) }
         }
+        let lidOpen = ["closed": false, "causes_sleep": true, "sleep_disabled": false]
+        let lidClosed = ["closed": true, "causes_sleep": true, "sleep_disabled": false]
+        let lidStates: [(String, [String: Bool], Bool, Bool, Bool, Int)] = [
+            ("sleep", lidOpen, false, false, false, 0),
+            ("waiting", lidOpen, true, false, false, 0),
+            ("armed", lidOpen, true, true, false, 0),
+            ("closed", lidClosed, true, true, true, 0),
+            ("low-power", lidClosed, true, true, true, 1),
+            ("sleep-requested", lidClosed, true, false, true, 2),
+            ("shutdown", lidClosed, false, false, true, 3),
+            ("refused", ["closed": false, "causes_sleep": false, "sleep_disabled": true], false, false, false, 0),
+        ]
+        for (name, lid, enabled, armed, regime, level) in lidStates {
+            var state: [String: Any] = ["enabled": enabled, "armed": armed, "regime": regime, "level": level,
+                                        "threshold": 90, "latched": level >= 2]
+            if level > 0 { state["trip"] = ["reason": "battery", "time": now.timeIntervalSince1970 - 20] }
+            if level == 2 { state["slept_at"] = now.timeIntervalSince1970 - 15 }
+            let shown = model(["lid": lid, "lid_awake": state], sample)
+            shots.append(Shot(name: "lid-\(name)", model: shown, tab: .energy, preset: PanelPreset(lidDetails: true)))
+            if level == 2 || name == "refused" { shots.append(Shot(name: "lid-overview-\(name)", model: shown)) }
+            if name == "armed" { shots.append(Shot(name: "lid-energy-armed", model: shown, tab: .energy)) }
+        }
+        let noServiceLid = PanelModel.make(status: nil, smc: sample, fallbackCurve: .standard, now: now)
+        shots.append(Shot(name: "lid-needs-service", model: noServiceLid, tab: .energy, preset: PanelPreset(lidDetails: true)))
+        shots.append(Shot(name: "lid-desktop", model: model([:], sample, awake: KeepAwake.Snapshot(hasBattery: false)), tab: .energy))
+        let noFans = SMCSample()
+        var air = model(["fans": [], "lid": lidOpen], noFans)
+        air.fanless = true
+        shots.append(Shot(name: "lid-fanless", model: air, tab: .energy, preset: PanelPreset(lidDetails: true)))
         // The chosen Battery boards share the same history fixture as the design.
         let weak = batteryShot("weak", sample: sample, end: 136, at: 120, range: .hour, card: .notEnough)
         shots += [

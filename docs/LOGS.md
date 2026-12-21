@@ -163,6 +163,17 @@ for the menu bar app.
 
 **Report a Problem** recognizes these messages and can include them in the diagnostic report.
 
+### Closed-lid safeguards
+
+- `lid awake: assertion held` and `assertion released` mark the life of the closed-lid assertion.
+- `lid awake: closed-lid cooling on` marks the effective cooling profile and suspended manual or quiet control.
+- `lid awake: L1 (average)`, `L2 (lease_expired)` and `L3 (battery)` identify each intervention and its reason.
+  `lid awake: sleep asked` gives the result of the request. The thermal retry also prints its sleep reason.
+- `L3 runs /sbin/shutdown -h now (battery)` marks the shutdown request. A failed record, settings write or
+  shutdown helper has its own line. Retries run at least 30 seconds apart while L3 holds. Repeated lines for
+  attempts, spawn errors and failed exits are summarized at most once an hour. The shutdown request record is described in
+  [the protocol](../PROTOCOL.md#awake-with-the-lid-closed).
+
 ### How big the logs get
 
 - **Installed from the disk image.** There is no `newsyslog` rule: the log grows by a few tens of KB a day, and

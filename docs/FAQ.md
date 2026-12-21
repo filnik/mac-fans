@@ -23,6 +23,10 @@ Each entry is titled by what you see. Back to the [documentation](README.md).
 - [The battery drains while the Mac is plugged in](#the-battery-drains-while-the-mac-is-plugged-in)
 - [Keep awake says paused](#keep-awake-says-paused)
 - [Keep awake came back after a restart](#keep-awake-came-back-after-a-restart)
+- [My Mac no longer sleeps by itself on the charger](#my-mac-no-longer-sleeps-by-itself-on-the-charger)
+- [My Mac went to sleep with the lid closed](#my-mac-went-to-sleep-with-the-lid-closed)
+- [Fan Monitor shut down my Mac](#fan-monitor-shut-down-my-mac)
+- [Another app turned sleep off](#another-app-turned-sleep-off)
 - [The fans run after sleep, or with the lid closed](#the-fans-run-after-sleep-or-with-the-lid-closed)
 - [macOS says Fan Monitor is damaged or can't be checked](#macos-says-fan-monitor-is-damaged-or-cant-be-checked)
 - [Opening Fan Monitor again shows no window, or I see two icons](#opening-fan-monitor-again-shows-no-window-or-i-see-two-icons)
@@ -251,10 +255,9 @@ to set. No **High Power** in the menu is not a fault: this Mac has none.
 
 ## The Mac slept with Keep awake on
 
-**Keep awake** only stops the Mac from going to sleep because it is idle. It does not hold a MacBook awake with the
-lid closed: closing the lid puts the Mac to sleep, as it does without Keep awake, and so does choosing Sleep in the
-Apple menu. It also lets go when its time is up, at **Turn Off**, and while it is paused or waiting: the cup in the
-menu bar shows only while it holds the Mac awake.
+**Keep awake** stops idle sleep. Closing the lid follows **Energy › Lid closed and safeguards** and macOS.
+Choosing Sleep in the Apple menu puts the Mac to sleep. Keep awake lets go when its time is up, at **Turn Off**,
+and while it is paused or waiting. The cup shows while it holds the Mac awake.
 
 **Solution:** keep the lid open (the display can still turn off). Look for the cup in the menu bar, and in **Energy ›
 Keep awake** for the time it ends and for **Keep awake paused** or **Will keep the Mac awake once you lock the
@@ -297,6 +300,31 @@ paused.
 **Solution:** **Energy › Keep awake › Turn Off**, or choose **Off**: it is forgotten and does not come back. To have
 it end by itself, choose a time instead of **Until I turn it off**
 ([Keep the Mac awake](guide/behaviours.md#keep-the-mac-awake)).
+
+## My Mac no longer sleeps by itself on the charger
+
+When **Stay awake on power** is ready, it prevents idle sleep on power even with the lid open. The display can
+still turn off.
+
+**Solution:** Choose **Energy › Lid closed and safeguards › Sleep** to let macOS manage sleep on the charger.
+
+## My Mac went to sleep with the lid closed
+
+**Solution:** Open **Energy › Lid closed and safeguards**. Check **Stay awake on power**, connect power and open
+the lid until the Mac is ready to stay awake. Fan Monitor can ask for sleep if the Mac gets hot or loses a reading.
+Sleep can also follow unplugging, Fast User Switching or the app or fan service stopping.
+
+## Fan Monitor shut down my Mac
+
+**Solution:** Open the lid and give the Mac room to cool. A dangerously hot closed Mac can shut down after sleep
+fails. For another closed-lid session, turn on **Energy › Lid closed and safeguards › Stay awake on power** again.
+Fan Monitor turns the setting off when it requests a protective shutdown.
+
+## Another app turned sleep off
+
+**Solution:** When **Energy › Lid closed and safeguards** says **Sleep is off for the whole Mac**, quit the app
+that changed the system sleep setting. If you changed it from the terminal, undo that change before turning on
+**Stay awake on power**.
 
 ## The fans run after sleep, or with the lid closed
 

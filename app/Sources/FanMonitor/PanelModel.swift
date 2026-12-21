@@ -354,6 +354,13 @@ struct PanelModel: Sendable, Equatable {
     var awakeBlocked = false
     /// The app's own Keep awake: what the user chose and where it stands.
     var awake = KeepAwake.Snapshot()
+    var lid: StatusV2.Lid?
+    var lidAwake: StatusV2.LidAwake?
+    var hasLid: Bool { lid != nil || awake.hasBattery }
+
+    var recentLidSleep: Double? {
+        lidAwake?.sleptAt.flatMap { (0..<900).contains(now.timeIntervalSince1970 - $0) ? $0 : nil }
+    }
     /// The charger and the Mac's power, for the Power card at the top of the Battery tab.
     var charger = Charger.Snapshot()
     /// Under the card, in keep-awake's place, when a fan fancurve drives isn't turning: which one and what it is asked for.
@@ -365,6 +372,8 @@ struct PanelModel: Sendable, Equatable {
         case fanNotTurning(String)
         /// The battery drains while the Mac is plugged in.
         case chargerNotEnough
+        case sleepDisabled
+        case lidSlept(Double)
         /// The app's Keep awake holds the Mac awake, until a time or until it is turned off.
         case keepAwakeOn(until: Date?)
         /// "Only while the screen is locked", and it is not locked.
@@ -380,19 +389,21 @@ struct PanelModel: Sendable, Equatable {
             switch self {
             case .fanNotTurning: nil
             case .chargerNotEnough: .battery
-            case .keepAwakeOn, .keepAwakeWaiting, .keepAwakePaused, .holdingHot, .hotBlocked: .energy
+            case .sleepDisabled, .lidSlept, .keepAwakeOn, .keepAwakeWaiting, .keepAwakePaused, .holdingHot, .hotBlocked: .energy
             }
         }
     }
 
     var statusLine: StatusLine? {
         if let notTurning { return .fanNotTurning(notTurning) }
+        if lid?.sleepDisabled == true { return .sleepDisabled }
+        if let slept = recentLidSleep { return .lidSlept(slept) }
         if charger.notEnough { return .chargerNotEnough }
         switch awake.state {
         case .on: return .keepAwakeOn(until: awake.expires)
         case .waiting: return .keepAwakeWaiting
         case .paused(.battery): return .keepAwakePaused(floor: awake.options.floor)
-        case .off, .paused(.session): break
+        case .off, .paused(.session), .paused(.safeguard): break
         }
         if keepingAwake { return .holdingHot }
         if awakeBlocked { return .hotBlocked }
@@ -819,6 +830,14 @@ struct PanelModel: Sendable, Equatable {
             + (menu.quiet ? ". " + String(localized: "Quiet Fans on", comment: "Menu bar: spoken when quiet is on") : "")
             + (awake.isOn ? ". " + KeepAwake.Words.holding(awake, calendar) : "")
             + (charger.notEnough ? ". " + Charger.Words.title : "")
+        var awake = awake
+        awake.lidArmed = v2?.lidAwake?.armed == true
+        awake.lidSleeps = v2?.lid?.closed != true || v2?.lid?.causesSleep != false
+        if awake.lidArmed { menu.accessibilityLabel += ". " + String(localized: "Lid closed: awake on power.") }
+        if v2?.lidAwake?.regime == true {
+            hand.enabled = false
+            hand.caption = String(localized: "Manual fan control pauses with the lid closed.")
+        }
         let fans = smc.fans.enumerated().map { fanRow($0.offset, $0.element, status: status, manual: manual != nil) }
         return PanelModel(
             now: now, menu: menu, hero: hero, side: side, card: card, ladder: ladder,
@@ -833,7 +852,7 @@ struct PanelModel: Sendable, Equatable {
                 chargerNotice: chargerNotice),
             link: link, keepingAwake: v2?.keepAwake.active == true,
             awakeBlocked: v2?.keepAwakeBatteryLow == true && (status?.average ?? 0) >= StatusV2.KeepAwake.hotAt,
-            awake: awake, charger: charger, notTurning: status == nil ? nil : notTurning(fans, smc.fans), source: v2?.powerSource, call: call)
+            awake: awake, lid: v2?.lid, lidAwake: v2?.lidAwake, charger: charger, notTurning: status == nil ? nil : notTurning(fans, smc.fans), source: v2?.powerSource, call: call)
     }
 
     /// Why fancurve leaves every fan to Apple (`fans_by` `limits` or `macos`), in one sentence that says only what the

@@ -80,7 +80,7 @@ enum FirstLaunchInstall {
     }
 }
 
-/// Durable work left by the daemon after a call or an interrupted command.
+/// Durable work left by the daemon after a call, lid cooling or an interrupted command.
 struct ServiceSettings: Sendable, Equatable {
     var pending = Set<String>()
 
@@ -91,6 +91,9 @@ struct ServiceSettings: Sendable, Equatable {
             if pair.count == 2 { fields[String(pair[0])] = String(pair[1]) }
         }
         var result = Self()
+        if let lid = fields["lid_saved_powermode_ac"], ["0", "1", "2"].contains(lid) {
+            result.pending.insert("ac")
+        }
         for source in ["ac", "battery"] {
             let legacy = Profile.isRetiredEnergyProfile(fields["profile_\(source)"] ?? "")
             let saved = fields["saved_powermode_\(source)"].map { ["0", "1", "2"].contains($0) } ?? false

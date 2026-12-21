@@ -36,6 +36,8 @@ struct PanelActions {
     var setManual: (Int, ManualTimer) -> Void = { _, _ in }
     var backToProfile: () -> Void = {}
     var setKeepAwake: (Bool) -> Void = { _ in }
+    var setLidAwake: (Bool) -> Void = { _ in }
+    var setLidTrip: (Int) -> Void = { _ in }
     /// The app's own Keep awake: how long, and its limits.
     var awakeChoose: (KeepAwake.Choice) -> Void = { _ in }
     var awakeSet: (KeepAwake.Setting) -> Void = { _ in }
@@ -87,6 +89,7 @@ struct PanelPreset {
     var reportDescription = ""
     /// The hot rule's full note open on the Energy tab.
     var energyInfo = false
+    var lidDetails = false
     var batteryRange = HistoryRange.sixHours
     var batteryFocus = false
     var batteryHover: Double?
@@ -122,6 +125,7 @@ struct PanelView: View {
     var preset = PanelPreset()
     @State var tab = PanelTab.overview
     @State var settings = false
+    @State private var lidDetails = false
     @AppStorage(SettingsTab.storageKey) private var storedSettingsTab = SettingsTab.general.rawValue
     @Environment(\.colorScheme) private var scheme
 
@@ -165,13 +169,24 @@ struct PanelView: View {
                     switch activeTab {
                     case .overview:
                         OverviewView(model: model, t: t, actions: actions, report: model.card.report && !service.needsSetup,
-                            openSettings: { openSettings(.profileMenu) }, openTab: { tab = $0 })
+                            openSettings: { openSettings(.profileMenu) }, openTab: {
+                                lidDetails = false
+                                tab = $0
+                            })
                     case .energy:
                         // A caption or an error can make it longer than the panel: it scrolls, the scroller in the margin.
                         ScrollView {
-                            EnergyView(model: model, t: t, actions: actions, infoOpen: preset.energyInfo)
-                                .padding(.horizontal, 16).padding(.bottom, 16)
+                            Group {
+                                if (lidDetails || preset.lidDetails) && model.hasLid {
+                                    LidView(model: model, t: t, actions: actions, back: { lidDetails = false })
+                                } else {
+                                    EnergyView(model: model, t: t, actions: actions, infoOpen: preset.energyInfo,
+                                               openLid: { lidDetails = true })
+                                }
+                            }
+                            .padding(.horizontal, 16).padding(.bottom, 16)
                         }
+                        .id(lidDetails || preset.lidDetails)
                         .scrollBounceBehavior(.basedOnSize)
                         .padding(.horizontal, -16)
                     case .battery:

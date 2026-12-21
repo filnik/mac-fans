@@ -119,13 +119,15 @@ A Mac without fans shows **This Mac has no fans** and no fan rows or slider.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../img/energy-dark.png">
-  <img src="../img/energy-light.png" width="400" alt="The Energy tab showing Keep awake and its options, the switch Keep the Mac awake while it's hot, and Energy mode for the power adapter and battery">
+  <img src="../img/energy-light.png" width="400" alt="The Energy tab showing Keep awake and its options, Lid closed and safeguards, the switch Keep the Mac awake while it's hot, and Energy mode for the power adapter and battery">
 </picture>
 
 - **Keep awake**: **Keep the Mac awake** for **15 minutes**, **1 hour**, **2 hours** or **Until I turn it off**, with
   **Turn Off** beside it while it is on, and under it **Only while the screen is locked**, **Keep the display on
   too**, **Only while I'm the user on screen** and **On battery, stop at**. It is the app's own and works without the
   fan service. See [Keep the Mac awake](behaviours.md#keep-the-mac-awake).
+- **Lid closed and safeguards**: opens the choices **Sleep** and **Stay awake on power** and the **Sleep above**
+  threshold on supported MacBooks. See [Lid closed and safeguards](behaviours.md#lid-closed-and-safeguards).
 - **Keep the Mac awake while it's hot**, on by default: while the chip is hot the Mac doesn't go to idle sleep, so the
   fans can keep cooling it. The note under the switch says when (**At 68 °C or more**, and on battery above 20%); the
   info button beside it opens the full explanation. At 20% or less on

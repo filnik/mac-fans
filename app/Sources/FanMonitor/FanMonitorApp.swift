@@ -102,7 +102,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             await LoginItemDefault.settle(busy: { service.activity != nil }, sleep: { try? await Task.sleep(for: $0) })
             await loginItem.applyDefaultOnce(allowed: developerID && FanService.canInstall(), atLogin: atLogin)
         }
+        store.serviceNotInstalled = { [weak service] in service?.state == .notInstalled }
         service.removed = { [loginItem, weak store] in
+            store?.resetLidWatchdog()
             store?.clearPowerHistory()
             Task { await loginItem.serviceRemoved() }
         }

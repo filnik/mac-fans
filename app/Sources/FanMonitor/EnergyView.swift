@@ -6,12 +6,14 @@ struct EnergyView: View, SettingsRows {
     let t: Theme
     let actions: PanelActions
     @State private var infoOpen: Bool
+    var openLid: () -> Void
 
     /// `infoOpen`: the hot rule's full note starts open, as the previews show it.
-    init(model: PanelModel, t: Theme, actions: PanelActions, infoOpen: Bool = false) {
+    init(model: PanelModel, t: Theme, actions: PanelActions, infoOpen: Bool = false, openLid: @escaping () -> Void = {}) {
         self.model = model
         self.t = t
         self.actions = actions
+        self.openLid = openLid
         _infoOpen = State(initialValue: infoOpen)
     }
 
@@ -21,9 +23,27 @@ struct EnergyView: View, SettingsRows {
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             keepAwake
+            if model.hasLid { lidRow }
             hotRule
                 .zIndex(1)
             energyMode
+        }
+    }
+
+    private var lidRow: some View {
+        group {
+            Button(action: openLid) {
+                row(height: 40) {
+                    Text(LidWords.title).font(.ui(13)).foregroundStyle(t.fg)
+                    Spacer(minLength: 4)
+                    Text(model.lidAwake?.enabled == true ? String(localized: "Awake on power") : LidWords.sleep)
+                        .font(.ui(12)).foregroundStyle(t.fg2)
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(t.fg3)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
     }
 

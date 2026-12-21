@@ -216,8 +216,8 @@ static int fz_forbidden(const char *what) { fz_fail("the harness reached %s: it 
 #define IORegisterForSystemPower(a, b, c, d) ((void)(d), (io_connect_t)fz_forbidden("IOKit"))
 #define IOServiceGetMatchingServices(port, match, it) (*(it) = 0, (kern_return_t)fz_forbidden("IOKit"))
 #define IOIteratorNext(it) ((io_object_t)fz_forbidden("IOKit"))
-#define IOPMCopySystemPowerSettings() ((CFDictionaryRef)(intptr_t)fz_forbidden("the power settings"))
-#define SCDynamicStoreCopyConsoleUser(store, uid, gid) ((void)(uid), (void)(gid), (CFStringRef)(intptr_t)fz_forbidden("the console user"))
+#define IOPMCopySystemPowerSettings() CFDictionaryCreate(NULL, NULL, NULL, 0, NULL, NULL)
+#define SCDynamicStoreCopyConsoleUser(store, uid, gid) (*(uid) = FZ_APP, (void)(gid), (CFStringRef)CFRetain(CFSTR("console")))
 #define IOPMFindPowerManagement(port) ((io_connect_t)fz_forbidden("a sleep"))
 #define IOPMSleepSystem(fb) ((IOReturn)fz_forbidden("a sleep"))
 #define IOPMSleepSystemWithOptions(fb, opt) ((IOReturn)fz_forbidden("a sleep"))
@@ -260,12 +260,13 @@ static uint32_t fz_hash(const uint8_t *d, size_t n) {
 }
 // Everything a command may change, as one number.
 static uint32_t state_hash(void) {
-  struct { Settings set; int man, pct, quiet, dark, power_paused; double until; int dev[6]; } v;
+  struct { Settings set; int man, pct, quiet, dark, power_paused; double until; int lid[2], dev[6]; } v;
   memset(&v, 0, sizeof v);
   v.set = settings; v.man = manual.active; v.pct = manual.percent; v.quiet = quiet.active; v.dark = dark_wake; v.until = take.until; v.power_paused = power_paused_until != 0;
+  v.lid[0] = lid_lease.until > 0; v.lid[1] = lid_lease.external;
 #ifdef DEV_PROBES
   // the dev build's switches, without the times and the uid, which differ between root and the app
-  int d[6] = {dev.lease_until > 0, dev.test, dev.refuse, dev.real, dev.sleep.first != 0, dev.sleep.heat};
+  int d[6] = {dev.lease_until > 0, dev.test, dev.refuse, dev.real, lid_sleep.first != 0, lid_sleep.heat};
   memcpy(v.dev, d, sizeof d);
 #endif
   return fz_hash((const uint8_t *)&v, sizeof v);
@@ -290,6 +291,8 @@ static void fz_reset(unsigned variant) {
   fz_now = floor(fz_now / 1000) * 1000 + 1000;  // far from the previous run: no cached answer about a peer survives
   listen_fd = FZ_LISTEN;
   settings = SETTINGS_DEFAULT;
+  lid_has = 1; lid_lease.until = 0; lid_lease.uid = -1; lid_lease.external = 0;
+  lid_sleep = (SleepTry){0};
   memset(&manual, 0, sizeof manual); memset(&quiet, 0, sizeof quiet); memset(&take, 0, sizeof take);
   start(&ctl, &MODERATE, fz_now);
   ctl.emergency = variant & 1;
@@ -434,6 +437,14 @@ static void canonical(const Command *c, char *out, size_t n) {
   case CMD_QUIET: if (c->seconds) snprintf(out, n, "quiet %d", c->seconds); else snprintf(out, n, "quiet off"); break;
   case CMD_PURGE_POWER: snprintf(out, n, "purge-power-history"); break;
   case CMD_ENERGY: snprintf(out, n, "energy-mode %s %d", src[c->source], c->mode); break;
+  case CMD_LID_TRIP: snprintf(out, n, "lid-trip %d", c->mode); break;
+  case CMD_LID_AWAKE: {
+    const char *verb = c->source == LID_RENEW ? "renew" : "ac";
+    if (c->source == LID_OFF) snprintf(out, n, "lid-awake off");
+    else if (!c->on) snprintf(out, n, "lid-awake %s %d", verb, c->seconds);
+    else snprintf(out, n, "lid-awake %s %d %d", verb, c->seconds, c->on - 1);
+    break;
+  }
 #ifdef DEV_PROBES
   case CMD_DEV: {
     static const char *const two[][2] = {{"thresholds normal", "thresholds test"}, {"sleep-refused off", "sleep-refused on"}, {"l3 log", "l3 real"}};
@@ -876,6 +887,8 @@ static void t_text(const uint8_t *d, size_t n) {
         (a.pending[i] != 0 && a.pending[i] != 1) || a.saved_powermode[i] < -1 || a.saved_powermode[i] > 2 ||
         a.user_powermode[i] < -1 || a.user_powermode[i] > 2 || a.call_powermode[i] < -1 || a.call_powermode[i] > 1 ||
         (a.keep_awake | 1) != 1) fz_fail("settings out of range");
+  if ((a.lid_awake | 1) != 1 || (a.lid_trip != 80 && a.lid_trip != 85 && a.lid_trip != 90) ||
+      a.lid_saved_ac < -1 || a.lid_saved_ac > 2) fz_fail("lid settings out of range");
   if (settings_format(again, sizeof again, &a) < 0) fz_fail("settings that do not fit their own file");
   settings_parse(again, &b);
   if (memcmp(&a, &b, sizeof a)) fz_fail("settings that do not survive being written and read");

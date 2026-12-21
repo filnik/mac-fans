@@ -12,6 +12,7 @@ final class MonitorStore {
     private(set) var sheet: QuitSheet?
     /// A command fancurve refused, for the footer.
     private(set) var notice: String?
+    @ObservationIgnored var serviceNotInstalled: () -> Bool = { false }
     @ObservationIgnored var onChange: (() -> Void)?
 
     @ObservationIgnored private let sample: @Sendable (Bool) async -> SMCSample
@@ -42,6 +43,13 @@ final class MonitorStore {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var notifier: EventNotifier
     @ObservationIgnored private var maxCooling = MaxCoolingGate()
+    @ObservationIgnored private var lidActivity: LidActivity?
+    @ObservationIgnored private var lidLeaseAt = ContinuousClock.Instant.now
+    @ObservationIgnored private var lidRenewing = false
+    @ObservationIgnored private var lidRenewFailed = false
+    @ObservationIgnored private var lidWasEngaged = false
+    @ObservationIgnored private var lidNoticeAt: Double = 0
+    @ObservationIgnored private let launchedAt = Date.now.timeIntervalSince1970
     @ObservationIgnored private var manualEnded: Date?
     @ObservationIgnored private var lastDuration = ManualDuration.untilSwitchBack
     /// When the app last sent `manual`: fancurve's status shows it only from its next cycle.
@@ -93,7 +101,7 @@ final class MonitorStore {
     init(sample: @escaping @Sendable (Bool) async -> SMCSample = MonitorStore.readSMC,
          detector: any CallDetecting = MicrophoneWatcher(), rings: any MonitorRings = RingReader(),
          client: DaemonClient = DaemonClient(), defaults: UserDefaults = .standard,
-         loadStatus: @escaping (Date, Date?) -> FancurveStatus? = { FancurveStatus.load(now: $0, wokeAt: $1) },
+         loadStatus: @escaping (Date, Date?) -> FancurveStatus? = { FancurveStatus.load(now: $0, wokeAt: $1, includingStopped: true) },
          handback: @escaping @Sendable () async -> FanHandback.Reading = MonitorStore.readHandback,
          awake backend: any KeepAwake.Backend = KeepAwake.LiveBackend(),
          charger chargerBackend: any Charger.Backend = Charger.LiveBackend()) {
@@ -129,6 +137,10 @@ final class MonitorStore {
             },
             backToProfile: { [weak self] in self?.send(DaemonClient.auto) },
             setKeepAwake: { [weak self] on in self?.send(DaemonClient.keepAwake(on)) },
+            setLidAwake: { [weak self] on in
+                self?.send(on ? DaemonClient.lidLease(renew: false, external: LidActivity.externalDisplay()) : DaemonClient.lidOff)
+            },
+            setLidTrip: { [weak self] degrees in self?.send(DaemonClient.lidTrip(degrees)) },
             awakeChoose: { [weak self] in self?.awake.choose($0) },
             awakeSet: { [weak self] in self?.awake.set($0) },
             setEnergyMode: { [weak self] source, mode in self?.send(DaemonClient.energyMode(source, mode)) },
@@ -246,6 +258,7 @@ final class MonitorStore {
 
     /// The app quits: Keep awake lets go of every assertion and observer. Its choice stays saved.
     func shutdown() {
+        lidActivity = nil
         awake.shutdown()
         charger.shutdown()
     }
@@ -285,13 +298,16 @@ final class MonitorStore {
     }
 
     func tick(now: Date = .now) async {
-        let status = loadStatus(now, wokeAt)
+        let status = readStatus(now)
+        // Release immediately on loss of state, even if the fallback SMC read takes time.
+        if status == nil && !Task.isCancelled { checkLid(nil, now: now) }
         // Read before the status is taken: no publish meanwhile shows fancurve gone without who has the fans
         let reading = status == nil ? await handback() : nil
         guard !Task.isCancelled else { return }
         take(status, now: now)
         handbackNow = reading
         if let curve = status?.curve { self.curve = curve }
+        if let status { checkLid(status, now: now) }
         notify(status)
         calls.tick(available: status?.v2?.quiet != nil, reported: status?.v2?.isQuiet == true)
         // With the panel open the SMC is read every other second: the ticks in between only move the countdown.
@@ -314,6 +330,51 @@ final class MonitorStore {
         publish(now)
     }
 
+    func resetLidWatchdog() {
+        lidWasEngaged = false
+        lidRenewFailed = false
+        lidLeaseAt = .now
+        lidActivity = nil
+        awake.inhibitForLid(false)
+    }
+
+    private func readStatus(_ now: Date) -> FancurveStatus? {
+        let reading = loadStatus(now, wokeAt)
+        if reading?.state == .stopped {
+            resetLidWatchdog()
+            return nil
+        }
+        return reading
+    }
+
+    private func checkLid(_ status: FancurveStatus?, now: Date) {
+        if serviceNotInstalled() {
+            resetLidWatchdog()
+            return
+        }
+        let lid = status?.v2?.lidAwake
+        let fresh = LidWatchdog.fresh(status, now: now)
+        if fresh, let lid { lidWasEngaged = lid.enabled || lid.regime }
+        let release = LidWatchdog.releaseKeepAwake(
+            engaged: lidWasEngaged, fresh: fresh, failed: lidRenewFailed, level: lid?.level ?? 0)
+        let knownSession = awake.inhibitForLid(release)
+        let onScreen = fresh && lid?.enabled == true && (knownSession ?? KeepAwake.sessionNow().onScreen)
+        if lid?.armed == true && onScreen {
+            if lidActivity == nil { lidActivity = LidActivity() }
+        } else {
+            lidActivity = nil
+        }
+        guard onScreen, (lid?.level ?? 0) < 2 else {
+            lidLeaseAt = .now
+            if fresh, lid?.enabled != true { lidRenewFailed = false }
+            return
+        }
+        guard !lidRenewing, .now >= lidLeaseAt else { return }
+        lidLeaseAt = .now.advanced(by: .seconds(30))
+        lidRenewing = true
+        send(DaemonClient.lidLease(renew: true, external: LidActivity.externalDisplay()))
+    }
+
     private func take(_ status: FancurveStatus?, now: Date) {
         self.status = status
         // Only the wake's grace lets a stale file through.
@@ -332,6 +393,22 @@ final class MonitorStore {
     /// The "Max cooling on" notification, once per event, when the reading after the event's still shows max cooling.
     private func notify(_ status: FancurveStatus?) {
         var event = false
+        if let v2 = status?.v2 {
+            if let lid = v2.lidAwake {
+                if lid.level == 1, v2.energyMode?.ac == 1, let trip = lid.trip, trip.time > lidNoticeAt {
+                    lidNoticeAt = trip.time
+                    LidNotice.lowPower()
+                }
+                if let slept = lid.sleptAt, slept > lidNoticeAt, lid.sleptForHeat == true,
+                   (0..<900).contains(Date.now.timeIntervalSince1970 - slept) {
+                    lidNoticeAt = slept
+                    LidNotice.slept()
+                }
+            }
+            if LidNotice.markShutdownSeen(v2.lastShutdown, launchedAt: launchedAt, defaults: defaults) {
+                LidNotice.shutdown()
+            }
+        }
         if let v2 = status?.v2, let time = notifier.manualEnded(by: v2.event, ring: { RingFile.events() }) {
             defaults.set(notifier.notified, forKey: EventNotifier.defaultsKey)
             manualEnded = Date(timeIntervalSince1970: time)
@@ -392,27 +469,46 @@ final class MonitorStore {
 
     /// Queues a command: see `outbox`.
     private func send(_ request: String) {
-        if case .dropped(let oldest) = outbox.yield(request) { ClientLog.dropped(oldest, limit: Self.outboxLimit) }
+        if case .dropped(let oldest) = outbox.yield(request) {
+            if oldest.hasPrefix("lid-awake renew ") { lidRenewing = false }
+            ClientLog.dropped(oldest, limit: Self.outboxLimit)
+        }
     }
 
     /// Sends a command, then reads the status again until fancurve has written a new one (it applies the command in its
     /// next cycle, up to about a second later), for 3 s at most. The next command does not wait for that.
     private func deliver(_ request: String) async {
+        let renew = request.hasPrefix("lid-awake renew ")
+        defer { if renew { lidRenewing = false } }
         do {
             let before = status?.updated
             try await client.command(request)
             ClientLog.commandWent()
+            if renew {
+                lidRenewFailed = false
+                return
+            }
             Task {
                 let deadline = ContinuousClock.now + Self.confirmLimit
                 repeat {
                     try? await Task.sleep(for: .milliseconds(300))
-                    take(loadStatus(.now, wokeAt), now: .now)
+                    let now = Date.now
+                    take(readStatus(now), now: now)
                     publish(.now)
                 } while status?.updated == before && ContinuousClock.now < deadline
             }
         } catch {
             ClientLog.failed(request, error)
-            show(error)
+            if renew {
+                lidRenewFailed = true
+                awake.inhibitForLid(lidWasEngaged)
+            } else {
+                if request.hasPrefix("lid-awake ac "), lidWasEngaged {
+                    lidRenewFailed = true
+                    awake.inhibitForLid(true)
+                }
+                show(error)
+            }
         }
     }
 

@@ -203,3 +203,28 @@ enum UpdatedNotice {
         MaxCoolingNotice.center?.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
     }
 }
+
+enum LidNotice {
+    static let shutdownKey = "lastNotifiedLidShutdown"
+
+    static func lowPower() {
+        MaxCoolingNotice.post(title: String(localized: "Low Power on: the closed Mac is hot"),
+                              body: String(localized: "Open the lid to help the Mac cool."))
+    }
+
+    static func slept() {
+        MaxCoolingNotice.post(title: String(localized: "Put to sleep: the closed Mac got too hot"),
+                              body: LidWords.reopen)
+    }
+
+    static func markShutdownSeen(_ request: StatusV2.LidTrip?, launchedAt: Double, defaults: UserDefaults) -> Bool {
+        guard let request, request.time < launchedAt, request.time > defaults.double(forKey: shutdownKey) else { return false }
+        defaults.set(request.time, forKey: shutdownKey)
+        return true
+    }
+
+    static func shutdown() {
+        MaxCoolingNotice.post(title: String(localized: "Fan Monitor requested a shutdown"),
+                              body: String(localized: "The closed Mac got too hot and could not sleep. Stay awake on power was turned off."))
+    }
+}

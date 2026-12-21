@@ -26,3 +26,10 @@ and writes nothing: it prints the fans, how many chip sensors it found and how m
 what it would do. After installing, the same facts are in the second line of the log (`SMC: …`); `macOS does not give
 up the fans` and `write failed` are the lines that say the fans stayed with Apple. See
 [Compatibility](guide/compatibility.md) for what is known about each Mac.
+
+## Closed-lid settings
+
+The fan service owns the closed-lid sleep assertion. It goes away when the service exits. Use **Energy › Lid
+closed and safeguards › Sleep** to turn the saved setting off. The source-install socket commands
+`lid-awake` and `lid-trip` are documented in [the protocol](../PROTOCOL.md#socket-varrunfancurvesock).
+The [separate development build](../PROTOCOL.md#the-dev-build) has five `dev` commands for owner tests.

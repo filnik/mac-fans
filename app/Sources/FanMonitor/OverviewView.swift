@@ -63,6 +63,8 @@ struct OverviewView: View {
                 Text(sentence).font(.ui(12)).lineSpacing(1.5).foregroundStyle(t.fg2).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 12)
+        case .sleepDisabled: linkedLine(line, "exclamationmark.triangle", LidWords.sleepDisabled)
+        case .lidSlept(let time): linkedLine(line, "moon.zzz", LidWords.slept(at: time))
         case .chargerNotEnough: linkedLine(line, Charger.symbol, Charger.Words.line)
         case .keepAwakeOn(let until):
             let snapshot = KeepAwake.Snapshot(state: .on, expires: until)

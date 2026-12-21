@@ -9,6 +9,10 @@ Where each choice is kept matters when you update or remove the app: the service
 `/Library/Application Support/fancurve/settings`, the app keeps the rest in its preferences,
 `dev.neednerd.fanmonitor`. Both survive updates and reinstalls ([FAQ](../FAQ.md#do-my-settings-survive-an-update-or-a-reinstall)).
 
+**Stay awake on power** and **Sleep above** are in **Energy › Lid closed and safeguards**. With **Stay awake on
+power** ready, the Mac stays awake on power even with the lid open. The display can still turn off. See
+[Lid closed and safeguards](behaviours.md#lid-closed-and-safeguards).
+
 ## General
 
 <picture>

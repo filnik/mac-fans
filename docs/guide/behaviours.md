@@ -148,7 +148,7 @@ readings even while history is empty or unavailable. Choose **Retry** if the cha
 The **Energy** tab, **Keep awake**, **Keep the Mac awake**: **Off**, **15 minutes**, **1 hour**, **2 hours** or **Until I
 turn it off**. It is the app's own, in the style of `caffeinate -i`, and it needs no fan service. While it is on, a
 cup shows in the menu bar and the panel's menu says **Turn Off** beside it. The Mac does not go to idle sleep; the
-display can still turn off. Closing the lid still puts the Mac to sleep, and so does choosing Sleep in the Apple menu.
+display can still turn off. Closing the lid follows **Lid closed and safeguards** and macOS. You can still choose Sleep in the Apple menu.
 The fans are not touched: nothing here writes to the SMC. If Fan Monitor quits or crashes, macOS lets go of what it was
 holding by itself.
 
@@ -183,6 +183,25 @@ you turn Keep awake off, with the display on if you chose that. The battery limi
 stop it on battery; the cup and the line on Overview show that it is on. If you would rather it didn't come back after
 a restart, choose a time, or **Turn Off** before you shut the Mac down.
 
+## Lid closed and safeguards
+
+Open **Energy › Lid closed and safeguards**. **Sleep** follows macOS. **Stay awake on power** is available on
+MacBooks with fans and the fan service. Plug in power, open the lid and let the Mac cool before closing it.
+Once the option is ready, the Mac stays awake on power even with the lid open. The display can still
+turn off. A power bank counts as power. The Mac can sleep when the power is unplugged, your session leaves the screen, or
+Fan Monitor or its service stops. Keep the Mac on a desk where it can cool.
+
+While closed, the fans follow a stronger curve and manual fan control and Quiet Fans pause. For sustained heat,
+Fan Monitor requests Low Power. It puts the Mac to sleep if the chip reaches **Sleep above** (90 °C by default,
+or 80 or 85 °C) for a minute, or if other safeguards trip, including high battery temperature or a missing
+temperature reading. Open the lid to clear that stop. Low Power returns to its previous setting once the lid
+is open and the Mac has cooled.
+
+If the Mac gets dangerously hot and cannot sleep, Fan Monitor can shut it down. Save your work before leaving
+the Mac running closed. The service retries the shutdown request every 30 seconds if the Mac remains awake
+at that safety level and the earlier helper has exited. At the next login Fan Monitor shows
+**Fan Monitor requested a shutdown** once. **Stay awake on power** is off until you turn it on again.
+
 ## Keep the Mac awake while it's hot
 
 The **Energy** tab, **Keep the Mac awake while it's hot**, on by default.
@@ -190,7 +209,7 @@ The **Energy** tab, **Keep the Mac awake while it's hot**, on by default.
 A Mac that goes to idle sleep in the middle of a long build wakes for Power Nap, where macOS keeps the fans quiet,
 and overheats. So once the average temperature has been 68 °C or more for 30 seconds, `fancurve` keeps the Mac from
 going to idle sleep; Overview says **Keeping the Mac awake while it's hot**. A shorter spike doesn't count: it used
-to keep the Mac awake for 3 minutes. The display still sleeps, and closing the lid still puts the Mac to sleep. It
+to keep the Mac awake for 3 minutes. The display still sleeps. With **Stay awake on power** active and the lid closed, the hot rule lets go when there is no external display. It
 lets go once the temperature has been below 64 °C for 3 minutes, or when you turn the setting off. It applies with
 every profile.
 

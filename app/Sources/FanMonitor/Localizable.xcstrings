@@ -30,6 +30,34 @@
         }
       }
     },
+    "%lld °C" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld °C"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld °C"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld °C"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld °C"
+          }
+        }
+      }
+    },
     "%@ ago" : {
       "comment" : "A time span before now",
       "localizations" : {
@@ -1641,6 +1669,34 @@
         }
       }
     },
+    "As macOS does." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wie in macOS."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As macOS does."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comme dans macOS."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Come in macOS."
+          }
+        }
+      }
+    },
     "Ask" : {
       "comment" : "During calls: ask each time",
       "localizations" : {
@@ -1838,6 +1894,62 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Media su %@"
+          }
+        }
+      }
+    },
+    "Awake on power" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Am Netz wach"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Awake on power"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Éveillé sur secteur"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sveglio con alimentatore"
+          }
+        }
+      }
+    },
+    "Awake on power with the lid closed." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit geschlossenem Deckel am Netz wach."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Awake on power with the lid closed."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Éveillé sur secteur, capot fermé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sveglio con alimentatore e coperchio chiuso."
           }
         }
       }
@@ -2966,6 +3078,34 @@
         }
       }
     },
+    "Don’t close it in a bag or sleeve: it can’t cool there." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den Mac nicht in einer Tasche oder Hülle schließen. Dort kann er nicht abkühlen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Don’t close it in a bag or sleeve: it can’t cool there."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ne fermez pas le Mac dans une sacoche ou une housse. Il ne peut pas y refroidir."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non chiudere il Mac in una borsa o custodia. Lì non può raffreddarsi."
+          }
+        }
+      }
+    },
     "Don’t Show Again" : {
       "comment" : "Button of the notification after an automatic update",
       "localizations" : {
@@ -3597,6 +3737,62 @@
         }
       }
     },
+    "Fan Monitor asked the Mac to shut down." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fan Monitor hat das Ausschalten des Mac angefordert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fan Monitor asked the Mac to shut down."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fan Monitor a demandé l’arrêt du Mac."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fan Monitor ha richiesto lo spegnimento del Mac."
+          }
+        }
+      }
+    },
+    "Fan Monitor asked the Mac to sleep." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fan Monitor hat den Ruhezustand angefordert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fan Monitor asked the Mac to sleep."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fan Monitor a demandé la mise en veille du Mac."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fan Monitor ha richiesto lo stop del Mac."
+          }
+        }
+      }
+    },
     "Fan Monitor couldn’t restart itself. Quit it and open it again to use the new language." : {
       "localizations" : {
         "de" : {
@@ -3659,6 +3855,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fan Monitor si è chiuso in modo imprevisto. Vuoi inviare una segnalazione?"
+          }
+        }
+      }
+    },
+    "Fan Monitor requested a shutdown" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fan Monitor hat das Ausschalten angefordert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fan Monitor requested a shutdown"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fan Monitor a demandé l’arrêt du Mac"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fan Monitor ha richiesto lo spegnimento"
           }
         }
       }
@@ -4360,6 +4584,34 @@
         }
       }
     },
+    "If the closed Mac gets hot, Fan Monitor turns on Low Power, then asks it to sleep. If it gets dangerously hot and sleep fails, it shuts down. The Mac can also sleep if the fan service or Fan Monitor stops." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wird der geschlossene Mac heiß, schaltet Fan Monitor den Stromsparmodus ein und fordert den Ruhezustand an. Wird er gefährlich heiß und der Ruhezustand schlägt fehl, schaltet er sich aus. Auch wenn der Lüfterdienst oder Fan Monitor beendet wird, kann der Mac in den Ruhezustand wechseln."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If the closed Mac gets hot, Fan Monitor turns on Low Power, then asks it to sleep. If it gets dangerously hot and sleep fails, it shuts down. The Mac can also sleep if the fan service or Fan Monitor stops."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si le Mac fermé chauffe, Fan Monitor active le mode économie d’énergie, puis demande la mise en veille. En cas de surchauffe dangereuse et d’échec de la mise en veille, le Mac s’éteint. Il peut aussi se mettre en veille si le service de ventilation ou Fan Monitor s’arrête."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se il Mac chiuso si scalda, Fan Monitor attiva il risparmio energetico, poi chiede lo stop. Se il calore diventa pericoloso e lo stop non riesce, il Mac si spegne. Il Mac può entrare in stop anche se il servizio ventole o Fan Monitor si arresta."
+          }
+        }
+      }
+    },
     "If they stay at a fixed speed, restart the Mac." : {
       "localizations" : {
         "de" : {
@@ -4908,6 +5160,34 @@
         }
       }
     },
+    "Keep awake paused by the lid safeguards." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wachhalten durch den Deckelschutz pausiert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep awake paused by the lid safeguards."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Maintien en éveil suspendu par la protection du capot."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mantieni sveglio in pausa per la protezione del coperchio."
+          }
+        }
+      }
+    },
     "Keep Waiting" : {
       "localizations" : {
         "de" : {
@@ -5151,6 +5431,62 @@
         }
       }
     },
+    "Lid closed and safeguards" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geschlossener Deckel und Schutz"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lid closed and safeguards"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capot fermé et protections"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coperchio chiuso e protezioni"
+          }
+        }
+      }
+    },
+    "Lid closed: awake on power." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deckel geschlossen: am Netz wach."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lid closed: awake on power."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capot fermé : éveillé sur secteur."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coperchio chiuso: sveglio con alimentatore."
+          }
+        }
+      }
+    },
     "Loading power history…" : {
       "comment" : "Power history is still being read",
       "localizations" : {
@@ -5313,6 +5649,34 @@
         }
       }
     },
+    "Low Power on: the closed Mac is hot" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stromsparmodus aktiv: Der geschlossene Mac ist heiß"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Low Power on: the closed Mac is hot"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mode économie d’énergie activé : le Mac fermé chauffe"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Risparmio energetico attivo: il Mac chiuso è caldo"
+          }
+        }
+      }
+    },
     "Low Power since %@: the chip got hot." : {
       "localizations" : {
         "de" : {
@@ -5360,6 +5724,62 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Consumo del Mac"
+          }
+        }
+      }
+    },
+    "macOS refused to keep the Mac awake with the lid closed." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS hat das Wachhalten bei geschlossenem Deckel verweigert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS refused to keep the Mac awake with the lid closed."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS a refusé de maintenir le Mac éveillé capot fermé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS ha rifiutato di mantenere il Mac sveglio a coperchio chiuso."
+          }
+        }
+      }
+    },
+    "Manual fan control pauses with the lid closed." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bei geschlossenem Deckel pausiert die manuelle Lüftersteuerung."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manual fan control pauses with the lid closed."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le contrôle manuel des ventilateurs est suspendu capot fermé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il controllo manuale delle ventole è in pausa a coperchio chiuso."
           }
         }
       }
@@ -6011,6 +6431,34 @@
         }
       }
     },
+    "Needs the fan service" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lüfterdienst erforderlich"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs the fan service"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Service de ventilation requis"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Serve il servizio ventole"
+          }
+        }
+      }
+    },
     "Net, first to last" : {
       "comment" : "Power history: difference between the first and last battery levels",
       "localizations" : {
@@ -6193,6 +6641,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mai"
+          }
+        }
+      }
+    },
+    "Not in effect now." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Derzeit außer Kraft."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not in effect now."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inactif pour le moment."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Al momento non attivo."
           }
         }
       }
@@ -6740,6 +7216,34 @@
         }
       }
     },
+    "On power, the Mac stays awake even with the lid open. The display can still turn off. With the lid closed, it sleeps when unplugged. A power bank counts as power." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Am Netz bleibt der Mac auch mit offenem Deckel wach. Das Display kann sich weiterhin ausschalten. Mit geschlossenem Deckel wechselt der Mac nach dem Abziehen in den Ruhezustand. Eine Powerbank zählt als Stromquelle."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On power, the Mac stays awake even with the lid open. The display can still turn off. With the lid closed, it sleeps when unplugged. A power bank counts as power."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sur secteur, le Mac reste éveillé même capot ouvert. L’écran peut toujours s’éteindre. Capot fermé, le Mac se met en veille si vous le débranchez. Une batterie externe compte comme une alimentation secteur."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Con l’alimentatore il Mac resta sveglio anche a coperchio aperto. Lo schermo può comunque spegnersi. A coperchio chiuso il Mac entra in stop se stacchi l’alimentazione. Vale anche un power bank."
+          }
+        }
+      }
+    },
     "On top" : {
       "localizations" : {
         "de" : {
@@ -6983,6 +7487,34 @@
         }
       }
     },
+    "Only while you’re the user on screen" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur solange du am Bildschirm angemeldet bist"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only while you’re the user on screen"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seulement pendant que votre session est à l’écran"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo mentre il tuo utente è sullo schermo"
+          }
+        }
+      }
+    },
     "Only while you’re the user on screen." : {
       "localizations" : {
         "de" : {
@@ -7045,6 +7577,62 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Apri al login"
+          }
+        }
+      }
+    },
+    "Open the lid before using Stay awake on power again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öffne den Deckel, bevor du Wach bleiben am Netz erneut nutzt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open the lid before using Stay awake on power again."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrez le capot avant de réutiliser Rester éveillé sur secteur."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apri il coperchio prima di usare di nuovo Resta sveglio con alimentatore."
+          }
+        }
+      }
+    },
+    "Open the lid to help the Mac cool." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öffne den Deckel, damit der Mac leichter abkühlt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open the lid to help the Mac cool."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrez le capot pour aider le Mac à refroidir."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apri il coperchio per aiutare il Mac a raffreddarsi."
           }
         }
       }
@@ -7586,6 +8174,34 @@
         }
       }
     },
+    "Put to sleep: the closed Mac got too hot" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ruhezustand: Der geschlossene Mac wurde zu heiß"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Put to sleep: the closed Mac got too hot"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mise en veille : le Mac fermé est devenu trop chaud"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In stop: il Mac chiuso si è scaldato troppo"
+          }
+        }
+      }
+    },
     "Quiet Fans" : {
       "localizations" : {
         "de" : {
@@ -7830,6 +8446,34 @@
         }
       }
     },
+    "Quit that app, or run “sudo pmset -a disablesleep 0”." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beende diese App oder führe „sudo pmset -a disablesleep 0“ aus."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quit that app, or run “sudo pmset -a disablesleep 0”."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quittez cette app ou exécutez « sudo pmset -a disablesleep 0 »."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esci da quell’app o esegui «sudo pmset -a disablesleep 0»."
+          }
+        }
+      }
+    },
     "Quit…" : {
       "localizations" : {
         "de" : {
@@ -7893,6 +8537,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Lettura…"
+          }
+        }
+      }
+    },
+    "Ready to stay awake when you close the lid." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bereit, beim Schließen des Deckels wach zu bleiben."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ready to stay awake when you close the lid."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prêt à rester éveillé quand vous fermez le capot."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pronto a restare sveglio quando chiudi il coperchio."
           }
         }
       }
@@ -8145,6 +8817,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Segnala…"
+          }
+        }
+      }
+    },
+    "Required" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erforderlich"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Required"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obligatoire"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obbligatorio"
           }
         }
       }
@@ -8560,6 +9260,118 @@
         }
       }
     },
+    "Sleep" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ruhezustand"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sleep"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Veille"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop"
+          }
+        }
+      }
+    },
+    "Sleep above" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ruhezustand ab"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sleep above"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mettre en veille au-dessus de"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop sopra"
+          }
+        }
+      }
+    },
+    "Sleep is off for the whole Mac" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Ruhezustand ist für den ganzen Mac deaktiviert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sleep is off for the whole Mac"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La mise en veille est désactivée pour tout le Mac"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lo stop è disattivato per tutto il Mac"
+          }
+        }
+      }
+    },
+    "Slept with the lid closed at %@." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ruhezustand mit geschlossenem Deckel um %@."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Slept with the lid closed at %@."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mise en veille capot fermé à %@."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In stop a coperchio chiuso alle %@."
+          }
+        }
+      }
+    },
     "Slowing down: %@ has finished." : {
       "comment" : "The fans; the argument is a process, like java or Gradle daemon",
       "localizations" : {
@@ -8785,6 +9597,34 @@
         }
       }
     },
+    "Stay awake on power" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wach bleiben am Netz"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stay awake on power"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rester éveillé sur secteur"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resta sveglio con alimentatore"
+          }
+        }
+      }
+    },
     "Stay Quiet" : {
       "comment" : "Keep the fans quiet after the call, until turned off",
       "localizations" : {
@@ -9004,6 +9844,62 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Processo di sistema: solo macOS può fermarlo."
+          }
+        }
+      }
+    },
+    "The closed Mac got too hot and could not sleep. Stay awake on power was turned off." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der geschlossene Mac wurde zu heiß und konnte nicht in den Ruhezustand wechseln. Wach bleiben am Netz wurde ausgeschaltet."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The closed Mac got too hot and could not sleep. Stay awake on power was turned off."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le Mac fermé est devenu trop chaud et n’a pas pu se mettre en veille. Rester éveillé sur secteur a été désactivé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il Mac chiuso si è scaldato troppo e non è riuscito a entrare in stop. Resta sveglio con alimentatore è stato disattivato."
+          }
+        }
+      }
+    },
+    "The closed Mac is hot. Fan Monitor requested Low Power." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der geschlossene Mac ist heiß. Fan Monitor hat den Stromsparmodus angefordert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The closed Mac is hot. Fan Monitor requested Low Power."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le Mac fermé chauffe. Fan Monitor a demandé le mode économie d’énergie."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il Mac chiuso è caldo. Fan Monitor ha richiesto il risparmio energetico."
           }
         }
       }
@@ -10001,6 +10897,34 @@
         }
       }
     },
+    "This Mac has no lid." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Mac hat keinen Deckel."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This Mac has no lid."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce Mac n’a pas de capot."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questo Mac non ha un coperchio."
+          }
+        }
+      }
+    },
     "This profile leaves them to macOS." : {
       "localizations" : {
         "de" : {
@@ -10447,6 +11371,34 @@
         }
       }
     },
+    "Waiting for a battery temperature reading." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Warten auf einen Messwert für die Batterietemperatur."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for a battery temperature reading."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En attente d’une mesure de la température de la batterie."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In attesa di una lettura della temperatura della batteria."
+          }
+        }
+      }
+    },
     "Waiting for approval" : {
       "localizations" : {
         "de" : {
@@ -10487,6 +11439,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "In attesa che macOS riprenda le ventole da fancurve. Può richiedere fino a 95 secondi."
+          }
+        }
+      }
+    },
+    "Waiting for the lid to be open, power connected and the Mac cool." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Warten, bis der Deckel offen, der Mac am Netz und abgekühlt ist."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for the lid to be open, power connected and the Mac cool."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En attente d’un Mac refroidi, branché et capot ouvert."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In attesa che il Mac sia fresco, collegato e con il coperchio aperto."
           }
         }
       }
@@ -10597,6 +11577,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Terrà sveglio il Mac quando blocchi lo schermo."
+          }
+        }
+      }
+    },
+    "With the lid closed" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bei geschlossenem Deckel"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "With the lid closed"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capot fermé"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A coperchio chiuso"
           }
         }
       }

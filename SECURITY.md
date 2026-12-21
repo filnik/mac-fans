@@ -36,6 +36,15 @@ latest at once.
 How the pieces trust each other is in [PROTOCOL.md](PROTOCOL.md); how releases are signed is in
 [docs/RELEASE.md](docs/RELEASE.md).
 
+## Closed-lid protection
+
+The fan service accepts lid commands from root acting for the console user or the authenticated Fan Monitor
+running in that user's session. It bounds and expires the lease in memory and owns the power assertion. The app's
+watchdog can release its own Keep awake assertions. The service uses IOKit for verified sleep and, only at the last
+thermal step, spawns the fixed system executable `/sbin/shutdown -h now` with an empty environment. The socket
+supplies no paths or arguments to that program. The service writes one fixed-size local shutdown record under
+`/var/db/fancurve`.
+
 ## Out of scope
 
 Anything that needs an administrator's password or root already, a Mac with System Integrity Protection turned off,

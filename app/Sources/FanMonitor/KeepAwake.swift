@@ -43,7 +43,7 @@ enum KeepAwake {
         case onlyLocked(Bool), display(Bool), userOnScreen(Bool), floor(Int)
     }
 
-    enum Pause: Sendable, Equatable { case battery, session }
+    enum Pause: Sendable, Equatable { case battery, session, safeguard }
 
     enum State: Sendable, Equatable {
         case off
@@ -89,6 +89,8 @@ enum KeepAwake {
         var options = Options()
         /// false on a desktop: the battery rows and sentences are left out.
         var hasBattery = true
+        var lidArmed = false
+        var lidSleeps = true
 
         var isOn: Bool { state == .on }
     }
@@ -132,6 +134,7 @@ enum KeepAwake {
         private let defaults: UserDefaults
         private let now: () -> Date
         private var watching = false
+        private var lidInhibited = false
         private var restored = false
         private var told: Snapshot?
 
@@ -192,6 +195,14 @@ enum KeepAwake {
         /// An event, or the Mac woke: the same rules on a fresh reading.
         func reevaluate() { apply(force: false) }
 
+        /// The lid lease can reuse the session reading taken while changing the assertion.
+        @discardableResult
+        func inhibitForLid(_ inhibited: Bool) -> Bool? {
+            guard inhibited != lidInhibited else { return nil }
+            lidInhibited = inhibited
+            return apply(force: false)
+        }
+
         /// The app quits: every observer, timer and assertion goes; the choice stays saved for the next launch.
         func shutdown() {
             backend.arm(at: nil)
@@ -201,9 +212,11 @@ enum KeepAwake {
             decision = Decision()
         }
 
-        private func apply(force: Bool) {
+        @discardableResult
+        private func apply(force: Bool) -> Bool? {
             var reading = Reading()
-            if choice != .off {
+            let readsSession = choice != .off
+            if readsSession {
                 if !watching {
                     watching = true
                     backend.start { [weak self] in self?.reevaluate() }
@@ -217,6 +230,7 @@ enum KeepAwake {
                 save()
             }
             decision = KeepAwake.decide(choice: choice, expires: expires, now: now(), reading: reading, options: options)
+            if lidInhibited && choice != .off { decision = Decision(state: .paused(.safeguard)) }
             if choice == .off {
                 backend.arm(at: nil)
                 backend.hold(system: false, display: false)
@@ -234,6 +248,7 @@ enum KeepAwake {
                 told = snapshot
                 onChange?()
             }
+            return readsSession ? reading.onScreen : nil
         }
 
         private func save() {
@@ -298,10 +313,13 @@ extension KeepAwake {
             guard snapshot.hasBattery else {
                 return display ? String(localized: "The display stays on.") : String(localized: "The display can turn off.")
             }
-            let lid = String(localized: "With the lid closed, it sleeps.")
-            return display
-                ? String(localized: "The display stays on, so on battery it drains faster.") + " " + lid
-                : String(localized: "The display can turn off.") + " " + lid + " " + String(localized: "It uses more battery.")
+            let lid: String? = snapshot.lidArmed
+                ? String(localized: "Lid closed: awake on power.")
+                : snapshot.lidSleeps ? String(localized: "With the lid closed, it sleeps.") : nil
+            let sentences: [String?] = display
+                ? [String(localized: "The display stays on, so on battery it drains faster."), lid]
+                : [String(localized: "The display can turn off."), lid, String(localized: "It uses more battery.")]
+            return sentences.compactMap { $0 }.joined(separator: " ")
         }
 
         /// The caption under the row while Keep awake is on, waiting or paused.
@@ -310,6 +328,7 @@ extension KeepAwake {
             switch snapshot.state {
             case .off: return off
             case .waiting: return waiting + " " + detail(snapshot)
+            case .paused(.safeguard): return String(localized: "Keep awake paused by the lid safeguards.")
             case .paused(.battery):
                 return until.map { String(localized: "It goes on again on power, until \($0).", comment: "A time of day") }
                     ?? String(localized: "It goes on again on power.")

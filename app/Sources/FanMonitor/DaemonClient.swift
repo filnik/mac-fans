@@ -99,6 +99,9 @@ struct DaemonClient: Sendable {
         switch reason {
         case "max-cooling": return String(localized: "Not available while the chip is at \(Format.degrees(emergencyOn)) °C or more.")
         case "permission denied": return String(localized: "This build of Fan Monitor is not authorized to change settings.")
+        case "sleep disabled": return LidWords.sleepDisabled
+        case "no lid": return String(localized: "This Mac has no lid.")
+        case "lid latched": return LidWords.reopen
         case "no fans": return String(localized: "This Mac has no fans")
         case "timeout": return String(localized: "The fan service timed out. Try again.")
         case "cannot save settings": return String(localized: "fancurve could not save its settings.")
@@ -110,6 +113,11 @@ struct DaemonClient: Sendable {
     /// Starts or renews the quiet of a call for `seconds` (30...600).
     static func quiet(seconds: Int) -> String { "quiet \(min(max(seconds, 30), 600))" }
     static let quietOff = "quiet off"
+    static let lidOff = "lid-awake off"
+    static func lidLease(renew: Bool, external: Bool) -> String {
+        "lid-awake \(renew ? "renew" : "ac") 90 \(external ? 1 : 0)"
+    }
+    static func lidTrip(_ degrees: Int) -> String { "lid-trip \(degrees)" }
     static func keepAwake(_ on: Bool) -> String { "keep-awake \(on ? "on" : "off")" }
     /// macOS's energy mode for one power source: 0 Automatic, 1 Low Power, 2 High Power.
     static func energyMode(_ source: StatusV2.PowerSource, _ mode: Int) -> String {
