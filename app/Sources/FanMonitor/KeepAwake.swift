@@ -326,13 +326,13 @@ extension KeepAwake {
         static func caption(_ snapshot: Snapshot, _ calendar: Calendar = .current) -> String {
             let until = snapshot.expires.map { time($0, calendar) }
             switch snapshot.state {
-            case .off: return off
+            case .off: return snapshot.hasBattery ? off : String(localized: "The Mac sleeps as usual.")
             case .waiting: return waiting + " " + detail(snapshot)
             case .paused(.safeguard): return String(localized: "Keep awake paused by the lid safeguards.")
-            case .paused(.battery):
+            case .paused(.battery) where snapshot.hasBattery:
                 return until.map { String(localized: "It goes on again on power, until \($0).", comment: "A time of day") }
                     ?? String(localized: "It goes on again on power.")
-            case .on, .paused(.session):
+            case .on, .paused(.session), .paused(.battery):
                 let mine = snapshot.options.userOnScreen
                 let lead: String? = switch (until, mine) {
                 case (let until?, true): String(localized: "Until \(until), only while you’re the user on screen.", comment: "A time of day")

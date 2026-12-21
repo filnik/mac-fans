@@ -62,6 +62,8 @@ power** ready, the Mac stays awake on power even with the lid open. The display 
 **Power**, **Keep awake**, **Keep the Mac awake while it's hot** and **Energy mode** are in the panel's **Energy** tab, not in
 Settings: see [the Energy tab](menu-bar-and-panel.md#energy), [Keep the Mac awake](behaviours.md#keep-the-mac-awake),
 [the hot rule](behaviours.md#keep-the-mac-awake-while-its-hot) and [energy mode](behaviours.md#energy-mode).
+The hot rule requires more than 20% charge when a Mac with a battery runs on battery. **Energy mode**
+shows only **Power adapter** on a desktop.
 
 ## Processes
 

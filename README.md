@@ -39,8 +39,8 @@ the Trash (with Homebrew, `brew uninstall --cask fan-monitor`); [to remove every
   signals that the CPU is about to sleep. The service resumes control when macOS reports that the CPU is back.
 - **When in doubt, louder.** **Max cooling** at 105 °C, full speed when the sensors stop answering, and the fans back
   to Apple before sleep and whenever [the service](docs/guide/service.md) stops.
-- **A profile and an energy mode per power source**: one for the power adapter, one for the battery. The energy mode
-  is Automatic, Low Power, or High Power on the Macs that have it.
+- **A profile and an energy mode per power source**: one for the power adapter, plus one for the battery on Macs that
+  have one. The energy mode is Automatic, Low Power, or High Power on the Macs that have it.
 - **By hand**: both fans at the percentage you choose, for a while or until you switch back.
 - **Quiet during calls**, also by hand with **Quiet Fans**: the fans go to Apple and the energy mode never goes up, and
   drops to Low Power if the chip gets hot.
@@ -50,9 +50,9 @@ the Trash (with Homebrew, `brew uninstall --cask fan-monitor`); [to remove every
 - **Stay awake on power** keeps a fan-equipped MacBook awake with the lid closed and a power adapter connected.
   Fan Monitor can lower power, put the Mac to sleep or shut it down to protect it.
   See [Lid closed and safeguards](docs/guide/behaviours.md#lid-closed-and-safeguards).
-- **Battery** shows what the Mac uses and what the charger gives, with a plug in the menu bar and a notification
-  when the battery drains while plugged in. **Power history** shows up to 7 days of charger power, Mac draw and
-  battery charge.
+- On Macs with a battery, **Battery** shows what the Mac uses and what the charger gives, with a plug in the menu bar
+  and a notification when the battery drains while plugged in. **Power history** shows up to 7 days of charger power,
+  Mac draw and battery charge.
 
 Every tab and setting, with screenshots, is in the [user guide](docs/README.md#user-guide).
 

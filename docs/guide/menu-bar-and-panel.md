@@ -90,8 +90,9 @@ From the top:
   Mac awake: battery at 20% or less**, when it would but the battery is low. The Keep awake and hot-rule lines
   open the [Energy tab](#energy) when you click them.
 - **Profile**, with the power source in use and the profile menu: **Apple** under **Apple runs the fans**,
-  **Moderate** and **Aggressive** under **fancurve runs the fans**, then **Settings…**, which shows the other power
-  source's profile and opens **Settings › Fans**. [Profiles and the curve](fans.md) explains each one.
+  **Moderate** and **Aggressive** under **fancurve runs the fans**, then **Settings…**, which opens **Settings › Fans**.
+  On Macs with a battery, **Settings…** also shows the other power source's profile. [Profiles and the curve](fans.md)
+  explains each one.
 - **The curve**: the profile's six levels, from **Apple** to **Max**, with the temperature where each starts and
   Fan 1's speed on this Mac; where the fans differ, the pointer on a level shows each fan's
   ([each fan's speeds](fans.md#each-fans-speeds)). The filled segment is the level in use and the marker is where the average is. A dashed segment is the level the
@@ -135,6 +136,9 @@ A Mac without fans shows **This Mac has no fans** and no fan rows or slider.
   [keep awake](behaviours.md#keep-the-mac-awake-while-its-hot).
 - **Energy mode**: **Automatic**, **Low Power** or **High Power** for the power adapter and for the battery, the same
   setting as in System Settings › Battery. See [energy mode](behaviours.md#energy-mode).
+
+On desktop Macs, **Energy mode** shows only **Power adapter**. The tab leaves out the battery threshold, battery
+messages and **Lid closed and safeguards**.
 
 The hot rule and Energy mode need the fan service: without it their controls are dimmed and the note says **Needs
 fancurve running.** Keep awake does not.

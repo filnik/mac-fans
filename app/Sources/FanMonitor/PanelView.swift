@@ -380,7 +380,7 @@ struct ProfileMenu: View {
     var paused = false
     var disabled = false
     /// "Settings…" at the bottom, with what the other power source uses.
-    var settings: (detail: String, open: () -> Void)?
+    var settings: (detail: String?, open: () -> Void)?
     let pick: (Profile) -> Void
 
     var body: some View {
@@ -391,7 +391,7 @@ struct ProfileMenu: View {
                 Divider()
                 Button { settings.open() } label: {
                     Text("Settings…")
-                    Text(settings.detail)
+                    if let detail = settings.detail { Text(detail) }
                 }
             }
         } label: {

@@ -1764,6 +1764,34 @@
         }
       }
     },
+    "At 68 °C or more, so the fans can cool it." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ab 68 °C, damit die Lüfter ihn kühlen können."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "At 68 °C or more, so the fans can cool it."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "À 68 °C ou plus, pour que les ventilateurs le refroidissent."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A 68 °C o più, perché le ventole possano raffreddarlo."
+          }
+        }
+      }
+    },
     "At 68 °C or more, so the fans can cool it. On battery, above 20%." : {
       "localizations" : {
         "de" : {
@@ -3362,6 +3390,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Disegna lo schermo"
+          }
+        }
+      }
+    },
+    "During a call, fancurve keeps the energy mode no higher than Automatic." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Während eines Anrufs hält fancurve den Energiemodus höchstens auf „Automatisch“."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "During a call, fancurve keeps the energy mode no higher than Automatic."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pendant un appel, fancurve maintient le mode énergétique au niveau Automatique ou en dessous."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Durante una chiamata, fancurve mantiene la modalità energetica al massimo su «Automatica»."
           }
         }
       }
@@ -9926,6 +9982,34 @@
         }
       }
     },
+    "The Mac sleeps as usual." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Mac geht wie gewohnt in den Ruhezustand."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Mac sleeps as usual."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le Mac se met en veille comme d’habitude."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il Mac va in stop come sempre."
+          }
+        }
+      }
+    },
     "The average has been below %@ °C for %@. If it stays there, the fans slow down." : {
       "localizations" : {
         "de" : {
@@ -11533,6 +11617,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mentre un browser o un’app di chiamate usa il microfono, le ventole restano ad Apple e la modalità energetica non supera «Automatica», o passa a «Risparmio energetico» se il chip si scalda. A fine chiamata torna tutto com’era. Il raffreddamento massimo resta attivo."
+          }
+        }
+      }
+    },
+    "While the chip is hot, 68 °C or more on average for half a minute, the Mac doesn’t go to sleep on its own, so the fans can keep cooling it. A Mac that goes to sleep hot can end up waking and sleeping over and over. The screen still turns off, and the Mac sleeps as usual once it has cooled down." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solange der Chip heiß ist, im Mittel eine halbe Minute lang 68 °C oder mehr, geht der Mac nicht von selbst in den Ruhezustand, damit die Lüfter ihn weiter kühlen können. Ein Mac, der heiß in den Ruhezustand geht, kann immer wieder aufwachen und einschlafen. Der Bildschirm schaltet sich trotzdem aus, und sobald der Mac abgekühlt ist, geht er wie gewohnt in den Ruhezustand."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "While the chip is hot, 68 °C or more on average for half a minute, the Mac doesn’t go to sleep on its own, so the fans can keep cooling it. A Mac that goes to sleep hot can end up waking and sleeping over and over. The screen still turns off, and the Mac sleeps as usual once it has cooled down."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tant que la puce est chaude, 68 °C ou plus en moyenne pendant une demi-minute, le Mac ne se met pas en veille tout seul, pour que les ventilateurs puissent continuer à le refroidir. Un Mac mis en veille à chaud peut finir par se réveiller et se rendormir sans arrêt. L’écran s’éteint quand même, et le Mac se met en veille comme d’habitude une fois refroidi."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Finché il chip è caldo, 68 °C o più in media per mezzo minuto, il Mac non va in stop da solo, così le ventole possono continuare a raffreddarlo. Un Mac che va in stop da caldo può finire per riattivarsi e riaddormentarsi di continuo. Lo schermo si spegne comunque, e il Mac torna ad andare in stop come sempre appena si è raffreddato."
           }
         }
       }

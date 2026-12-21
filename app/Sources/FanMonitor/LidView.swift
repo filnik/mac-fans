@@ -74,7 +74,9 @@ struct LidView: View, SettingsRows {
         default: break
         }
         if enabled {
-            if state?.blocked == "battery_reading" { return String(localized: "Waiting for a battery temperature reading.") }
+            if model.awake.hasBattery && state?.blocked == "battery_reading" {
+                return String(localized: "Waiting for a battery temperature reading.")
+            }
             if state?.blocked == "assertion_failed" { return String(localized: "macOS refused to keep the Mac awake with the lid closed.") }
             if state?.regime == true { return String(localized: "Awake on power with the lid closed.") }
             if state?.armed == true { return String(localized: "Ready to stay awake when you close the lid.") }

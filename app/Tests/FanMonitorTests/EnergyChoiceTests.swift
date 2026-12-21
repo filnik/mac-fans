@@ -23,6 +23,42 @@ struct EnergyChoiceTests {
         #expect(EnergyModeError.message("pmset failed") == EnergyModeError.message("pmset timed out"))
     }
 
+    @Test func `the energy mode shows only the power adapter on a desktop with or without the daemon`() {
+        let smc = Samples.smc(manual: false)
+        let desktop = KeepAwake.Snapshot(hasBattery: false)
+        let fallback = PanelModel.make(status: nil, smc: smc, fallbackCurve: .standard, now: Samples.now, awake: desktop)
+        #expect(fallback.settings.energy.isEmpty)
+        #expect(fallback.energyRows == [EnergyRow(source: .ac)])
+        let fields = Samples.v2(["energy_mode": ["ac": 1, "battery": -1], "energy_high_power": ["ac": false]])
+        let status = Samples.status(fields)
+        let loaded = PanelModel.make(status: status, smc: smc, fallbackCurve: .standard, now: Samples.now, awake: desktop)
+        #expect(loaded.energyRows == [EnergyRow(source: .ac, mode: 1, choice: 1, modes: [0, 1])])
+        let laptop = PanelModel.make(status: nil, smc: smc, fallbackCurve: .standard, now: Samples.now)
+        #expect(laptop.energyRows.map(\.source) == [.ac, .battery])
+    }
+
+    @Test func `the desktop notes omit the battery clause and the low battery warning`() {
+        #expect(EnergyWords.hotNote(hasBattery: false, paused: true) == "At 68 °C or more, so the fans can cool it.")
+        let details = EnergyWords.hotDetails(hasBattery: false)
+        #expect(!details.localizedCaseInsensitiveContains("battery"))
+        #expect(details.contains("on average for half a minute") && details.hasSuffix("once it has cooled down."))
+        #expect(EnergyWords.hotDetails(hasBattery: true) == details + " On battery, only above 20% charge.")
+        #expect(EnergyWords.hotNote(hasBattery: true, paused: true).contains("Paused: the battery is at 20% or less."))
+        #expect(KeepAwake.Words.caption(.init(hasBattery: false)) == "The Mac sleeps as usual.")
+        #expect(EnergyWords.modeNote(hasBattery: false) == "During a call, fancurve keeps the energy mode no higher than Automatic.")
+    }
+
+    @Test func `battery status does not surface in desktop Overview or in the menu bar`() {
+        let fields = Samples.v2(["keep_awake": ["enabled": true, "active": false], "keep_awake_blocked": "battery_low"])
+        let desktop = KeepAwake.Snapshot(choice: .h1, state: .paused(.battery), hasBattery: false)
+        let model = PanelModel.make(status: Samples.status(fields), smc: Samples.smc(manual: false),
+                                    fallbackCurve: .standard, now: Samples.now, awake: desktop, charger: .init(state: .notEnough))
+        #expect(!model.settings.keepAwakeBatteryLow && !model.awakeBlocked && model.statusLine == nil)
+        #expect(model.profile.source == "Power adapter" && model.profile.other == nil)
+        #expect(!model.hasLid && model.charger.state == .absent && !model.menu.charger)
+        #expect(!model.menu.accessibilityLabel.lowercased().contains("battery"))
+    }
+
     @Test func fanProfilesAndPendingChoice() {
         #expect(Profile.allCases == [.apple, .moderate, .aggressive])
         let waiting = rows(["profile": "apple", "profile_ac": "apple", "energy_mode": mode(ac: 1),

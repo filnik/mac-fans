@@ -1,5 +1,25 @@
 import SwiftUI
 
+enum EnergyWords {
+    static func hotNote(hasBattery: Bool, paused: Bool) -> String {
+        guard hasBattery else { return String(localized: "At 68 °C or more, so the fans can cool it.") }
+        let note = String(localized: "At 68 °C or more, so the fans can cool it. On battery, above 20%.")
+        return paused ? String(localized: "Paused: the battery is at 20% or less.") + " " + note : note
+    }
+
+    static func hotDetails(hasBattery: Bool) -> String {
+        hasBattery
+            ? String(localized: "While the chip is hot, 68 °C or more on average for half a minute, the Mac doesn’t go to sleep on its own, so the fans can keep cooling it. A Mac that goes to sleep hot can end up waking and sleeping over and over. The screen still turns off, and the Mac sleeps as usual once it has cooled down. On battery, only above 20% charge.")
+            : String(localized: "While the chip is hot, 68 °C or more on average for half a minute, the Mac doesn’t go to sleep on its own, so the fans can keep cooling it. A Mac that goes to sleep hot can end up waking and sleeping over and over. The screen still turns off, and the Mac sleeps as usual once it has cooled down.")
+    }
+
+    static func modeNote(hasBattery: Bool) -> String {
+        hasBattery
+            ? String(localized: "The same setting as in System Settings › Battery. During a call, fancurve keeps it no higher than Automatic on the current power source.")
+            : String(localized: "During a call, fancurve keeps the energy mode no higher than Automatic.")
+    }
+}
+
 /// The Energy tab: Keep awake, what keeps the Mac awake while it is hot, and macOS's energy mode for each power source.
 struct EnergyView: View, SettingsRows {
     let model: PanelModel
@@ -68,7 +88,7 @@ struct EnergyView: View, SettingsRows {
     private func keepAwakeRow(_ awake: KeepAwake.Snapshot) -> some View {
         let title = String(localized: "Keep the Mac awake")
         let value = KeepAwake.Words.title(awake.choice)
-        let paused: Bool = if case .paused(.battery) = awake.state { true } else { false }
+        let paused = awake.hasBattery && awake.state == .paused(.battery)
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
                 Text(title).font(.ui(13)).foregroundStyle(t.fg)
@@ -168,7 +188,7 @@ struct EnergyView: View, SettingsRows {
     static var hotTitle: String { String(localized: "Keep the Mac awake while it’s hot") }
 
     private var hotRule: some View {
-        let note = String(localized: "At 68 °C or more, so the fans can cool it. On battery, above 20%.")
+        let note = EnergyWords.hotNote(hasBattery: model.awake.hasBattery, paused: settings.keepAwake && settings.keepAwakeBatteryLow)
         let label = String(localized: "About keeping the Mac awake while it’s hot")
         return VStack(alignment: .leading, spacing: 8) {
             group {
@@ -182,7 +202,7 @@ struct EnergyView: View, SettingsRows {
             }
             VStack(spacing: 0) {
                 HStack(alignment: .top, spacing: 6) {
-                    Text(settings.keepAwake && settings.keepAwakeBatteryLow ? String(localized: "Paused: the battery is at 20% or less.") + " " + note : note)
+                    Text(note)
                         .font(.ui(11)).lineSpacing(2).foregroundStyle(t.fg2)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
@@ -207,7 +227,7 @@ struct EnergyView: View, SettingsRows {
     }
 
     private var infoNote: some View {
-        Text("While the chip is hot, 68 °C or more on average for half a minute, the Mac doesn’t go to sleep on its own, so the fans can keep cooling it. A Mac that goes to sleep hot can end up waking and sleeping over and over. The screen still turns off, and the Mac sleeps as usual once it has cooled down. On battery, only above 20% charge.")
+        Text(EnergyWords.hotDetails(hasBattery: model.awake.hasBattery))
             .font(.ui(12)).lineSpacing(2).foregroundStyle(t.fg)
             .fixedSize(horizontal: false, vertical: true)
             .padding(EdgeInsets(top: 11, leading: 13, bottom: 12, trailing: 13))
@@ -218,12 +238,11 @@ struct EnergyView: View, SettingsRows {
             .onTapGesture { infoOpen = false }
     }
 
-    /// macOS's energy mode for each power source, as in System Settings › Battery: whatever the fan profile is.
+    /// macOS's energy mode for each available power source, whatever the fan profile is.
     private var energyMode: some View {
-        let rows = settings.energy.isEmpty ? [EnergyRow(source: .ac), EnergyRow(source: .battery)] : settings.energy
         let title = String(localized: "Energy mode")
         return section("Energy mode") {
-            ForEach(rows, id: \.source) { energy in
+            ForEach(model.energyRows, id: \.source) { energy in
                 let source = energy.source == .ac ? String(localized: "Power adapter") : String(localized: "Battery")
                 let off = disabled || !settings.energyAvailable || energy.mode == nil
                 if energy.source == .battery { t.sep.frame(height: 0.5).padding(.leading, 38) }
@@ -260,7 +279,7 @@ struct EnergyView: View, SettingsRows {
             }
         } note: {
             settings.energyError ?? settings.link.reason ?? (settings.energyAvailable ? nil : String(localized: "Needs a newer fancurve."))
-                ?? String(localized: "The same setting as in System Settings › Battery. During a call, fancurve keeps it no higher than Automatic on the current power source.")
+                ?? EnergyWords.modeNote(hasBattery: model.awake.hasBattery)
         }
     }
 }

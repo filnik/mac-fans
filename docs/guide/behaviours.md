@@ -213,15 +213,16 @@ to keep the Mac awake for 3 minutes. The display still sleeps. With **Stay awake
 lets go once the temperature has been below 64 °C for 3 minutes, or when you turn the setting off. It applies with
 every profile.
 
-On battery it works only while the charge is above 20%. At 20% or less, or when the charge can't be read, it pauses
-and the panel says why.
+On Macs with a battery, the hot rule works on battery only while the charge is above 20%. At 20% or less, or when the
+charge can't be read, it pauses and the panel says why. The hot rule uses a fixed threshold. **On battery, stop at**
+sets the limit for **Keep awake**.
 
 ## Energy mode
 
-The **Energy** tab, **Energy mode**, sets **Automatic**, **Low Power** or **High Power** for the power adapter and for
-the battery. It is the same setting as in System Settings › Battery. Nothing changes until you pick a mode: each menu
-shows the mode macOS reports, read again every minute. A choice that is still being applied
-shows as pending, and if macOS refuses a mode, the tab says so.
+The **Energy** tab, **Energy mode**, sets **Automatic**, **Low Power** or **High Power** for the power adapter and, on
+Macs with a battery, for the battery. On those Macs it is the same setting as in System Settings › Battery. Nothing
+changes until you pick a mode. Each menu shows the mode macOS reports, read again every minute. A choice that is still
+being applied shows as pending, and if macOS refuses a mode, the tab says so.
 
 **High Power** is there only on a Mac that has it. On the others, for example a 16-inch MacBook Pro with M1 Pro, macOS
 has just Low Power Mode, on or off, and each menu offers **Automatic** and **Low Power**: everything below works the

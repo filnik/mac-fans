@@ -471,7 +471,7 @@ free software under the MIT license, provided as is: see the [license](../LICENS
 
 Little. The service reads the sensors every 5 seconds and the app redraws the menu bar only when what it shows
 changes. Fans spinning faster than Apple's use some power: on battery, **Apple** or **Moderate** spins them least.
-Keeping the Mac awake on battery happens only above 20% charge.
+On Macs with a battery, **Keep the Mac awake while it's hot** works on battery only above 20% charge.
 
 **Solution:** **Settings › Fans › Profile by power source › Battery**: pick **Apple** for the quietest battery use.
 

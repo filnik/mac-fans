@@ -828,6 +828,11 @@ enum Preview {
         shots.append(Shot(name: "energy-hot-off", model: model(["keep_awake": ["enabled": false, "active": false]], sample), tab: .energy))
         // Keep awake, the app's own: the states of the Energy tab, the Overview line each one says, and the cup in the menu bar.
         let asleepAt = now.addingTimeInterval(3600)
+        // pmset reports only AC. fancurve still sends its stored profile and an unknown energy mode for the absent source.
+        let desktopPower: [String: Any] = [
+            "profile_battery": "moderate", "energy_mode": ["ac": 0, "battery": -1, "error": NSNull()],
+            "energy_high_power": ["ac": false, "battery": NSNull()],
+        ]
         let awakeStates: [(String, KeepAwake.Snapshot, [String: Any])] = [
             ("on", KeepAwake.Snapshot(choice: .h1, state: .on, expires: asleepAt), [:]),
             ("until-off", KeepAwake.Snapshot(choice: .untilOff, state: .on), [:]),
@@ -838,8 +843,8 @@ enum Preview {
              ["power_source": "battery", "profile_battery": "moderate"]),
             ("paused-30", KeepAwake.Snapshot(choice: .untilOff, state: .paused(.battery), options: .init(floor: 30)),
              ["power_source": "battery", "profile_battery": "moderate"]),
-            ("desktop", KeepAwake.Snapshot(choice: .h1, state: .on, expires: asleepAt, hasBattery: false), [:]),
-            ("desktop-display", KeepAwake.Snapshot(choice: .untilOff, state: .on, options: .init(display: true), hasBattery: false), [:]),
+            ("desktop", KeepAwake.Snapshot(choice: .h1, state: .on, expires: asleepAt, hasBattery: false), desktopPower),
+            ("desktop-display", KeepAwake.Snapshot(choice: .untilOff, state: .on, options: .init(display: true), hasBattery: false), desktopPower),
         ]
         shots.append(Shot(name: "energy-keep-awake-off", model: working, tab: .energy))
         for (name, snapshot, changes) in awakeStates {
@@ -871,7 +876,9 @@ enum Preview {
         }
         let noServiceLid = PanelModel.make(status: nil, smc: sample, fallbackCurve: .standard, now: now)
         shots.append(Shot(name: "lid-needs-service", model: noServiceLid, tab: .energy, preset: PanelPreset(lidDetails: true)))
-        shots.append(Shot(name: "lid-desktop", model: model([:], sample, awake: KeepAwake.Snapshot(hasBattery: false)), tab: .energy))
+        let desktop = model(desktopPower, sample, awake: KeepAwake.Snapshot(hasBattery: false))
+        shots.append(Shot(name: "lid-desktop", model: desktop, tab: .energy))
+        shots.append(Shot(name: "energy-hot-info-desktop", model: desktop, tab: .energy, preset: PanelPreset(energyInfo: true)))
         let noFans = SMCSample()
         var air = model(["fans": [], "lid": lidOpen], noFans)
         air.fanless = true

@@ -68,7 +68,7 @@ struct ProfileRow: Sendable, Equatable {
     /// Shown in place of the curve when Apple controls the fans.
     var text: String?
     /// "On battery: Apple", next to Settings… in the menu.
-    var other = ""
+    var other: String?
 }
 
 /// The By hand slider.
@@ -358,6 +358,11 @@ struct PanelModel: Sendable, Equatable {
     var lidAwake: StatusV2.LidAwake?
     var hasLid: Bool { lid != nil || awake.hasBattery }
 
+    var energyRows: [EnergyRow] {
+        let rows = settings.energy.isEmpty ? [EnergyRow(source: .ac), EnergyRow(source: .battery)] : settings.energy
+        return awake.hasBattery ? rows : rows.filter { $0.source == .ac }
+    }
+
     var recentLidSleep: Double? {
         lidAwake?.sleptAt.flatMap { (0..<900).contains(now.timeIntervalSince1970 - $0) ? $0 : nil }
     }
@@ -402,8 +407,8 @@ struct PanelModel: Sendable, Equatable {
         switch awake.state {
         case .on: return .keepAwakeOn(until: awake.expires)
         case .waiting: return .keepAwakeWaiting
-        case .paused(.battery): return .keepAwakePaused(floor: awake.options.floor)
-        case .off, .paused(.session), .paused(.safeguard): break
+        case .paused(.battery) where awake.hasBattery: return .keepAwakePaused(floor: awake.options.floor)
+        case .off, .paused: break
         }
         if keepingAwake { return .holdingHot }
         if awakeBlocked { return .hotBlocked }
@@ -425,6 +430,8 @@ struct PanelModel: Sendable, Equatable {
         charger: Charger.Snapshot = Charger.Snapshot(), chargerNotice: Bool = true
     ) -> PanelModel {
         let v2 = status?.v2
+        let charger = awake.hasBattery ? charger : Charger.Snapshot()
+        let batteryLow = awake.hasBattery && v2?.keepAwakeBatteryLow == true
         let active = v2?.profile ?? .moderate
         let runsFans = status?.profileRunsFans ?? true
         /// The Apple profile chosen with the fans up: they come down a level at a time whatever the average, then macOS has them.
@@ -446,10 +453,12 @@ struct PanelModel: Sendable, Equatable {
         let quiet = QuietControl(
             on: phase == .quiet || phase == .confirming || held || v2?.isQuiet == true, enabled: v2?.quiet != nil && link.takesCommands)
         if let v2 {
-            profile.source = v2.powerSource == .battery ? String(localized: "Battery") : String(localized: "Power adapter")
-            profile.onBattery = v2.powerSource == .battery
-            profile.other = v2.powerSource == .battery
-                ? String(localized: "On power adapter: \(v2.profileAc.name)") : String(localized: "On battery: \(v2.profileBattery.name)")
+            profile.onBattery = awake.hasBattery && v2.powerSource == .battery
+            profile.source = profile.onBattery ? String(localized: "Battery") : String(localized: "Power adapter")
+            if awake.hasBattery {
+                profile.other = profile.onBattery
+                    ? String(localized: "On power adapter: \(v2.profileAc.name)") : String(localized: "On battery: \(v2.profileBattery.name)")
+            }
             // In manual mode only who drives the fans changes: the energy mode stays.
             // The fans manual mode would drive: not one whose limits look wrong. `no_limits` alone says so, as it comes
             // with `error` false where fancurve isn't asked to drive them (the Apple profile, level 0, quiet). "both" only
@@ -660,7 +669,7 @@ struct PanelModel: Sendable, Equatable {
                         ? String(localized: "This profile leaves them to macOS. \(Profile.moderate.name) would run them at \(speeds(curve.speeds(would))).")
                         : String(localized: "This profile leaves them to macOS.")
                 }
-                if v2.powerSource == .battery, v2.profileAc != active {
+                if profile.onBattery, v2.profileAc != active {
                     detail = String(localized: "On battery the profile is \(active.name). \(v2.profileAc.name) comes back when you plug in.")
                     profile.text = active.summary + " " + String(localized: "On power adapter the profile is \(v2.profileAc.name).")
                 }
@@ -848,10 +857,10 @@ struct PanelModel: Sendable, Equatable {
                 ac: v2?.profileAc ?? .moderate, battery: v2?.profileBattery ?? .moderate, keepAwake: v2?.keepAwake.enabled ?? true,
                 link: link, energyError: v2?.energyMode?.error.map(EnergyModeError.message), calls: calls,
                 energy: v2.map { v2 in [.ac, .battery].map { EnergyRow.make($0, v2) } } ?? [],
-                energyAvailable: v2?.energyOverride != nil, keepAwakeBatteryLow: v2?.keepAwakeBatteryLow == true,
+                energyAvailable: v2?.energyOverride != nil, keepAwakeBatteryLow: batteryLow,
                 chargerNotice: chargerNotice),
             link: link, keepingAwake: v2?.keepAwake.active == true,
-            awakeBlocked: v2?.keepAwakeBatteryLow == true && (status?.average ?? 0) >= StatusV2.KeepAwake.hotAt,
+            awakeBlocked: batteryLow && (status?.average ?? 0) >= StatusV2.KeepAwake.hotAt,
             awake: awake, lid: v2?.lid, lidAwake: v2?.lidAwake, charger: charger, notTurning: status == nil ? nil : notTurning(fans, smc.fans), source: v2?.powerSource, call: call)
     }
 
