@@ -77,6 +77,7 @@ struct HandControl: Sendable, Equatable {
     /// The manual value, or in automatic where the fans are in their range.
     var percent: Int
     var isManual = false
+    var isSuspended = false
     var enabled = true
     var tone = Tone.gray
     var caption = ""
@@ -85,6 +86,18 @@ struct HandControl: Sendable, Equatable {
     var until = ""
     /// When the running timer ends.
     var ends: Date?
+
+    mutating func showManual(_ setting: StatusV2.Manual, now: Date, lastDuration: ManualDuration, calendar: Calendar) {
+        isManual = true
+        percent = setting.percent
+        tone = .blue
+        caption = ""
+        ends = setting.until.map { Date(timeIntervalSince1970: $0) }
+        duration = ends.map {
+            lastDuration == .untilSwitchBack ? ManualDuration.covering(max(0, $0.timeIntervalSince(now))) : lastDuration
+        } ?? .untilSwitchBack
+        until = ends.map { String(localized: "Back at \(Format.time($0, calendar))") } ?? ""
+    }
 
     /// What moving the slider asks for: the time left on a running timer, so the move does not restart it.
     func timer(now: Date) -> ManualTimer {
@@ -361,14 +374,27 @@ struct PanelModel: Sendable, Equatable {
     var awake = KeepAwake.Snapshot()
     var lid: StatusV2.Lid?
     var lidAwake: StatusV2.LidAwake?
-    var hasLid: Bool { lid != nil || awake.hasBattery }
+    var lidGuard: StatusV2.LidGuard?
+    var lidGuardNotificationsOff = false
+    var hasLid: Bool { lid != nil || lidGuard != nil || awake.hasBattery }
+    var showsLidAwakeControls: Bool { hasLid && !fanless }
+    var canSetLidGuard: Bool { lidGuard != nil && link.takesCommands }
+    var sleepDisabled: Bool { lidGuard?.sleepDisabled ?? lid?.sleepDisabled ?? false }
+
+    var recentLidGuardAction: StatusV2.LidGuard.Acted? {
+        lidGuard?.acted.flatMap { $0.isRecent(at: now) ? $0 : nil }
+    }
 
     var energyRows: [EnergyRow] {
         let rows = settings.energy.isEmpty ? [EnergyRow(source: .ac), EnergyRow(source: .battery)] : settings.energy
         return awake.hasBattery ? rows : rows.filter { $0.source == .ac }
     }
 
-    var recentLidSleep: Double? { lidAwake?.recentSleep(at: now) }
+    var recentLidSleep: Double? {
+        guard let slept = lidAwake?.recentSleep(at: now) else { return nil }
+        if recentLidGuardAction?.describesSleep(at: slept, wokeAt: lidAwake?.wokeAt) == true { return nil }
+        return slept
+    }
     /// The charger and the Mac's power, for the Power card at the top of the Battery tab.
     var charger = Charger.Snapshot()
     /// Under the card, in keep-awake's place, when a fan fancurve drives isn't turning: which one and what it is asked for.
@@ -382,6 +408,7 @@ struct PanelModel: Sendable, Equatable {
         case chargerNotEnough
         case sleepDisabled
         case lidSlept(Double)
+        case lidGuardActed(StatusV2.LidGuard.Acted)
         /// The app's Keep awake holds the Mac awake, until a time or until it is turned off.
         case keepAwakeOn(until: Date?)
         /// "Only while the screen is locked", and it is not locked.
@@ -397,14 +424,15 @@ struct PanelModel: Sendable, Equatable {
             switch self {
             case .fanNotTurning: nil
             case .chargerNotEnough: .battery
-            case .sleepDisabled, .lidSlept, .keepAwakeOn, .keepAwakeWaiting, .keepAwakePaused, .holdingHot, .hotBlocked: .energy
+            case .sleepDisabled, .lidSlept, .lidGuardActed, .keepAwakeOn, .keepAwakeWaiting, .keepAwakePaused, .holdingHot, .hotBlocked: .energy
             }
         }
     }
 
     var statusLine: StatusLine? {
         if let notTurning { return .fanNotTurning(notTurning) }
-        if lid?.sleepDisabled == true { return .sleepDisabled }
+        if let acted = recentLidGuardAction { return .lidGuardActed(acted) }
+        if sleepDisabled { return .sleepDisabled }
         if let slept = recentLidSleep { return .lidSlept(slept) }
         if charger.notEnough { return .chargerNotEnough }
         switch awake.state {
@@ -579,7 +607,7 @@ struct PanelModel: Sendable, Equatable {
                     tone: .neutral, icon: .wake, title: String(localized: "Measuring after wake"),
                     detail: String(localized: "\(FancurveStatus.warmTarget) readings, 1 s apart. Then fancurve sets the fans from their average."),
                     dots: min(max(status.warmReadings, 0), FancurveStatus.warmTarget))
-            } else if let v2, v2.isQuiet, !v2.isDark {
+            } else if let v2, v2.isQuiet, !v2.isDark, !v2.lidControlsFans {
                 // A call is on: the fans are with Apple until the app lets go. fancurve lowers the energy mode to Automatic
                 // and to Low Power when the chip is hot; the card says what macOS reports for this power source.
                 ladder.style = .would
@@ -618,12 +646,7 @@ struct PanelModel: Sendable, Equatable {
                 ladder.level = status.average.map { curve.level(for: $0) } ?? applied
                 level = nil
                 profile.paused = true
-                hand.isManual = true
-                hand.percent = manual.percent
-                hand.tone = .blue
-                hand.duration = left.map { lastDuration == .untilSwitchBack ? ManualDuration.covering($0) : lastDuration } ?? .untilSwitchBack
-                hand.until = manual.until.map { String(localized: "Back at \(Format.time(Date(timeIntervalSince1970: $0), calendar))") } ?? ""
-                hand.ends = manual.until.map { Date(timeIntervalSince1970: $0) }
+                hand.showManual(manual, now: now, lastDuration: lastDuration, calendar: calendar)
                 let maximum = Format.degrees(curve.emergencyOn)
                 // A fan whose limits look wrong is not driven (without Ftst it stays with Apple alone): not "both fans".
                 let driven = status.fans.indices.filter { !(status.fans[$0].error && status.fans[$0].noLimits) }
@@ -631,7 +654,8 @@ struct PanelModel: Sendable, Equatable {
                 // `withApple` says it already (`noFanDriven`); this keeps the blue card from ever naming no fan.
                 let noneDriven = !status.fans.isEmpty && driven.isEmpty
                 // "both" only for the two fans of a Mac that has two: one fan is named, three or more (or none) are "fans".
-                let manualTitle = driven.count == 2 && status.fans.count == 2 ? String(localized: "Manual: both fans at \(manual.percent)%")
+                let manualTitle = v2?.lidControlsFans == true ? String(localized: "By hand, \(manual.percent)%")
+                    : driven.count == 2 && status.fans.count == 2 ? String(localized: "Manual: both fans at \(manual.percent)%")
                     : driven.count == 1 ? String(localized: "Manual: fan \(driven[0] + 1) at \(manual.percent)%", comment: "The one fan manual mode drives")
                     : String(localized: "Manual: fans at \(manual.percent)%", comment: "Some fans: the others' limits look wrong")
                 card = withApple || noneDriven
@@ -812,7 +836,7 @@ struct PanelModel: Sendable, Equatable {
         }
         // The fans are quiet whatever the card says: a manual set now would start when the quiet ends. Quiet Fans, on
         // right under the slider, says why; the caption's line goes to it, at the panel's fixed height.
-        if v2?.isQuiet == true, hand.enabled {
+        if v2?.isQuiet == true, v2?.lidControlsFans != true, hand.enabled {
             hand.enabled = false
             hand.caption = ""
         }
@@ -824,7 +848,7 @@ struct PanelModel: Sendable, Equatable {
            let left = limitsLeft(status) {
             card.detail += " " + left
         }
-        if status?.manualSuspended == true {
+        if status?.manualSuspended == true && v2?.lidControlsFans != true {
             // Held with Ftst stuck the fans stay so after the call or the wake: manual mode waits for fancurve
             card.detail += " " + (status?.fansBy == .maxHeld || status?.fansBy == .nobody ? String(localized: "Manual resumes when fancurve can.")
                 : v2?.isDark == true ? String(localized: "Manual resumes when the Mac wakes up fully.")
@@ -834,7 +858,7 @@ struct PanelModel: Sendable, Equatable {
         if hand.tone == .gray, card.tone == .orange { hand.tone = .orange }
         menu.badge = call != nil
         // Manual mode is suspended during quiet: the tortoise takes the hand's place, never both.
-        menu.quiet = quiet.on
+        menu.quiet = quiet.on && v2?.lidControlsFans != true
         if menu.quiet { menu.hand = false }
         menu.keepAwake = awake.isOn
         menu.charger = charger.notEnough
@@ -846,9 +870,10 @@ struct PanelModel: Sendable, Equatable {
         awake.lidArmed = v2?.lidAwake?.armed == true
         awake.lidSleeps = v2?.lid?.closed != true || v2?.lid?.causesSleep != false
         if awake.lidArmed { menu.accessibilityLabel += ". " + String(localized: "Lid closed: awake on power.") }
-        if v2?.lidAwake?.regime == true {
-            hand.enabled = false
-            hand.caption = String(localized: "Manual fan control pauses with the lid closed.")
+        if v2?.lidControlsFans == true, status?.manualSuspended == true, hand.enabled, let setting = v2?.manual {
+            hand.showManual(setting, now: now, lastDuration: lastDuration, calendar: calendar)
+            hand.isSuspended = true
+            hand.caption = String(localized: "The closed-lid safeguards are asking for more cooling than By hand.")
         }
         let fans = smc.fans.enumerated().map { fanRow($0.offset, $0.element, status: status, manual: manual != nil) }
         return PanelModel(
@@ -864,7 +889,7 @@ struct PanelModel: Sendable, Equatable {
                 chargerNotice: chargerNotice, hasBattery: awake.hasBattery),
             link: link, keepingAwake: v2?.keepAwake.active == true,
             awakeBlocked: batteryLow && (status?.average ?? 0) >= StatusV2.KeepAwake.hotAt,
-            awake: awake, lid: v2?.lid, lidAwake: v2?.lidAwake, charger: charger, notTurning: status == nil ? nil : notTurning(fans, smc.fans), source: v2?.powerSource, call: call)
+            awake: awake, lid: v2?.lid, lidAwake: v2?.lidAwake, lidGuard: v2?.lidGuard, charger: charger, notTurning: status == nil ? nil : notTurning(fans, smc.fans), source: v2?.powerSource, call: call)
     }
 
     /// Why fancurve leaves every fan to Apple (`fans_by` `limits` or `macos`), in one sentence that says only what the
@@ -995,6 +1020,12 @@ struct PanelModel: Sendable, Equatable {
             row.control = "fancurve"
             row.detail = String(localized: "maximum", comment: "Fan speed: each fan's maximum")
             row.dot = .red
+        } else if status?.v2?.lidControlsFans == true, fan.isManual, status?.isSafetyMaximum != true {
+            // Targets can come from different sources on different fans. The SMC tells us each actual target.
+            row.control = "fancurve"
+            row.detail = file?.error == true ? failed : row.notTurning ? still
+                : spinningUp(fan) ? spinning : String(localized: "target \(Format.rpm(fan.target))")
+            row.dot = manual ? .blue : .orange
         } else if manual, fan.isManual {
             row.control = String(localized: "Manual", comment: "Who controls a fan")
             row.detail = file?.error == true ? failed : row.notTurning ? still

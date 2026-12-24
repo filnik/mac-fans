@@ -12,6 +12,9 @@ Where each choice is kept matters when you update or remove the app: the service
 **Stay awake on power** and **Sleep above** are in **Energy › Lid closed and safeguards**. With **Stay awake on
 power** ready, the Mac stays awake on power even with the lid open. The display can still turn off. See
 [Lid closed and safeguards](behaviours.md#lid-closed-and-safeguards).
+On MacBooks, **Energy › Lid closed and safeguards › Other apps › Step in when a closed Mac gets hot** is on by
+default. It protects the Mac when another app keeps it awake with the lid closed and no external display connected.
+Turning it off restores the previous energy mode right away if it had enabled Low Power.
 
 ## General
 

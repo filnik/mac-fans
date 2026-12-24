@@ -145,13 +145,24 @@ restore_power_modes() {
     # Old profile snapshots are superseded by the choice migrated by fancurve.
     case "$(sed -n "s/^profile_${src}=//p" "$1" 2>/dev/null | tail -1)" in low-power|high-power) saved=;; esac
     pending=$(sed -n "s/^pending_powermode_${src}=//p" "$1" 2>/dev/null | tail -1)
-    if [ "$src" = ac ] && [ -z "$saved" ]; then
-      saved=$(sed -n 's/^lid_saved_powermode_ac=\([0-2]\)$/\1/p' "$1" 2>/dev/null | tail -1)
+    # Without a call's mode, the one under Stay awake on power's Low Power, then under the closed-lid guard's (fancurve's order).
+    lid_saved=
+    if [ -z "$saved" ]; then
+      for slot in lid_saved_powermode lid_guard_saved_powermode; do
+        lid_saved=$(sed -n "s/^${slot}_${src}=\([0-2]\)\$/\1/p" "$1" 2>/dev/null | tail -1)
+        [ -z "$lid_saved" ] || break
+      done
     fi
+    [ -n "$saved$lid_saved" ] || [ "$pending" = 1 ] || continue
+    # A known mode other than Low Power belongs to the user. If the read fails, still try the saved mode.
+    reading=$(pm_read "$flag")
+    key=${reading%% *}
+    case "${reading#* }" in
+      0|2) ;;
+      *) [ -z "$lid_saved" ] || saved=$lid_saved;;
+    esac
     [ -n "$saved" ] || [ "$pending" = 1 ] || continue
-    # The key this source has, read once. No High Power here (only lowpowermode): a 2 is Automatic, the nearest mode,
-    # as fancurve plans it (fit_mode).
-    key=$(pm_read "$flag"); key=${key%% *}
+    # On a source without High Power, use Automatic for mode 2, as fancurve does.
     [ "$key" = lowpowermode ] && { [ "$user" != 2 ] || user=0; [ "$saved" != 2 ] || saved=0; }
     [ -n "$user" ] && pm_set "$flag" "$key" "$user" && continue
     [ -n "$user" ] && echo "the power mode chosen ($pair, powermode $user) is not in effect: pmset did not take it"

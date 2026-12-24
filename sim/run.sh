@@ -51,9 +51,21 @@ for M in m4 stuck lowtg ftst stuck2 restart m1 air nomode refuse m5x sensors pm-
   [ $M != stop10 ] || cp "$W/o/run/stop_seconds" "$W/stop10.seconds" 2>/dev/null
   [ $RC = 0 ] || { echo "--- log"; tail -60 "$W/$M.log"; exit 1; }
 done
-# The dev build (-DDEV_PROBES, scripts/dev-daemon.sh): its one scenario, in folders of its own.
+# Exercise the external closed-lid guard on the release daemon. Keep the disk only across the two abrupt exits.
+for G in flow displays ladder wake rising keep reboot stop crash restart air desktop \
+  review-desk-report review-desk-late review-ask-sleep review-close review-cool review-cool-low review-cool-user \
+  review-manual-floor review-manual-floor-apple review-dock review-off-hot review-odd review-odd-ladder \
+  review-odd-closed-sleep review-odd-dock review-switch-keep review-switch-sleep \
+  review-fresh-sleep-open review-fresh-sleep-dock review-fresh-sleep-dock-report review-fresh-sleep-dock-lease review-fresh-sleep-uid \
+  review-fresh-l3-open review-fresh-l3-dock review-fresh-l3-dock-report review-fresh-l3-retry-open review-fresh-l3-retry-dock \
+  review-fresh-l3-retry-dock-report review-owner-latch review-owner-level review-owner-sleep; do
+  case $G in reboot|restart) ;; *) rm -rf "$W/o" && mkdir -p "$W/o/run" "$W/o/db" "$W/o/set" || exit 1;; esac
+  "$W/sim-other" "lid-guard-$G" || { echo "--- log"; tail -60 "$W/o/run/fancurve.log"; exit 1; }
+done
+# The dev build (-DDEV_PROBES, scripts/dev-daemon.sh): the ladder and guard, in folders of their own.
+pmset_fake "$W/pmset-fake-d" "$W/d"
 cc -O1 -w -I"$F" -DDEV_PROBES -DRUN_DIR="\"$W/d/run\"" -DDB_DIR="\"$W/d/db\"" -DSETTINGS_DIR="\"$W/d/set\"" \
-   -DPMSET="\"$W/pmset-fake-o\"" -framework IOKit -o "$W/sim-dev" "$F/sim/sim.c" || exit 1
+   -DPMSET="\"$W/pmset-fake-d\"" -framework IOKit -o "$W/sim-dev" "$F/sim/sim.c" || exit 1
 mkdir -p "$W/d/run" "$W/d/db" "$W/d/set" || exit 1
 "$W/sim-dev" dev || { echo "--- log"; tail -60 "$W/d/run/fancurve.log"; exit 1; }
 # Who is Fan Monitor: the real check of a client's code signature (peer_signed), which the scenarios above replace
@@ -102,12 +114,12 @@ expect "install.sh: nothing registered" "$(reg "")" 1
 # ones listed after (exit 0, mode unchanged). (The fake used to only take note: since uninstall.sh reads the mode
 # back after every write, 5 Dec E4, it has to answer "pmset -g custom" with what was really set.)
 UN=0; UF=0
-# (9 Dec 2026) With "low" last, a Mac without High Power: pmset reports only lowpowermode, both sources in Low Power,
-# and refuses a write with another key or a 2; such a write is noted with its key ("-c lowpowermode 0").
-un() {  # un SETTINGS REFUSED-MODES EXPECTED-PMSET-WRITES EXPECTED-RESULT [MODES-WITHOUT-EFFECT] [low]
+# Both sources start in Low Power unless the initial modes are supplied. With "low", the fixture reports
+# only lowpowermode, notes that key in each write and refuses a different key or mode 2.
+un() {  # un SETTINGS REFUSED-MODES EXPECTED-PMSET-WRITES EXPECTED-RESULT [MODES-WITHOUT-EFFECT] [low] [INITIAL-AC] [INITIAL-BATTERY]
   rm -f "$W/un-log" "$W/un-settings"; [ "$1" = none ] || printf '%b' "$1" > "$W/un-settings"
-  ( REFUSE=" $2 "; IGNORE=" $5 "; AC=9; BATT=9; KEY=powermode
-    [ "$6" = low ] && { KEY=lowpowermode; AC=1; BATT=1; }
+  ( REFUSE=" $2 "; IGNORE=" $5 "; AC=${7:-1}; BATT=${8:-1}; KEY=powermode
+    [ "$6" = low ] && KEY=lowpowermode
     pmset() {
       if [ "$1" = -g ]; then printf 'Battery Power:\n %-20s %s\nAC Power:\n %-20s %s\n' $KEY "$BATT" $KEY "$AC"; return 0; fi
       if [ "$2" = powermode ]; then echo "$1 $3" >> "$W/un-log"; else echo "$1 $2 $3" >> "$W/un-log"; fi
@@ -146,6 +158,29 @@ un "saved_powermode_ac=-1\nuser_powermode_ac=2\npending_powermode_ac=1\n$L" "" "
 un "saved_powermode_ac=1\nuser_powermode_ac=2\npending_powermode_ac=1\n$L" "" "-c lowpowermode 0," 0 "" low   # the choice first, as Automatic
 un "saved_powermode_ac=2\nuser_powermode_ac=-1\n$L" "" "-c lowpowermode 0," 0 "" low                       # High Power saved: Automatic
 un "saved_powermode_ac=0\nuser_powermode_ac=-1\n$L" "0" "-c lowpowermode 0," 1 "" low                    # refused: stop there
+N='saved_powermode_ac=-1\nsaved_powermode_battery=-1\nuser_powermode_ac=-1\nuser_powermode_battery=-1\n'
+G='lid_saved_powermode_ac=-1\nlid_guard=1\n'
+un "$N${G}lid_guard_saved_powermode_ac=2\nlid_guard_saved_powermode_battery=-1\n" "" "-c 2," 0
+un "$N${G}lid_guard_saved_powermode_ac=-1\nlid_guard_saved_powermode_battery=0\n" "" "-b 0," 0
+un "$N${G}lid_guard_saved_powermode_ac=2\nlid_guard_saved_powermode_battery=0\n" "" "-c 2,-b 0," 0
+un "$N${G}lid_guard_saved_powermode_ac=-1\nlid_guard_saved_powermode_battery=-1\n" "" "" 0
+un "$N${G}lid_guard_saved_powermode_ac=7\nlid_guard_saved_powermode_battery=x\n" "" "" 0
+un "saved_powermode_ac=2\nuser_powermode_ac=-1\nlid_guard_saved_powermode_ac=0\n" "" "-c 2," 0             # the call's saved mode wins
+un "saved_powermode_battery=2\nuser_powermode_battery=-1\nlid_guard_saved_powermode_battery=0\n" "" "-b 2," 0
+un "lid_saved_powermode_ac=2\nlid_guard_saved_powermode_ac=0\n" "" "-c 2," 0                                # the ladder's wins on power
+un "lid_saved_powermode_ac=2\nlid_guard_saved_powermode_battery=0\n" "" "-c 2,-b 0," 0
+un "user_powermode_battery=2\npending_powermode_battery=1\nlid_guard_saved_powermode_battery=0\n" "" "-b 2," 0  # waiting choice first
+un "user_powermode_battery=2\npending_powermode_battery=1\nlid_guard_saved_powermode_battery=0\n" "2" "-b 2,-b 0," 0
+un "lid_guard_saved_powermode_ac=0\nlid_guard_saved_powermode_battery=0\n" "0" "-c 0," 1                     # refused: kept
+un "lid_guard_saved_powermode_battery=0\n" "" "-b 0," 1 "0"                                                  # no effect: kept
+un "lid_guard_saved_powermode_ac=2\nlid_guard_saved_powermode_battery=0\n" "" "-c lowpowermode 0,-b lowpowermode 0," 0 "" low
+un "lid_guard_saved_powermode_ac=0\nlid_guard_saved_powermode_battery=0\n" "" "" 0 "" "" 2 2  # user changed both after stop
+un "lid_saved_powermode_ac=2\nlid_guard_saved_powermode_battery=2\n" "" "" 0 "" "" 0 0       # already Automatic
+un "lid_guard_saved_powermode_ac=2\nlid_guard_saved_powermode_battery=2\n" "" "-c 2," 0 "" "" 1 2
+un "lid_guard_saved_powermode_ac=2\nlid_guard_saved_powermode_battery=2\n" "" "" 0 "" low 0 0
+un "lid_guard_saved_powermode_ac=0\n" "" "-c 0," 0 "" "" 9 0                               # unreadable initially, verified after the write
+un "saved_powermode_ac=2\n" "" "-c 2," 0 "" "" 0 0                                        # a call still restores
+un "lid_guard_saved_powermode_ac=2\nuser_powermode_ac=1\npending_powermode_ac=1\n" "" "-c 1," 0 "" "" 0 0
 echo "uninstall: $UN checks, $UF failed"
 # uninstall.sh reads pmset as fancurve's parse_powermode does (review, 9 Dec): any powermode line keeps the source on
 # powermode, whatever its value; the last line with a value read wins; a value is read as %d reads it.
@@ -198,6 +233,7 @@ cat > "$W/un-bin/pmset" <<EOS
 #!/bin/sh
 KEY=powermode; [ -f "$W/un-pm-low" ] && KEY=lowpowermode
 if [ "\$1" = -g ]; then
+  [ ! -f "$W/un-pm-no-mode" ] || exit 1
   echo "Battery Power:"; printf ' %-20s %s\n' \$KEY "\$(/bin/cat "$W/un-pm-batt")"
   echo "AC Power:"; printf ' %-20s %s\n' \$KEY "\$(/bin/cat "$W/un-pm-ac")"
   exit 0
@@ -212,7 +248,7 @@ EOS
 chmod +x "$W/un-bin/id" "$W/un-bin/sleep" "$W/un-bin/launchctl" "$W/un-bin/pmset" "$W/un-bin/stat" "$W/un-bin/ls"
 LEGACY="program = /usr/local/libexec/fancurve"
 APP="program = /Applications/Fan Monitor.app/Contents/MacOS/fancurve"
-# unflow WHAT INSTALLED LOADED SETTINGS FANS-EXIT PMSET-REFUSES PMSET-IGNORES EXPECTED [low|unsafe|folder-link|fans-...]
+# unflow WHAT INSTALLED LOADED SETTINGS FANS-EXIT PMSET-REFUSES PMSET-IGNORES EXPECTED [low|lid-low|later-choice|unsafe|folder-link|fans-...]
 #   low: a Mac without High Power; unsafe: /usr/local/libexec writable by others; folder-link: it a symbolic link;
 #   fans-link, fans-owner, fans-mode, fans-acl: 'fans' a symbolic link, not root's, writable by its group, with an access
 #   control list; fans-noexec: not executable; fans-dir: a folder; fans-hardlink: with a second name outside the folder
@@ -225,12 +261,15 @@ unflow() {
   grep -q "^ROOT=$UNROOT\$" "$UNSH" && grep -q "^PATH=$W/un-bin:" "$UNSH" && [ "$(diff "$F/uninstall.sh" "$UNSH" | grep -c '^[<>]')" = 4 ] ||
     { SN=$((SN + 1)); SF=$((SF + 1)); echo "FAIL uninstall flow, $1: the copy of uninstall.sh does not work in $W/un"; return; }
   case $2 in "="*) ;; *) rm -rf "$W/un";; esac
-  rm -rf "$W/un-calls" "$W/un-loaded" "$W/un-pm-refuse" "$W/un-pm-ignore" "$W/un-pm-low"
+  rm -rf "$W/un-calls" "$W/un-loaded" "$W/un-pm-refuse" "$W/un-pm-ignore" "$W/un-pm-low" "$W/un-pm-no-mode"
   : > "$W/un-stat"; : > "$W/un-acl"
   mkdir -p "$W/un/Library/LaunchDaemons" "$W/un/usr/local/libexec" "$W/un/etc/newsyslog.d" "$W/un/var/run" "$W/un/var/log"
   [ "${9:-}" != folder-link ] || { mv "$W/un/usr/local/libexec" "$W/un/usr/local/real"; ln -s real "$W/un/usr/local/libexec"; }
   echo 0 > "$W/un-pm-ac"; echo 0 > "$W/un-pm-batt"
   [ "${9:-}" != low ] || { : > "$W/un-pm-low"; echo 1 > "$W/un-pm-ac"; }  # the charger left in a call's Low Power
+  case ${9:-} in lid-low|no-mode) echo 1 > "$W/un-pm-ac"; echo 1 > "$W/un-pm-batt";; esac
+  [ "${9:-}" != no-mode ] || : > "$W/un-pm-no-mode"
+  [ "${9:-}" != later-choice ] || echo 2 > "$W/un-pm-ac"
   UNFANS=$UNROOT/usr/local/libexec/fans
   case ${9:-} in
     unsafe) echo "0 777 $UNROOT/usr/local/libexec" > "$W/un-stat";;
@@ -355,5 +394,17 @@ done
 S0='saved_powermode_ac=0\nsaved_powermode_battery=-1\nuser_powermode_ac=-1\nuser_powermode_battery=-1\n'
 unflow "no High Power" "$ALL" "$LEGACY" "$S0" 0 "" "" "rc=0 calls=bootout,fans auto,pmset -c lowpowermode 0, left= said=" low
 unflow "no High Power, pmset refuses" "$ALL" "$LEGACY" "$S0" 0 "0" "" "rc=1 calls=bootout,fans auto,pmset -c lowpowermode 0, left=plist fancurve fans conf settings history  said=power " low
+GS="$N${G}lid_guard_saved_powermode_ac=2\nlid_guard_saved_powermode_battery=0\n"
+unflow "guard slots, all fine" "$ALL" "$LEGACY" "$GS" 0 "" "" "rc=0 calls=bootout,fans auto,pmset -c 2,pmset -b 0, left= said=" lid-low
+unflow "guard slots, pmset refuses" "$ALL" "$LEGACY" "$GS" 0 "0" "" "rc=1 calls=bootout,fans auto,pmset -c 2,pmset -b 0, left=plist fancurve fans conf settings history  said=power " lid-low
+LATER_LID_MODES='lid_guard_saved_powermode_ac=0\nlid_saved_powermode_ac=0\n'
+unflow "guard slots, later System Settings choice" "$ALL" "$LEGACY" "$LATER_LID_MODES" 0 "" "" "rc=0 calls=bootout,fans auto, left= said=" later-choice
+# With pmset -g custom failing, try the saved mode and keep the settings if the write cannot be verified.
+for slot in lid_saved_powermode lid_guard_saved_powermode; do
+  for pair in ac:-c battery:-b; do
+    unflow "no mode read for ${slot}_${pair%%:*}" "$ALL" "$LEGACY" "${slot}_${pair%%:*}=2\n" 0 "" "" \
+      "rc=1 calls=bootout,fans auto,pmset ${pair##*:} 2, left=plist fancurve fans conf settings history  said=power " no-mode
+  done
+done
 echo "scripts: $SN checks, $SF failed"
 [ $UF = 0 ] && [ $SF = 0 ] || exit 1

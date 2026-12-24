@@ -559,8 +559,17 @@ static int sim_usleep(useconds_t us) {
   if (sim_on_usleep) sim_on_usleep();
   return 0;
 }
-// The fake pmset is a real process and takes real time: with virtual time we wait here for it to finish (without
-// reaping it), so for the daemon it is instant. If it must hang (pm_hang) we do not wait: the daemon will kill it.
+// Inert subprocesses run on the real clock. Observe exit before continuing on the virtual clock, leaving the
+// actual reap to the daemon.
+static void sim_wait_exited(pid_t pid) {
+  for (int i = 0; i < 20000; i++) {
+    siginfo_t si; memset(&si, 0, sizeof si);
+    if (waitid(P_PID, (id_t)pid, &si, WEXITED | WNOHANG | WNOWAIT) || si.si_pid) return;
+    usleep(500);
+  }
+}
+
+// If the fake pmset must hang (pm_hang) we do not wait: the daemon will kill it.
 // One hung write (pm_hang_write): we wait for the fake to take the mark, so exactly that write hangs.
 static int sim_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *at,
                      char *const argv[], char *const envp[]) {
@@ -575,7 +584,9 @@ static int sim_spawn(pid_t *pid, const char *path, const posix_spawn_file_action
       return posix_spawn(pid, args[0], fa, at, args, envp);
     }
     char *args[] = {sim_shutdown_faults && attempt == 1 ? "/usr/bin/false" : "/usr/bin/true", NULL};
-    return posix_spawn(pid, args[0], fa, at, args, envp);
+    int rc = posix_spawn(pid, args[0], fa, at, args, envp);
+    if (!rc && sim_virtual) sim_wait_exited(*pid);
+    return rc;
   }
   if (strcmp(path, PMSET)) return EPERM;
   int hung_write = strcmp(argv[1], "-g") && access(RUN_DIR "/pm_hang_write", F_OK) == 0;
@@ -583,11 +594,7 @@ static int sim_spawn(pid_t *pid, const char *path, const posix_spawn_file_action
   for (int i = 0; !rc && hung_write && i < 20000 && access(RUN_DIR "/pm_hang_write", F_OK) == 0; i++) usleep(500);
   if (rc || !sim_virtual || hung_write || access(RUN_DIR "/pm_hang", F_OK) == 0) return rc;
   if (strcmp(argv[1], "-g") && (access(RUN_DIR "/pm_hold_write", F_OK) == 0 || access(RUN_DIR "/pm_hang_writes", F_OK) == 0)) return rc;
-  for (int i = 0; i < 20000; i++) {
-    siginfo_t si; memset(&si, 0, sizeof si);
-    if (waitid(P_PID, (id_t)*pid, &si, WEXITED | WNOHANG | WNOWAIT) || si.si_pid) break;
-    usleep(500);
-  }
+  sim_wait_exited(*pid);
   return 0;
 }
 
@@ -2856,7 +2863,7 @@ static void test_restart(pthread_t th) {
 // The development Mac: fans that appear late, a fan that refuses at maximum, a mode key that takes no write, a
 // power source that cannot be read.
 // Energy plan phase 3: the lid, the battery and the session, read every 10 s, in the status and in the log on change.
-// The release daemon acts on none of them; the verified sleep and L3's record are called here directly.
+// The cool readings keep the release guard idle. The verified sleep path and L3 record are also called directly.
 static void test_lid(pthread_t th) {
   wait_s(12);
   CHECK(has("\"battery_temp\":31.5,\"lid\":{\"closed\":false,\"causes_sleep\":true,\"sleep_disabled\":false},"));
@@ -3194,8 +3201,12 @@ static void test_lid_phase4(pthread_t th, const char *test) {
     return;
   }
   if (!strcmp(test, "regime")) {
+    wait_s(7);
+    CHECK(lid_assertion && ctl.c == &AGGRESSIVE && cur_act == ACT_MANUAL && manual.active && quiet.active);
     sim_temp = 73; wait_s(55);
     CHECK(lid_assertion && ctl.c == &AGGRESSIVE && cur_act == ACT_CURVE && manual.active && quiet.active);
+    CHECK(!strcmp(ask("manual 10 0"), "ok\n")); wait_s(6);
+    CHECK(cur_act == ACT_CURVE && ctl.c == &AGGRESSIVE); // the curve beats a lower manual speed
     CHECK(awake_held && lid_external());
     CHECK(!strcmp(ask("lid-awake renew 90"), "ok\n")); wait_s(6);
     CHECK(!awake_held && !lid_external() && lid_assertion);
@@ -3218,7 +3229,7 @@ static void test_lid_phase4(pthread_t th, const char *test) {
     return;
   }
   // Closed on AC the Mac goes to DarkWake without sleeping, and the fans go back to Apple. From the resume on the regime
-  // drives them: the Apple profile on Aggressive (3500 rpm at 72 °C, Moderate 2500), over manual (3946) and quiet.
+  // drives them: the manual floor stays above Aggressive's 3500 rpm at 72 °C. Quiet stays suspended.
   if (!strcmp(test, "darkwake-fans")) {
     sim_pss = 1; sim_caps = 9;
     on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
@@ -3229,8 +3240,8 @@ static void test_lid_phase4(pthread_t th, const char *test) {
     sim_temp = 69; wait_s(55);  // the hottest sensor reads 3 °C more
     for (int i = 0; i < 2; i++) {  // the same after the app renews its lease from DarkWake
       CHECK(dark_wake && lid_state.regime && !lid_state.level && manual.active && quiet.active);
-      CHECK(cur_act == ACT_CURVE && ctl.c == &AGGRESSIVE && ftst() == 1 && MD(0) == 1 && MD(1) == 1);
-      CHECK(tg(0) == 3500 && tg(1) == fan1_level(3500));
+      CHECK(cur_act == ACT_MANUAL && ctl.c == &AGGRESSIVE && ftst() == 1 && MD(0) == 1 && MD(1) == 1);
+      CHECK(fabsf(tg(0) - manual_rpm(1200, 5777, 60)) <= 1 && fabsf(tg(1) - manual_rpm(1300, 6100, 60)) <= 1);
       if (!i) { CHECK(!strcmp(ask("lid-awake renew 90 0"), "ok\n")); wait_s(6); }
     }
     term(th);
@@ -3327,7 +3338,9 @@ static void test_lid_phase4(pthread_t th, const char *test) {
     sim_sleep_result = kIOReturnNotPermitted;
     key_named("TB1T")->value = 56;
     wait_s(36);
-    CHECK(sim_shutdowns == 1 && shutdown_pid == 0 && lid_state.level == LID_L3 && !settings.lid_awake);
+    CHECK(lid_state.level == LID_L3 && !settings.lid_awake);
+    CHECK(sim_shutdowns == 1);
+    CHECK(shutdown_pid == 0);
     CHECK(has("\"last_shutdown\":{") && logged("L3 runs /sbin/shutdown -h now (battery)") == 1);
     CHECK(!strcmp(ask("lid-awake renew 90 1"), "error lid off\n"));
     Settings saved;
@@ -3354,11 +3367,390 @@ static void test_lid_phase4(pthread_t th, const char *test) {
   CHECK(!ftst() && !sim_assertions && !sim_fan_manual(0) && !sim_fan_manual(1) && !sim_order_bad);
 }
 
+static void until_guard(int state) {
+  for (int i = 0; i < 160 && lid_guard.state.acted != state; i++) wait_s(1);
+  CHECK(lid_guard.state.acted == state);
+}
+
+static void guard_closed_checks(void) {
+  CHECK(!lid_state.regime && !lid_state.latched && !lid_assertion);
+  if (nfans) CHECK(cur_act == ACT_MAX && ftst() == 1 && tg(0) == 5777 && tg(1) == 6100);
+}
+
+// Change one input after the last poll and dispatch under the same lock as the daemon's cycle.
+static void test_guard_fresh(const char *test) {
+  int dock = strstr(test, "dock") != NULL, stale = strstr(test, "uid") != NULL;
+  int retry = strstr(test, "retry") != NULL, l3 = strstr(test, "l3") != NULL;
+  phase4_lid(1); after_poll();
+  if (stale) CHECK(!strcmp(ask("lid-guard-display 90 1"), "ok\n"));
+  if (strstr(test, "report")) CHECK(!strcmp(ask("lid-guard-display 90 0"), "ok\n"));
+  if (strstr(test, "lease")) CHECK(!strcmp(ask("lid-awake ac 90 0"), "ok\n"));
+  pthread_mutex_lock(&smc_lock);
+  CHECK(lid_observed == LID_CLOSED && !ext_now && mono() - lid_polled < BATT_EVERY);
+  int previous_sleeps = sim_sleeps, previous_shutdowns = sim_shutdowns;
+  if (dock) sim_ext = 1;
+  else if (!stale) lid_sensors(0, 0);
+  if (stale) sim_console = 502;
+  lid_guard.state.acted = l3 ? GUARD_SHUTDOWN : GUARD_SLEEP;
+  lid_guard.state.reason = "battery";
+  lid_guard.sleeping = !retry;
+  sleep_start(&lid_sleep, 1, mono());
+  if (retry) {
+    shutdown_tick(mono());
+    CHECK(sim_shutdowns == previous_shutdowns);
+  } else {
+    lid_apply(mono(), LID_ACT_NONE, l3 ? GUARD_SHUTDOWN : GUARD_SLEEP);
+    if (l3) CHECK(!shutdown_time && access(DB_DIR "/last-shutdown", F_OK) != 0);
+    else CHECK(sim_sleeps == previous_sleeps + stale);
+  }
+  pthread_mutex_unlock(&smc_lock);
+}
+
+static void test_guard_answer_switch(int mode, int sender) {
+  phase4_lid(1); key_named("TB1T")->value = 40; until_guard(GUARD_ASK);
+  Command cmd = {.kind = CMD_LID_GUARD_ANSWER, .mode = mode};
+  pthread_mutex_lock(&smc_lock);
+  int kick = 0;
+  CHECK(sim_console == console_uid && !lid_guard_command(&cmd, sender, &kick));
+  sim_console = 502;  // the fresh console differs before the next 10 s lid poll
+  CHECK(lid_guard_evaluate(mono(), 0, 0, 63) == GUARD_NONE);
+  CHECK(!lid_guard.answer && guard_asking(&lid_guard.state) && !lid_guard.sleeping);
+  CHECK(!lid_guard_command(&cmd, sim_console, &kick));
+  int action = lid_guard_evaluate(mono(), 0, 0, 63);
+  CHECK(mode == ANSWER_KEEP ? action == GUARD_NONE && lid_guard.state.held : action == GUARD_SLEEP && lid_guard.sleeping);
+  lid_guard_idle(LID_OPEN);
+  lid_sensors(0, 0);
+  pthread_mutex_unlock(&smc_lock);
+}
+
+static void test_lid_manual_floor_apple(void) {
+  pthread_mutex_lock(&smc_lock);
+  for (int curve = 0; curve <= 1; curve++) {
+    int by_apple = 0, manual_won = 0;
+    float asked = 0;
+    key_named("F1Md")->b[0] = 0;
+    setf("F1Tg", 5500);
+    int act = curve ? ACT_CURVE : ACT_MANUAL;
+    CHECK(apply(1, act, curve ? AGGRESSIVE.rpm[1] : 60, &AGGRESSIVE, 1, 60, 0,
+                &by_apple, &asked, &manual_won, &fst[1]) == 0);
+    CHECK(by_apple && MD(1) == 0 && tg(1) == 5500 && asked == 4180);
+  }
+  int by_apple = 0, manual_won = 0;
+  float asked = 0;
+  key_named("F1Md")->b[0] = 0;
+  setf("F1Tg", 5500);
+  CHECK(apply(1, ACT_MANUAL, 60, NULL, 0, -1, 0, &by_apple, &asked, &manual_won, &fst[1]) == 1);
+  CHECK(!by_apple && MD(1) == 1 && tg(1) == 4180);
+  pthread_mutex_unlock(&smc_lock);
+}
+
+static void test_guard_other_owner(const char *test) {
+  phase4_lid(1); wait_s(45);
+  pthread_mutex_lock(&smc_lock);
+  float avg = ctl.avg; ctl.avg = 95;
+  if (!strcmp(test, "owner-latch")) lid_state.latched = 1;
+  else if (!strcmp(test, "owner-level")) lid_state.level = LID_L1;
+  else sleep_start(&lid_sleep, 0, mono());
+  double first = lid_sleep.first;
+  CHECK(lid_guard_evaluate(mono(), 0, 0, 95) == GUARD_NONE);
+  CHECK(!lid_guard.state.acted && !lid_guard.sleeping && lid_sleep.first == first);
+  lid_state.latched = 0; lid_state.level = LID_L0; sleep_went(&lid_sleep);
+  ctl.avg = avg;
+  pthread_mutex_unlock(&smc_lock);
+}
+
+static void test_guard_review(const char *test) {
+  if (!strncmp(test, "fresh-", 6)) { test_guard_fresh(test); return; }
+  if (!strncmp(test, "owner-", 6)) { test_guard_other_owner(test); return; }
+  if (!strcmp(test, "switch-keep")) { test_guard_answer_switch(ANSWER_KEEP, 501); return; }
+  if (!strcmp(test, "switch-sleep")) { test_guard_answer_switch(ANSWER_SLEEP, 0); return; }
+  if (!strcmp(test, "manual-floor-apple")) { test_lid_manual_floor_apple(); return; }
+  if (!strncmp(test, "desk-", 5)) {
+    if (!strcmp(test, "desk-report")) CHECK(!strcmp(ask("lid-guard-display 180 0"), "ok\n"));
+    phase4_lid(1); sim_temp = 91; until_guard(GUARD_SLEEP); wait_s(4);
+    int n = sim_sleeps;
+    capability(40, 0); sim_slept += 1800; sim_temp = 40;
+    if (!strcmp(test, "desk-report")) sim_ext = 1;
+    capability(0, 0x1b); wait_s(7);
+    CHECK(sim_sleeps == n && !lid_guard.state.acted && !lid_guard.display_until && lid_guard.last.woke_at > 0);
+    sim_ext = 1; wait_s(50);
+    CHECK(ext_now && sim_sleeps == n && !sim_shutdowns && !lid_guard.state.acted);
+  } else if (!strcmp(test, "ask-sleep")) {
+    phase4_lid(1); sim_temp = 84; until_guard(GUARD_ASK);
+    cpu_off_for(300); sim_temp = 40; wait_s(45);
+    CHECK(!lid_guard.state.acted && !lid_guard.last.action && !lid_guard.asked && !pm_sets());
+    sim_temp = 84; until_guard(GUARD_ASK);
+    CHECK(!strcmp(ask("lid-guard-answer keep"), "ok\n")); wait_s(6);
+    cpu_off_for(60); sim_temp = 95; wait_s(55);
+    CHECK(lid_guard.state.held && !lid_guard.state.acted && !sim_sleeps);
+  } else if (!strcmp(test, "close")) {
+    sim_temp = 92; wait_s(60);
+    lid_sensors(1, 1); wait_s(29);
+    CHECK(!sim_sleeps && !lid_guard.state.acted && !lid_guard.last.action);
+    until_guard(GUARD_SLEEP);
+    CHECK(sim_sleeps == 1);
+  } else if (!strncmp(test, "cool", 4)) {
+    int user_low = !strcmp(test, "cool-user"), guard_low = !strcmp(test, "cool-low");
+    sim_sleep_off = 1; sim_sleep_result = kIOReturnNotPermitted;
+    if (user_low) {
+      CHECK(!strcmp(ask("energy-mode ac 1"), "ok pending\n")); wait_s(12);
+      CHECK(pm_is('1', '0') && settings.lid_guard_saved[0] == -1);
+    }
+    phase4_lid(1);
+    if (guard_low) {
+      sim_temp = 84; until_guard(GUARD_LOW_POWER); wait_s(8);
+      CHECK(pm_is('1', '0'));
+    }
+    sim_temp = 91; until_guard(GUARD_SLEEP); wait_s(12);
+    sim_temp = 45; wait_s(45);
+    CHECK(lid_guard.state.acted == GUARD_SLEEP && cur_act == ACT_MAX && sleep_asking(&lid_sleep));
+    wait_s(180);
+    int n = sim_sleeps;
+    wait_s(50);
+    CHECK(sim_sleeps == n && lid_guard.state.acted == (guard_low || user_low ? GUARD_LOW_POWER : GUARD_NONE));
+    CHECK(cur_act != ACT_MAX && !sleep_asking(&lid_sleep) && !sim_shutdowns);
+    CHECK(!strcmp(ask("lid-guard-answer sleep"), "error not asking\n"));
+    sim_temp = 91; until_guard(GUARD_SLEEP);
+    CHECK(sim_sleeps > n && lid_sleep.tries == 1);
+  } else if (!strcmp(test, "odd-closed-sleep")) {
+    sim_sleep_off = 1; sim_sleep_result = kIOReturnNotPermitted;
+    phase4_lid(1); key_named("TB1T")->value = 46; until_guard(GUARD_SLEEP); wait_s(12);
+    int before = sim_sleeps;
+    key_named("TB0T")->value = key_named("TB1T")->value = 0;
+    wait_s(400);
+    CHECK(batt_now == BATT_ODD && lid_observed == LID_CLOSED && ctl.avg < 80);
+    CHECK(lid_guard.state.acted == GUARD_SLEEP && sleep_asking(&lid_sleep) && cur_act == ACT_MAX);
+    CHECK(sim_sleeps > before && !sim_shutdowns);
+  } else if (!strcmp(test, "manual-floor")) {
+    CHECK(!strcmp(ask("manual 100 0"), "ok\n")); wait_s(9);
+    CHECK(cur_act == ACT_MANUAL && tg(0) == 5777 && tg(1) == 6100);
+    phase4_lid(1); key_named("TB1T")->value = 40; until_guard(GUARD_ASK); wait_s(6);
+    CHECK(cur_act == ACT_MANUAL && tg(0) == 5777 && tg(1) == 6100);
+    CHECK(!strcmp(ask("manual 10 0"), "ok\n")); wait_s(7);
+    CHECK(cur_act == ACT_CURVE && tg(0) == 2800 && tg(1) == fan1_level(2800));
+  } else {
+    int odd = !strcmp(test, "odd"), ladder = !strcmp(test, "odd-ladder"), off = !strcmp(test, "off-hot");
+    int odd_dock = !strcmp(test, "odd-dock");
+    if (ladder) lid_arm_and_close();
+    else phase4_lid(1);
+    if (ladder) key_named("TB1T")->value = 40;
+    else sim_temp = 84;
+    if (ladder) wait_s(35); else until_guard(GUARD_LOW_POWER);
+    wait_s(12); CHECK(pm_is('1', '0'));
+    if (off) {
+      CHECK(ctl.avg >= 80 && !strcmp(ask("lid-guard off"), "ok\n"));
+      wait_s(15); CHECK(pm_is('0', '0') && settings.lid_guard_saved[0] == -1);
+    } else if (odd || ladder) {
+      lid_sensors(0, 0); sim_temp = 50;
+      key_named("TB0T")->value = key_named("TB1T")->value = 0;
+      wait_s(250); CHECK(batt_now == BATT_ODD && pm_is('1', '0') && ctl.avg < 80);
+      wait_s(75); CHECK(pm_is('0', '0') && settings.lid_guard_saved[0] == -1 && settings.lid_saved_ac == -1);
+    } else {
+      sim_ext = 1; wait_s(30); CHECK(ext_now && !lid_guard.state.acted && pm_is('1', '0'));
+      if (odd_dock) {
+        sim_temp = 50;
+        key_named("TB0T")->value = key_named("TB1T")->value = 0;
+        wait_s(400);
+        CHECK(pm_is('1', '0') && settings.lid_guard_saved[0] == 0 && batt_now == BATT_ODD && ctl.avg < 80);
+        key_named("TB1T")->value = 31.5;
+      }
+      sim_temp = 50; wait_s(120);
+      CHECK(lid_observed == LID_CLOSED && pm_is('0', '0') && settings.lid_guard_saved[0] == -1);
+    }
+  }
+}
+
+static void test_lid_guard(pthread_t th, const char *test) {
+  sim_peer = 501;
+  wait_s(15);
+  if (!strcmp(test, "desktop")) {
+    sim_temp = 100; wait_s(70);
+    CHECK(!has("\"lid_guard\":") && !sim_sleeps && !sim_shutdowns);
+    CHECK(!strcmp(ask("lid-guard off"), "error no lid\n"));
+    CHECK(!strcmp(ask("lid-guard-answer keep"), "error no lid\n"));
+    CHECK(!strcmp(ask("lid-guard-display 90 1"), "error no lid\n"));
+    term(th);
+    return;
+  }
+  CHECK(settings.lid_guard && has("\"lid_guard\":{\"enabled\":true,\"state\":\"idle\""));
+  if (!strncmp(test, "review-", 7)) {
+    test_guard_review(test + 7);
+  } else if (!strcmp(test, "reboot")) {
+    CHECK(settings.lid_awake && shutdown_time > 0 && !strcmp(shutdown_reason, "battery"));
+    CHECK(settings.lid_guard_saved[0] == 0 && pm_is('1', '0') && !sim_sleeps && !sim_shutdowns && !lid_assertion);
+    phase4_lid(0); wait_s(20);
+    CHECK(settings.lid_guard_saved[0] == -1 && pm_is('0', '0'));
+  } else if (!strcmp(test, "restart")) {
+    CHECK(settings.lid_guard_saved[0] == 2 && pm_is('1', '0') && !lid_guard.last.action);
+    phase4_lid(0); wait_s(20);
+    CHECK(settings.lid_guard_saved[0] == -1 && pm_is('2', '0'));
+  } else if (!strcmp(test, "air")) {
+    CHECK(!nfans && !has("\"lid_awake\":") && !strcmp(ask("lid-awake ac 90"), "error no fans\n"));
+    CHECK(!strcmp(ask("lid-trip 85"), "error no fans\n"));
+    sim_peer = 502;  // a signed app in another session can toggle the global guard setting
+    CHECK(!strcmp(ask("lid-guard off"), "ok\n"));
+    CHECK(!strcmp(ask("lid-guard on"), "ok\n"));
+    CHECK(!strcmp(ask("lid-guard-display 90 0"), "error permission denied\n"));
+    sim_peer = 501;
+    CHECK(!strcmp(ask("lid-guard-display 90 0"), "ok\n"));
+    CHECK(!strcmp(ask("lid-guard-answer keep"), "error not asking\n"));
+    // Both temperature limits still apply with no fan available.
+    phase4_lid(1); key_named("TB1T")->value = 56; until_guard(GUARD_SLEEP);
+    CHECK(cur_act == ACT_APPLE && sim_sleeps && !strcmp(lid_guard.last.reason, "battery") && !sim_shutdowns && !sim_smc_writes);
+    phase4_lid(0); until_guard(GUARD_NONE);
+    key_named("TB1T")->value = 31.5; sim_temp = 92;
+    phase4_lid(1); until_guard(GUARD_SLEEP);
+    CHECK(!strcmp(lid_guard.last.reason, "average") && !sim_smc_writes);
+  } else if (!strcmp(test, "displays")) {
+    sim_console = sim_peer = 502;  // the fresh report belongs to the new console, even before the next lid poll
+    CHECK(!strcmp(ask("lid-guard-display 30 1"), "ok\n"));
+    phase4_lid(1); key_named("TB1T")->value = 40; wait_s(10);
+    CHECK(!lid_guard.state.acted && !ext_now && !sim_sleeps);
+    until_guard(GUARD_ASK);  // the report expired and nobody else reports a display
+    sim_ext = 1; until_guard(GUARD_NONE);
+    CHECK(ext_now && !sim_sleeps && !sim_shutdowns);
+    sim_peer = 501;
+    CHECK(!strcmp(ask("lid-guard-display 90 0"), "error permission denied\n"));
+    sim_console = 501;
+    sim_peer = 0;  // "none" cannot hide a display that another source sees
+    CHECK(!strcmp(ask("lid-guard-display 90 0"), "ok\n"));
+    sim_peer = 501;
+    wait_s(60);
+    CHECK(!lid_guard.state.acted && !lid_guard.last.action && ext_now && lid_guard.display_until > uptime());
+    sim_ext = 0;
+    CHECK(!strcmp(ask("lid-awake ac 90 1"), "ok\n"));  // a live lease's bit also works if the ladder never armed
+    CHECK(!strcmp(ask("lid-guard-display 90 0"), "ok\n"));  // "none" cannot hide a positive lease bit
+    wait_s(45);
+    CHECK(!lid_guard.state.acted && !ext_now && !lid_assertion);
+    until_guard(GUARD_ASK);
+    CHECK(mkdir(SETTINGS_DIR "/settings.tmp", 0755) == 0);
+    CHECK(!strcmp(ask("lid-guard off"), "error cannot save settings\n") && settings.lid_guard && guard_asking(&lid_guard.state));
+    CHECK(rmdir(SETTINGS_DIR "/settings.tmp") == 0);
+    CHECK(!strcmp(ask("lid-guard off"), "ok\n"));
+    CHECK(!strcmp(ask("lid-guard-answer sleep"), "error not asking\n"));
+    wait_s(65);
+    CHECK(!lid_guard.state.acted && !lid_guard.last.action && !sim_sleeps && !pm_sets());
+    CHECK(strstr(settings_file(), "lid_guard=0\n"));
+    CHECK(!strcmp(ask("lid-guard on"), "ok\n"));
+    until_guard(GUARD_ASK);
+    after_poll(); lid_sensors(0, 0); // physically open, the cached observation can still say closed
+    CHECK(!strcmp(ask("lid-guard-answer sleep"), "error not asking\n"));
+    until_guard(GUARD_NONE);
+  } else if (!strcmp(test, "ladder")) {
+    // macOS is awake outside our regime, then our assertion takes over after opening and arming.
+    phase4_lid(1); key_named("TB1T")->value = 40; until_guard(GUARD_ASK);
+    key_named("TB1T")->value = 31.5; phase4_lid(0); until_guard(GUARD_NONE);
+    CHECK(!lid_guard.state.acted && !sleep_asking(&lid_sleep));
+    CHECK(!strcmp(ask("lid-awake ac 30 0"), "ok\n")); wait_s(6); phase4_lid(1);
+    CHECK(lid_assertion && lid_state.regime && !lid_guard.state.acted);
+    wait_s(20); // somebody else can still keep the Mac awake after our lease expires
+    CHECK(lid_state.latched && !lid_assertion && sim_sleeps > 0 && !lid_guard.sleeping && !lid_guard.state.acted);
+    key_named("TB1T")->value = 40; wait_s(45);
+    CHECK(lid_state.regime && lid_state.latched && !lid_guard.state.acted);
+    phase4_lid(0);
+    CHECK(!lid_state.latched && !sleep_asking(&lid_sleep) && !lid_guard.last.action);
+    phase4_lid(1); until_guard(GUARD_ASK);
+    CHECK(!lid_state.regime && !lid_state.latched);
+  } else if (!strcmp(test, "flow")) {
+    CHECK(!strcmp(ask("profile ac apple"), "ok\n"));
+    CHECK(!strcmp(ask("manual 10 0"), "ok\n")); wait_s(8);
+    CHECK(cur_act == ACT_MANUAL && ftst() == 1);
+    sim_temp = 84; phase4_lid(1); until_guard(GUARD_ASK);
+    CHECK(cur_act == ACT_CURVE && cur_curve == &AGGRESSIVE && manual.active && ftst() == 1 && !sim_sleeps);
+    double asked = lid_guard.asked;
+    CHECK(!strcmp(ask("quiet 600"), "ok\n")); wait_s(6);
+    CHECK(quiet.active && cur_act == ACT_CURVE && cur_curve == &AGGRESSIVE);
+    CHECK(mkdir(SETTINGS_DIR "/settings.tmp", 0755) == 0);
+    until_guard(GUARD_LOW_POWER); wait_s(10);
+    CHECK(pm_is('2', '0') && has("\"error\":\"cannot save settings\"") && !lid_guard.last.low_power);
+    CHECK(rmdir(SETTINGS_DIR "/settings.tmp") == 0);
+    wait_s(65);
+    CHECK(lid_guard.asked == asked && has("\"action\":\"low_power\",\"reason\":\"average\",\"low_power\":true"));
+    CHECK(pm_is('1', '0') && settings.lid_guard_saved[0] == 2);
+    CHECK(!strcmp(ask("energy-mode ac 0"), "ok pending\n")); wait_s(10);
+    CHECK(pm_is('1', '0') && settings.pending[0]);
+    sim_battery = 1; wait_s(20);
+    CHECK(pm_is('0', '1') && settings.lid_guard_saved[0] == -1 && settings.lid_guard_saved[1] == 0);
+    sim_battery = 0; wait_s(20);
+    CHECK(pm_is('1', '0') && settings.lid_guard_saved[0] == 0 && settings.lid_guard_saved[1] == -1);
+    pm_set("2\n"); wait_s(75);  // the user changes it in System Settings while the guard owns this source
+    CHECK(pm_is('1', '0') && settings.lid_guard_saved[0] == 2 && settings.user_powermode[0] == 2);
+    sim_peer = 502; CHECK(!strcmp(ask("lid-guard-answer sleep"), "error permission denied\n")); sim_peer = 501;
+    set_unsigned(1); CHECK(!strcmp(ask("lid-guard-answer sleep"), "error permission denied\n")); set_unsigned(0);
+    CHECK(!strcmp(ask("lid-guard-answer sleep"), "ok\n"));
+    CHECK(!strcmp(ask("lid-guard-answer sleep"), "error not asking\n"));
+    until_guard(GUARD_SLEEP);
+    CHECK(sim_sleeps && !awake_held && has("\"action\":\"sleep\",\"reason\":\"answer\",\"low_power\":true"));
+    guard_closed_checks();
+    phase4_lid(0); wait_s(10);
+    CHECK(!lid_guard.state.acted && pm_is('1', '0') && lid_guard.last.action == GUARD_SLEEP);
+    sim_temp = 60; wait_s(85);
+    CHECK(pm_is('2', '0') && settings.lid_guard_saved[0] == -1 && quiet.active && energy_yield[0]);
+  } else if (!strcmp(test, "wake")) {
+    phase4_lid(1); key_named("TB1T")->value = 56; until_guard(GUARD_SLEEP);
+    // macOS may still own the fans at the first request while the normal Ftst unlock settles.
+    CHECK(cur_act == ACT_MAX && (MD(0) == 1 || MD(0) == 3) && (MD(1) == 1 || MD(1) == 3));
+    wait_s(7);
+    guard_closed_checks();
+    for (int i = 0; i < 2; i++) {
+      int n = sim_sleeps;
+      capability(40, 0);
+      CHECK(asleep && !ftst() && !sim_fan_manual(0) && !sim_fan_manual(1));
+      sim_slept += 60; capability(0, 0x19); wait_s(29);
+      CHECK(dark_wake && sim_sleeps == n && lid_guard.last.woke_at > 0 && !sim_shutdowns && !lid_sleep.ready);
+      until_guard(GUARD_SLEEP); wait_s(7);
+      CHECK(sim_sleeps == n + 1);
+      guard_closed_checks();
+    }
+    cpu_off_for(0.7); wait_s(4);
+    CHECK(!asleep && dark_wake && lid_sleep.fails == 1 && !lid_sleep.ready && !sim_shutdowns);
+    phase4_lid(0); until_guard(GUARD_NONE);
+    CHECK(!lid_guard.state.acted && !lid_guard.last.woke_at && !sleep_asking(&lid_sleep)); // the new attempt only bounced
+  } else if (!strcmp(test, "crash") || !strcmp(test, "stop")) {
+    phase4_lid(1); key_named("TB1T")->value = 40; until_guard(GUARD_LOW_POWER); wait_s(10);
+    CHECK(pm_is('1', '0') && settings.lid_guard_saved[0] == 2);
+    if (!strcmp(test, "crash")) return; // the process exits without the stop path
+    term(th);
+    CHECK(pm_is('2', '0') && settings.lid_guard_saved[0] == -1 && !ftst() && !sim_order_bad);
+    return;
+  } else {
+    // Keep silences the average and Max cooling trips, but every battery limit still counts.
+    phase4_lid(1); sim_temp = 84; until_guard(GUARD_ASK);
+    CHECK(!strcmp(ask("lid-guard-answer keep"), "ok\n")); wait_s(7);
+    CHECK(lid_guard.state.held && has("\"asking_since\":null,\"held\":true"));
+    CHECK(!strcmp(ask("lid-guard-answer sleep"), "error not asking\n"));
+    sim_temp = 95; wait_s(55);
+    CHECK(!sim_sleeps && !lid_guard.last.action);
+    sim_fail = 1; wait_s(17);
+    CHECK(cur_act == ACT_MAX && !sim_sleeps && !sim_shutdowns);
+    sim_fail = 0; sim_temp = 65;
+    key_named("TB1T")->value = 40; until_guard(GUARD_LOW_POWER); wait_s(10);
+    CHECK(pm_is('1', '0') && lid_guard.state.held && !sim_sleeps && lid_guard.last.low_power);
+    sim_sleep_off = 1; sim_sleep_result = kIOReturnNotPermitted;
+    key_named("TB1T")->value = 45; until_guard(GUARD_SLEEP);
+    guard_closed_checks();
+    CHECK(sim_sleeps && lid_sleep.ready && !sim_shutdowns && has("\"sleep_disabled\":true"));
+    if (!strcmp(test, "rising")) {
+      key_named("TB1T")->value = 50; wait_s(25);
+      CHECK(!sim_shutdowns && lid_guard.state.acted == GUARD_SLEEP);
+      key_named("TB1T")->value = 51;
+    } else key_named("TB1T")->value = 55;
+    until_guard(GUARD_SHUTDOWN); wait_s(5);
+    const char *reason = !strcmp(test, "rising") ? "battery_rising" : "battery";
+    CHECK(sim_shutdowns == 1 && settings.lid_guard && !strcmp(shutdown_reason, reason) && has("\"last_shutdown\":{"));
+    struct stat record;
+    CHECK(!stat(DB_DIR "/last-shutdown", &record) && record.st_size == L3_RECORD);
+    if (!strcmp(test, "keep")) { CHECK(settings.lid_awake); return; } // shutdown/reboot skips handback
+  }
+  term(th);
+  CHECK(!ftst() && !sim_assertions && !sim_fan_manual(0) && !sim_fan_manual(1) && !sim_order_bad && sim_unmanaged_max < 1);
+}
+
 #ifdef DEV_PROBES
 // The dev build ("dev", built with -DDEV_PROBES): never an SMC write; the dev commands from root and the trusted app only;
 // the ladder on the readings with R6's limits: L1 logged, L2 asks for the sleep, which goes through; the Mac wakes with
 // the lid still closed and hot: a new try at once (none came before the fix), refused twice on purpose, so L3 writes its
-// line and record; later the thermal reason. In the regime the guard stays out; with no lease it says what it would do.
+// line and record; later the thermal reason. In the regime the guard stays out; with no lease it takes over.
 static void test_dev(pthread_t th) {
   wait_s(12);
   CHECK(has("\"keep_awake\":{\"enabled\":false") && !strcmp(ask("dev thresholds test"), "ok\n") && logged("dev: thresholds test") == 1);
@@ -3381,7 +3773,7 @@ static void test_dev(pthread_t th) {
   CHECK(has("\"state\":\"asleep\""));
   sim_peer = 0; CHECK(!strcmp(ask("dev sleep-refused on"), "ok\n")); sim_peer = getuid();
   sim_slept += 600; wait_s(3);  // the daemon sees the wake on its clocks, before the notification
-  CHECK(logged("dev: sleep confirmed") == 1 && logged("dev: lid ladder L2: sleep (battery)") == 2 && logged("dev: sleep asked: refused") == 1 && !logged("dev: the guard would act"));
+  CHECK(logged("dev: sleep confirmed") == 1 && logged("dev: lid ladder L2: sleep (battery)") == 2 && logged("dev: sleep asked: refused") == 1 && !logged("lid guard: closed-lid cooling on"));
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL); wait_s(25);
   CHECK(logged("dev: sleep asked: refused") == 2 && logged("dev: the sleep path failed: L3 possible") == 1);
   key_named("TB1T")->value = 32.5; wait_s(21);
@@ -3397,8 +3789,19 @@ static void test_dev(pthread_t th) {
   sim_clamshell = 0; key_named("MSLD")->b[0] = 0; wait_s(11);
   CHECK(logged("dev: lid ladder back to L0 (lid open)") == 1);
   sim_peer = 0; CHECK(!strcmp(ask("dev lid ac off"), "ok\n")); sim_peer = getuid();
-  sim_clamshell = 1; key_named("MSLD")->b[0] = 1; wait_s(11);
-  CHECK(logged("dev: the guard would act: sleep (battery)") == 1 && logged("dev: lid ladder") == 5);
+  sim_temp = 56; key_named("TB0T")->value = key_named("TB1T")->value = 25; wait_s(30);
+  phase4_lid(1); until_guard(GUARD_ASK);
+  CHECK(!strcmp(lid_guard.state.reason, "average"));
+  until_guard(GUARD_LOW_POWER);
+  CHECK(logged("dev: lid guard: Low Power (logged only) (average)") == 1 && !pm_sets());
+  sim_temp = 61; until_guard(GUARD_SLEEP);
+  CHECK(logged("lid guard: sleep requested (average)") == 1 && logged("dev: lid ladder") == 5);
+  sim_sleep_result = kIOReturnNotPermitted; key_named("TB1T")->value = 32.5;
+  until_guard(GUARD_SHUTDOWN);
+  CHECK(!sim_shutdowns && has("\"last_shutdown\":{") && logged("L3 would run /sbin/shutdown -h now (battery)") == 2);
+  phase4_lid(0); CHECK(!strcmp(ask("dev l3 real"), "ok\n"));
+  phase4_lid(1); until_guard(GUARD_SHUTDOWN); wait_s(5);
+  CHECK(sim_shutdowns == 1 && settings.lid_guard);
   term(th);
   CHECK(sim_smc_writes == 0);
 }
@@ -4757,7 +5160,7 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < sizeof m4 / sizeof *m4; i++) is_m4 |= !strcmp(machine, m4[i]);
     is_m4 |= !strncmp(machine, "lid-", 4);
     sim_use(is_m4 ? SIM_M4 : !strcmp(machine, "m1") || !strcmp(machine, "m1-limits") ? SIM_M1 : SIM_M5);
-    sim_no_fans = !strcmp(machine, "air"); sim_no_mode = !strcmp(machine, "nomode"); sim_refuse = !strcmp(machine, "refuse");
+    sim_no_fans = !strcmp(machine, "air") || !strcmp(machine, "lid-guard-air"); sim_no_mode = !strcmp(machine, "nomode"); sim_refuse = !strcmp(machine, "refuse");
   }
   if (machine && (!strcmp(machine, "m6") || !strcmp(machine, "m6mini"))) { sim_table(keys_m6, sizeof keys_m6 / sizeof *keys_m6); sim_fans = machine[2] ? 1 : 2; }
   if (machine && (!strcmp(machine, "neo") || !strcmp(machine, "neofan"))) { sim_table(keys_neo, sizeof keys_neo / sizeof *keys_neo); sim_fans = machine[3] ? 1 : 0; }
@@ -4801,17 +5204,31 @@ int main(int argc, char **argv) {
   if (machine && !strcmp(machine, "energy-crash-call")) energy_crash_call_fixture();
   if (machine && !strncmp(machine, "logcap", 6)) logcap_fixture(!strcmp(machine, "logcap-fail"));
   if (machine && !strcmp(machine, "m5x")) sim_fans = 1;
-  if (machine && (!strncmp(machine, "lid-", 4) || !strcmp(machine, "soak"))) {
+  if (machine && ((!strncmp(machine, "lid-", 4) && strcmp(machine, "lid-guard-desktop")) || !strcmp(machine, "soak"))) {
     static Key laptop[sizeof keys_m4 / sizeof *keys_m4 + 4];
     memcpy(laptop, keys_m4, sizeof keys_m4);
     memcpy(laptop + sizeof keys_m4 / sizeof *keys_m4, keys_lid + sizeof keys_lid / sizeof *keys_lid - 4, 4 * sizeof *laptop);
     sim_table(laptop, sizeof laptop / sizeof *laptop);
-    sim_clamshell = !strcmp(machine, "lid-reboot"); sim_causes = !sim_clamshell;
+    sim_clamshell = !strcmp(machine, "lid-reboot") || !strcmp(machine, "lid-guard-restart") || !strcmp(machine, "lid-guard-reboot");
+    sim_causes = !sim_clamshell;
     key_named("MSLD")->b[0] = (uint8_t)sim_clamshell;
     if (strcmp(machine, "soak")) sim_temp = 60;
   }
   if (machine && (!strcmp(machine, "lid-l3-restart") || !strcmp(machine, "lid-l3-malformed")))
     lid_shutdown_restart_fixture(!strcmp(machine, "lid-l3-malformed"));
+  if (machine && (!strcmp(machine, "lid-guard-flow") || !strcmp(machine, "lid-guard-crash") || !strcmp(machine, "lid-guard-stop"))) pm_set("2\n");
+  if (machine && !strcmp(machine, "lid-guard-keep")) {
+    FILE *f = fopen(SETTINGS_DIR "/settings", "w");  // old settings, with a saved ladder enable and no guard key
+    CHECK(f != NULL);
+    if (f) { fputs("lid_awake=1\nlid_trip=85\nkeep_awake=0\n", f); fclose(f); }
+  }
+  if (machine && !strncmp(machine, "sleep-dark", 10)) {
+    // These notice/clock tests model macOS's handback with no thermal sleep owner.
+    // lid-guard-wake models the same notices while the guard owns the attempt.
+    FILE *f = fopen(SETTINGS_DIR "/settings", "w");
+    CHECK(f != NULL);
+    if (f) { fputs("lid_guard=0\n", f); fclose(f); }
+  }
   if (machine && !strcmp(machine, "lid")) { sim_table(keys_lid, sizeof keys_lid / sizeof *keys_lid); sim_clamshell = 0; sim_causes = 1; }
   if (machine && !strcmp(machine, "dev")) {
     sim_table(keys_lid, sizeof keys_lid / sizeof *keys_lid); sim_clamshell = 0; sim_causes = 1; key_named("TB1T")->value = 30.5;
@@ -4901,6 +5318,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(machine, "restart")) test_restart(th);
     else if (!strcmp(machine, "m5x")) test_m5x(th);
     else if (!strcmp(machine, "lid")) test_lid(th);
+    else if (!strncmp(machine, "lid-guard-", 10)) test_lid_guard(th, machine + 10);
     else if (!strncmp(machine, "lid-", 4)) test_lid_phase4(th, machine + 4);
 #ifdef DEV_PROBES
     else if (!strcmp(machine, "dev")) test_dev(th);

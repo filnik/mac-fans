@@ -117,6 +117,12 @@ struct DaemonClient: Sendable {
     static func lidLease(renew: Bool, external: Bool) -> String {
         "lid-awake \(renew ? "renew" : "ac") 90 \(external ? 1 : 0)"
     }
+    static func lidGuard(_ on: Bool) -> String { "lid-guard \(on ? "on" : "off")" }
+    enum LidGuardAnswer: String, Sendable { case keep, sleep }
+    static func lidGuardAnswer(_ answer: LidGuardAnswer) -> String { "lid-guard-answer \(answer.rawValue)" }
+    static let lidGuardDisplayPrefix = "lid-guard-display "
+    static func lidGuardDisplay(_ external: Bool) -> String { "\(lidGuardDisplayPrefix)90 \(external ? 1 : 0)" }
+
     static func lidTrip(_ degrees: Int) -> String { "lid-trip \(degrees)" }
     static func keepAwake(_ on: Bool) -> String { "keep-awake \(on ? "on" : "off")" }
     /// macOS's energy mode for one power source: 0 Automatic, 1 Low Power, 2 High Power.

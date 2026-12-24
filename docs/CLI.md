@@ -32,4 +32,8 @@ up the fans` and `write failed` are the lines that say the fans stayed with Appl
 The fan service owns the closed-lid sleep assertion. It goes away when the service exits. Use **Energy › Lid
 closed and safeguards › Sleep** to turn the saved setting off. The source-install socket commands
 `lid-awake` and `lid-trip` are documented in [the protocol](../PROTOCOL.md#socket-varrunfancurvesock).
+The guard for other apps is enabled by default on notebooks. The same socket accepts `lid-guard on` or
+`lid-guard off`, `lid-guard-answer keep` or `lid-guard-answer sleep`, and `lid-guard-display <30..180> <0|1>`.
+Use an authorized client or a root shell. Answers and display reports also require the console session or root.
+Read `lid_guard` in `/var/run/fancurve.json` for the current question and the most recent action.
 The [separate development build](../PROTOCOL.md#the-dev-build) has five `dev` commands for owner tests.

@@ -173,6 +173,17 @@ for the menu bar app.
   shutdown helper has its own line. Retries run at least 30 seconds apart while L3 holds. Repeated lines for
   attempts, spawn errors and failed exits are summarized at most once an hour. The shutdown request record is described in
   [the protocol](../PROTOCOL.md#awake-with-the-lid-closed).
+- `lid guard: asking (average)` marks the start of the 20-second answer window for Low Power. The daemon
+  logs the question even without the app or notification permission. `lid guard: Keep Awake selected` marks
+  an accepted hold. Fixed battery limits still apply.
+- `lid guard: Low Power requested (battery)`, `sleep requested (answer)` and `shutdown requested (battery_rising)`
+  give the action and its reason. `lid guard: sleep asked` gives the result of each attempt. The guard shares
+  the L3 helper and its hourly log limit with the ladder.
+- `lid guard: power mode (ac) back to Automatic` marks restoration of the saved mode. `lid guard: closed-lid
+  cooling on` and `off` show when the guard takes and releases fan control. These lines contain no peer identity.
+  The dev daemon logs `dev: lid guard: Low Power (logged only)` and makes the verified sleep requests.
+- `lid guard: stopped asking for sleep after temperatures returned to normal` marks the end of retries after
+  one minute at normal temperatures. Cooling then follows the state the guard returns to.
 
 ### How big the logs get
 

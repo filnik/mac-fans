@@ -98,10 +98,10 @@ extension LidWatchdogTests {
         let status = Samples.status(Samples.v2(["last_shutdown": ["time": 100.0, "reason": "battery"]]))
         let request = try #require(status?.v2?.lastShutdown)
 
-        #expect(!LidNotice.markShutdownSeen(request, launchedAt: 90, defaults: defaults))
-        #expect(!LidNotice.markShutdownSeen(nil, launchedAt: 110, defaults: defaults))
-        #expect(LidNotice.markShutdownSeen(request, launchedAt: 110, defaults: defaults))
+        #expect(!LidNotice.markShutdownSeen(request, bootedAt: 90, defaults: defaults))
+        #expect(!LidNotice.markShutdownSeen(nil, bootedAt: 110, defaults: defaults))
+        #expect(LidNotice.markShutdownSeen(request, bootedAt: 110, defaults: defaults))
         let followingLogin = try #require(UserDefaults(suiteName: suite))
-        #expect(!LidNotice.markShutdownSeen(request, launchedAt: 120, defaults: followingLogin))
+        #expect(!LidNotice.markShutdownSeen(request, bootedAt: 120, defaults: followingLogin))
     }
 }

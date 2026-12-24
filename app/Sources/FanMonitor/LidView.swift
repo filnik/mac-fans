@@ -11,6 +11,67 @@ enum LidWords {
     }
 }
 
+enum LidGuardWords {
+    static var title: String { String(localized: "Step in when a closed Mac gets hot") }
+
+    static func note(for model: PanelModel) -> String {
+        if let reason = model.link.reason { return reason }
+        guard let guardStatus = model.lidGuard else { return String(localized: "Needs a newer fancurve.") }
+        let note = guardStatus.enabled && model.lidGuardNotificationsOff
+            ? String(localized: "When another app keeps the Mac awake with the lid closed and no display connected. Notifications are off, so Fan Monitor can’t ask: after 20 seconds it turns on Low Power.")
+            : String(localized: "When another app keeps the Mac awake with the lid closed and no display connected. Fan Monitor asks first. With no answer in 20 seconds it turns on Low Power.")
+        if model.sleepDisabled { return note }
+        return note + " " + String(localized: "It can put the Mac to sleep straight away at the sleep limits. If it gets dangerously hot and can’t sleep, it shuts down.")
+    }
+
+    static func sleepDisabled(guardOn: Bool) -> String {
+        if guardOn {
+            return String(localized: "Another app turned sleep off for the whole Mac, so Fan Monitor can’t put it to sleep. If it gets hot with the lid closed, Fan Monitor steps in and, if it gets dangerously hot, shuts it down. Quit that app, or run “sudo pmset -a disablesleep 0”.")
+        }
+        return String(localized: "Another app turned sleep off for the whole Mac, so Fan Monitor can’t put it to sleep. Quit that app, or run “sudo pmset -a disablesleep 0”.")
+    }
+
+    static func acted(_ event: StatusV2.LidGuard.Acted) -> String {
+        let time = Format.time(Date(timeIntervalSince1970: event.time))
+        switch event.action {
+        case .lowPower where event.lowPower:
+            return String(localized: "At \(time) the closed Mac got hot while another app kept it awake: Fan Monitor turned on Low Power.")
+        case .sleep where event.wokeAt != nil && event.lowPower:
+            return String(localized: "At \(time) the closed Mac got hot while another app kept it awake: Fan Monitor turned on Low Power and put it to sleep.")
+        case .sleep where event.wokeAt != nil:
+            return String(localized: "At \(time) the closed Mac got hot while another app kept it awake: Fan Monitor put it to sleep.")
+        case .sleep where event.lowPower:
+            return String(localized: "At \(time) the closed Mac got hot while another app kept it awake: Fan Monitor turned on Low Power and asked it to sleep.")
+        case .sleep:
+            return String(localized: "At \(time) the closed Mac got hot while another app kept it awake: Fan Monitor asked it to sleep.")
+        case .shutdown:
+            return String(localized: "At \(time) the closed Mac got too hot while another app kept it awake: Fan Monitor requested a shutdown.")
+        default:
+            return ""
+        }
+    }
+
+    static func overview(_ event: StatusV2.LidGuard.Acted) -> String {
+        switch event.action {
+        case .lowPower where event.lowPower: String(localized: "Turned on Low Power: another app kept the closed Mac awake.")
+        case .sleep where event.wokeAt != nil && event.lowPower:
+            String(localized: "Slept after Low Power: another app kept the Mac awake.")
+        case .sleep where event.wokeAt != nil: String(localized: "Slept: another app kept the closed Mac awake.")
+        case .sleep: String(localized: "Sleep requested: another app kept the closed Mac awake.")
+        case .shutdown: String(localized: "Shutdown requested: another app kept the closed Mac awake.")
+        default: ""
+        }
+    }
+
+    static func symbol(_ step: StatusV2.LidGuard.Step) -> String {
+        switch step {
+        case .lowPower: "leaf"
+        case .sleep: "moon.zzz"
+        default: "exclamationmark.triangle"
+        }
+    }
+}
+
 struct LidView: View, SettingsRows {
     let model: PanelModel
     let t: Theme
@@ -18,7 +79,7 @@ struct LidView: View, SettingsRows {
     let back: () -> Void
 
     private var state: StatusV2.LidAwake? { model.lidAwake }
-    private var blocked: Bool { model.lid?.sleepDisabled == true }
+    private var blocked: Bool { model.sleepDisabled }
     private var enabled: Bool { state?.enabled == true }
     private var canSend: Bool { state != nil && model.link.takesCommands }
     private var temperature: Int { state?.threshold ?? 90 }
@@ -31,39 +92,56 @@ struct LidView: View, SettingsRows {
             .buttonStyle(.plain)
             Text(LidWords.title).font(.ui(18, .semibold)).foregroundStyle(t.fg)
                 .accessibilityAddTraits(.isHeader)
-            section("With the lid closed") {
-                choice(LidWords.sleep, note: blocked ? String(localized: "Not in effect now.") : String(localized: "As macOS does."),
-                       selected: !enabled && !blocked, available: canSend && enabled) { actions.setLidAwake(false) }
-                if !model.fanless {
-                    divider
-                    choice(String(localized: "Stay awake on power"),
-                           note: String(localized: "On power, the Mac stays awake even with the lid open. The display can still turn off. With the lid closed, it sleeps when unplugged. A power bank counts as power."),
-                           selected: enabled, available: canSend && !blocked && !enabled && state?.latched != true) {
-                        actions.setLidAwake(true)
+            if model.showsLidAwakeControls { lidAwakeSettings }
+            VStack(alignment: .leading, spacing: 8) {
+                section("Other apps") {
+                    row(height: 44) {
+                        Text(LidGuardWords.title).font(.ui(13)).foregroundStyle(t.fg)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        SettingsSwitch(on: model.lidGuard?.enabled == true, label: LidGuardWords.title, t: t) {
+                            actions.setLidGuard(model.lidGuard?.enabled != true)
+                        }
                     }
-                    divider
-                    row(height: 40) {
-                        Text("Only while you’re the user on screen").font(.ui(13)).foregroundStyle(t.fg)
-                        Spacer(minLength: 4)
-                        Text("Required").font(.ui(12, .medium)).foregroundStyle(t.fg2)
-                    }
-                    divider
-                    threshold
+                    .disabled(!model.canSetLidGuard)
+                    .opacity(model.canSetLidGuard ? 1 : 0.55)
                 }
+                if blocked { note(LidGuardWords.sleepDisabled(guardOn: model.lidGuard?.enabled == true), warning: true) }
+                if let acted = model.recentLidGuardAction { note(LidGuardWords.acted(acted), warning: true) }
+                note(LidGuardWords.note(for: model))
             }
-            if blocked {
-                note(LidWords.sleepDisabled + ". " + String(localized: "Quit that app, or run “sudo pmset -a disablesleep 0”."), warning: true)
-            } else if !canSend && !model.fanless {
-                note(String(localized: "Needs the fan service"), warning: true)
-            }
-            if !model.fanless {
+            if model.showsLidAwakeControls {
                 if let message = stateMessage { note(message, warning: (state?.level ?? 0) > 0) }
                 if let slept = model.recentLidSleep { note(LidWords.slept(at: slept), warning: true) }
                 note(String(localized: "Don’t close it in a bag or sleeve: it can’t cool there."), warning: true)
-                note(String(localized: "If the closed Mac gets hot, Fan Monitor turns on Low Power, then asks it to sleep. If it gets dangerously hot and sleep fails, it shuts down. The Mac can also sleep if the fan service or Fan Monitor stops."))
+                if !blocked {
+                    note(String(localized: "With Stay awake on power, Fan Monitor turns on Low Power when the closed Mac gets hot, then asks it to sleep. If it gets dangerously hot and sleep fails, it shuts down. The Mac can also sleep if the fan service or Fan Monitor stops."))
+                }
             }
         }
         .padding(.top, 8)
+    }
+
+    private var lidAwakeSettings: some View {
+        section("With the lid closed") {
+            choice(LidWords.sleep, note: blocked ? String(localized: "Not in effect now.") : String(localized: "As macOS does."),
+                   selected: !enabled && !blocked, available: canSend && enabled) { actions.setLidAwake(false) }
+            divider
+            choice(String(localized: "Stay awake on power"),
+                   note: blocked ? String(localized: "Not while another app keeps sleep off.")
+                       : String(localized: "On power, the Mac stays awake even with the lid open. The display can still turn off. With the lid closed, it sleeps when unplugged. A power bank counts as power."),
+                   selected: enabled, available: canSend && !blocked && !enabled && state?.latched != true) {
+                actions.setLidAwake(true)
+            }
+            divider
+            row(height: 40) {
+                Text("Only while you’re the user on screen").font(.ui(13)).foregroundStyle(t.fg)
+                Spacer(minLength: 4)
+                Text("Required").font(.ui(12, .medium)).foregroundStyle(t.fg2)
+            }
+            divider
+            threshold
+        }
     }
 
     private var stateMessage: String? {
@@ -73,7 +151,7 @@ struct LidView: View, SettingsRows {
         case 1: return String(localized: "The closed Mac is hot. Fan Monitor requested Low Power.")
         default: break
         }
-        if enabled {
+        if enabled && !blocked {
             if model.awake.hasBattery && state?.blocked == "battery_reading" {
                 return String(localized: "Waiting for a battery temperature reading.")
             }

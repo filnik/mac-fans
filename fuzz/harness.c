@@ -208,16 +208,21 @@ static int fz_pidpath(int pid, void *buf, uint32_t size) {
   return snprintf(buf, size, "%s", fz_path[pid - 1]);
 }
 static int fz_forbidden(const char *what) { fz_fail("the harness reached %s: it must never touch the real machine", what); return -1; }
+static int fz_guard_lid, fz_console_uid;
 
-#define IOConnectCallStructMethod(conn, sel, in, insz, out, outsz) ((void)(outsz), fz_forbidden("the SMC"))
-#define IOServiceGetMatchingService(a, b) ((io_service_t)fz_forbidden("IOKit"))
+#define IOConnectCallStructMethod(conn, sel, in, insz, out, outsz) \
+  ((void)(outsz), fz_guard_lid && (in)->key == smc_key("MSLD") && (in)->data8 == SMC_INFO ? kIOReturnNotFound : fz_forbidden("the SMC"))
+#define IOServiceGetMatchingService(a, b) (fz_guard_lid ? 1u : (io_service_t)fz_forbidden("IOKit"))
 #define IOServiceMatching(x) NULL
+#define IORegistryEntryCreateCFProperty(entry, key, alloc, options) \
+  ((void)(entry), CFEqual(key, CFSTR(kAppleClamshellStateKey)) ? CFRetain(kCFBooleanTrue) : NULL)
+#define IOObjectRelease(x) ((void)(x), KERN_SUCCESS)
 #define IOServiceOpen(s, t, ty, c) ((kern_return_t)fz_forbidden("IOKit"))
 #define IORegisterForSystemPower(a, b, c, d) ((void)(d), (io_connect_t)fz_forbidden("IOKit"))
-#define IOServiceGetMatchingServices(port, match, it) (*(it) = 0, (kern_return_t)fz_forbidden("IOKit"))
+#define IOServiceGetMatchingServices(port, match, it) (*(it) = 0, fz_guard_lid ? kIOReturnNotFound : (kern_return_t)fz_forbidden("IOKit"))
 #define IOIteratorNext(it) ((io_object_t)fz_forbidden("IOKit"))
 #define IOPMCopySystemPowerSettings() CFDictionaryCreate(NULL, NULL, NULL, 0, NULL, NULL)
-#define SCDynamicStoreCopyConsoleUser(store, uid, gid) (*(uid) = FZ_APP, (void)(gid), (CFStringRef)CFRetain(CFSTR("console")))
+#define SCDynamicStoreCopyConsoleUser(store, uid, gid) (*(uid) = fz_console_uid, (void)(gid), (CFStringRef)CFRetain(CFSTR("console")))
 #define IOPMFindPowerManagement(port) ((io_connect_t)fz_forbidden("a sleep"))
 #define IOPMSleepSystem(fb) ((IOReturn)fz_forbidden("a sleep"))
 #define IOPMSleepSystemWithOptions(fb, opt) ((IOReturn)fz_forbidden("a sleep"))
@@ -260,10 +265,12 @@ static uint32_t fz_hash(const uint8_t *d, size_t n) {
 }
 // Everything a command may change, as one number.
 static uint32_t state_hash(void) {
-  struct { Settings set; int man, pct, quiet, dark, power_paused; double until; int lid[2], dev[6]; } v;
+  struct { Settings set; int man, pct, quiet, dark, power_paused; double until; int lid[2], guard[4], dev[6]; } v;
   memset(&v, 0, sizeof v);
   v.set = settings; v.man = manual.active; v.pct = manual.percent; v.quiet = quiet.active; v.dark = dark_wake; v.until = take.until; v.power_paused = power_paused_until != 0;
   v.lid[0] = lid_lease.until > 0; v.lid[1] = lid_lease.external;
+  v.guard[0] = lid_guard.state.acted; v.guard[1] = lid_guard.answer;
+  v.guard[2] = lid_guard.display_until > 0; v.guard[3] = lid_guard.display_external;
 #ifdef DEV_PROBES
   // the dev build's switches, without the times and the uid, which differ between root and the app
   int d[6] = {dev.lease_until > 0, dev.test, dev.refuse, dev.real, lid_sleep.first != 0, lid_sleep.heat};
@@ -291,7 +298,11 @@ static void fz_reset(unsigned variant) {
   fz_now = floor(fz_now / 1000) * 1000 + 1000;  // far from the previous run: no cached answer about a peer survives
   listen_fd = FZ_LISTEN;
   settings = SETTINGS_DEFAULT;
-  lid_has = 1; lid_lease.until = 0; lid_lease.uid = -1; lid_lease.external = 0;
+  fz_guard_lid = (variant & 32) != 0; fz_console_uid = variant & 64 ? FZ_APP + 1 : FZ_APP;
+  lid_has = 1; lid_observed = fz_guard_lid ? LID_CLOSED : LID_OPEN;
+  lid_lease.until = 0; lid_lease.uid = -1; lid_lease.external = lid_lease.reported = 0;
+  memset(&lid_guard, 0, sizeof lid_guard);
+  if (fz_guard_lid) lid_guard.state.acted = GUARD_ASK;
   lid_sleep = (SleepTry){0};
   memset(&manual, 0, sizeof manual); memset(&quiet, 0, sizeof quiet); memset(&take, 0, sizeof take);
   start(&ctl, &MODERATE, fz_now);
@@ -422,6 +433,8 @@ static void check_ok(const FzConn *c, size_t at) {
   if (cmd.kind == CMD_PROCS) fz_fail("ok for procs");
   if (c->uid == FZ_ROOT) return;
   if (c->uid != FZ_APP) fz_fail("ok to a stranger for '%s'", want);
+  if ((cmd.kind == CMD_LID_GUARD_ANSWER || cmd.kind == CMD_LID_GUARD_DISPLAY) && fz_console_uid != c->uid)
+    fz_fail("ok to a signed peer outside the console session for '%s'", want);
   int n = snprintf(want, sizeof want, "response %.*s\n", NONCE_LEN, at ? c->head + 10 : "");
   if (!at || c->nin < len + 1 + (size_t)n || memcmp(c->in + len + 1, want, (size_t)n)) fz_fail("ok without the answer to its challenge");
 }
@@ -438,6 +451,9 @@ static void canonical(const Command *c, char *out, size_t n) {
   case CMD_PURGE_POWER: snprintf(out, n, "purge-power-history"); break;
   case CMD_ENERGY: snprintf(out, n, "energy-mode %s %d", src[c->source], c->mode); break;
   case CMD_LID_TRIP: snprintf(out, n, "lid-trip %d", c->mode); break;
+  case CMD_LID_GUARD: snprintf(out, n, "lid-guard %s", c->on ? "on" : "off"); break;
+  case CMD_LID_GUARD_ANSWER: snprintf(out, n, "lid-guard-answer %s", c->mode == ANSWER_KEEP ? "keep" : "sleep"); break;
+  case CMD_LID_GUARD_DISPLAY: snprintf(out, n, "lid-guard-display %d %d", c->seconds, c->on); break;
   case CMD_LID_AWAKE: {
     const char *verb = c->source == LID_RENEW ? "renew" : "ac";
     if (c->source == LID_OFF) snprintf(out, n, "lid-awake off");
@@ -472,6 +488,8 @@ static void check_command(const uint8_t *line, size_t len) {
     if (c.kind == CMD_MANUAL && (c.percent < 0 || c.percent > 100 || c.seconds < 0 || c.seconds > 86400)) fz_fail("manual out of range");
     if (c.kind == CMD_QUIET && c.seconds && (c.seconds < QUIET_MIN || c.seconds > QUIET_MAX)) fz_fail("quiet out of range");
     if (c.kind == CMD_ENERGY && (c.mode < 0 || c.mode > 2 || c.source < 0 || c.source > 2)) fz_fail("energy-mode out of range");
+    if (c.kind == CMD_LID_GUARD_DISPLAY &&
+        (c.seconds < LID_LEASE_MIN || c.seconds > LID_LEASE_MAX || c.on < 0 || c.on > 1)) fz_fail("lid guard display out of range");
 #ifdef DEV_PROBES
     if (c.kind == CMD_DEV && (c.seconds < 0 || c.seconds > 86400)) fz_fail("dev lid out of range");
 #endif
@@ -557,11 +575,13 @@ static void t_line(const uint8_t *d, size_t n) {
 //     4 the stranger's process behind client x execs Fan Monitor
 //     5 that Fan Monitor writes a line of its log into the socket of client x
 // The last byte: bits 5-7 the daemon's state (fz_reset); bit 3 a Mac without High Power (fz_reset's bit 4); bit 4 =
-// after the script the signature worker answers, else it hangs.
+// after the script the signature worker answers, else it hangs. Bit 0 starts with a guard question on a closed
+// Mac, bit 2 puts the signed client outside the console session.
 static void t_sock(const uint8_t *d, size_t n) {
   int strangers_only = 1, changed = 0;
   long live = fz_live;
-  fz_reset(n ? (unsigned)(d[n - 1] >> 5) | (d[n - 1] & 8 ? 16u : 0u) : 0);
+  unsigned flags = n ? d[n - 1] : 0;
+  fz_reset((flags >> 5) | (flags & 8 ? 16u : 0u) | (flags & 1 ? 32u : 0u) | (flags & 4 ? 64u : 0u));
   uint32_t before = state_hash();
   for (size_t i = 0; i < n; i++) {
     int op = d[i] & 7, a = d[i] >> 3, who = fz_nconn ? a % fz_nconn : -1;

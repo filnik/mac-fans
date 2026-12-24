@@ -317,9 +317,9 @@ struct DaemonLogTests {
         let source = try String(contentsOf: file, encoding: .utf8)
         let formats = daemonFormats(in: source)
         #expect(formats.count >= 50)
-        let known = Set(DaemonLog.formats.map(\.format))
+        let known = Set(DaemonLog.formats.map(\.format)).union(DaemonLog.localOnlyFormats)
         for format in formats {
-            #expect(known.contains(format), "fancurve.c logs \"\(format)\": add it to DaemonLog.formats, with what its %s fields may hold")
+            #expect(known.contains(format), "fancurve.c logs \"\(format)\": classify it in DaemonLog and restrict any fields that enter the report")
         }
         // The two fields of the history line that fancurve.c spells out: the ring files and the steps that can fail on one.
         let rings = source.matches(of: /"([a-z0-9-]+\.ring)"/).map { String($0.1) }

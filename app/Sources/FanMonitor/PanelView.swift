@@ -37,6 +37,7 @@ struct PanelActions {
     var backToProfile: () -> Void = {}
     var setKeepAwake: (Bool) -> Void = { _ in }
     var setLidAwake: (Bool) -> Void = { _ in }
+    var setLidGuard: (Bool) -> Void = { _ in }
     var setLidTrip: (Int) -> Void = { _ in }
     /// The app's own Keep awake: how long, and its limits.
     var awakeChoose: (KeepAwake.Choice) -> Void = { _ in }
@@ -68,6 +69,7 @@ struct PanelActions {
     var batteryVisible: (Bool) -> Void = { _ in }
     var retryPowerHistory: () -> Void = {}
     var handledBatteryRequest: () -> Void = {}
+    var handledLidRequest: () -> Void = {}
     var checkForUpdates: () -> Void = {}
     var setLanguage: (AppLanguage) -> Void = { _ in }
     var toggleOpenAtLogin: () -> Void = {}
@@ -121,6 +123,7 @@ struct PanelView: View {
     var loginItem = LoginItemStatus.on
     /// An external charger shortcut asks for the Battery tab.
     var batteryRequests = 0
+    var lidRequests = 0
     var actions = PanelActions()
     var preset = PanelPreset()
     @State var tab = PanelTab.overview
@@ -224,6 +227,13 @@ struct PanelView: View {
             settings = false
             tab = PanelTab.battery.available(charger: model.charger.state)
             actions.handledBatteryRequest()
+        }
+        .onChange(of: lidRequests, initial: true) { _, requests in
+            guard requests > 0 else { return }
+            settings = false
+            lidDetails = true
+            tab = .energy
+            actions.handledLidRequest()
         }
         .onChange(of: model.charger.state) { _, state in
             tab = tab.available(charger: state)

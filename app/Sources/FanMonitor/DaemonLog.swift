@@ -54,6 +54,22 @@ enum DaemonLog {
         "(?:" + choices.map(NSRegularExpression.escapedPattern).joined(separator: "|") + ")?"
     }
 
+    /// Closed-lid guard details go through the status schema in Report a Problem.
+    static let localOnlyFormats = [
+        "lid guard: power mode (%s) changed outside fancurve to powermode %d",
+        "lid guard: power mode (%s) back to %s",
+        "lid guard: closed-lid cooling off",
+        "lid guard: closed-lid cooling on",
+        "lid guard: Keep Awake selected",
+        "lid guard: asking (%s)",
+        "dev: lid guard: Low Power (logged only) (%s)",
+        "lid guard: Low Power requested (%s)",
+        "lid guard: sleep requested (%s)",
+        "lid guard: shutdown requested (%s)",
+        "lid guard: stopped asking for sleep after temperatures returned to normal",
+        "lid guard: %s",
+    ]
+
     /// fancurve.c's logf_ formats, word for word, with what each `%s` may hold; a test fails when fancurve.c has one that is not here.
     static let formats: [(format: String, fields: [String])] = [
         ("history %s: %s failed (%s), retrying every minute", [ring, step, systemError]),
@@ -210,7 +226,9 @@ enum DaemonLog {
         ("lid awake: closed-lid cooling off", []),
         ("lid awake: L%d (%s)", ["[a-z0-9_]{1,24}"]),
         ("lid awake: sleep asked%s: %s", [maybe(" (Dark Wake Thermal Emergency)"), "accepted|NOT permitted|refused"]),
+        ("%s: sleep asked%s: %s", ["lid awake", maybe(" (Dark Wake Thermal Emergency)"), "accepted|NOT permitted|refused"]),
         ("lid awake: the sleep path failed", []),
+        ("%s: the sleep path failed", ["lid awake"]),
         ("L3: /sbin/shutdown failed%s", [more]),
         ("L3: could not save lid_awake=0", []),
         ("L3: could not start /sbin/shutdown (%d)%s", [more]),

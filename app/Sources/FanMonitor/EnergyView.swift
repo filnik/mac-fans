@@ -55,9 +55,15 @@ struct EnergyView: View, SettingsRows {
             Button(action: openLid) {
                 row(height: 40) {
                     Text(LidWords.title).font(.ui(13)).foregroundStyle(t.fg)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
-                    Text(model.lidAwake?.enabled == true ? String(localized: "Awake on power") : LidWords.sleep)
-                        .font(.ui(12)).foregroundStyle(t.fg2)
+                    if model.sleepDisabled {
+                        Text(LidWords.sleepDisabled).font(.ui(12)).foregroundStyle(t.amber)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if model.showsLidAwakeControls {
+                        Text(model.lidAwake?.enabled == true ? String(localized: "Awake on power") : LidWords.sleep)
+                            .font(.ui(12)).foregroundStyle(t.fg2)
+                    }
                     Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(t.fg3)
                         .accessibilityHidden(true)
                 }

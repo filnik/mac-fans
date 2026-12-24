@@ -64,6 +64,7 @@ struct OverviewView: View {
             }
             .padding(.horizontal, 12)
         case .sleepDisabled: linkedLine(line, "exclamationmark.triangle", LidWords.sleepDisabled)
+        case .lidGuardActed(let acted): linkedLine(line, LidGuardWords.symbol(acted.action), LidGuardWords.overview(acted))
         case .lidSlept(let time): linkedLine(line, "moon.zzz", LidWords.slept(at: time))
         case .chargerNotEnough: linkedLine(line, Charger.symbol, Charger.Words.line)
         case .keepAwakeOn(let until):
@@ -127,6 +128,8 @@ struct OverviewView: View {
         let control = model.hand
         let manual = control.isManual || pending != nil
         let percent = pending ?? control.percent
+        let spokenPercent = control.isSuspended ? String(localized: "By hand, \(percent)%")
+            : manual ? String(localized: "\(percent) percent, both fans") : String(localized: "Off, fans at \(percent) percent")
         let fill = manual ? t.manual : control.tone == .orange ? t.orange : control.tone == .red ? t.red : t.ladderGray
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
@@ -141,7 +144,7 @@ struct OverviewView: View {
             }
             .accessibilityElement()
             .accessibilityLabel("By hand")
-            .accessibilityValue(manual ? String(localized: "\(percent) percent, both fans") : String(localized: "Off, fans at \(percent) percent"))
+            .accessibilityValue(spokenPercent)
             .accessibilityAdjustableAction { direction in
                 guard control.enabled else { return }
                 actions.setManual(min(max(percent + (direction == .increment ? 5 : -5), 0), 100), control.timer(now: .now))
@@ -171,9 +174,21 @@ struct OverviewView: View {
                     .accessibilityLabel("Manual for: \(control.duration.label)")
                     Spacer(minLength: 0)
                     Text(control.until).font(.ui(12)).monospacedDigit().foregroundStyle(t.fg2)
+                    if control.isSuspended {
+                        Button {
+                            pending = nil
+                            actions.backToProfile()
+                        } label: {
+                            Text("Back to \(model.profile.selected.name)").font(.ui(12, .medium))
+                                .foregroundStyle(t.fg).padding(.horizontal, 8).frame(minHeight: 22)
+                                .background(t.control, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
                 .frame(minHeight: 22)
-            } else if !control.caption.isEmpty {
+            }
+            if !control.caption.isEmpty && (!control.isManual || control.isSuspended) {
                 Text(control.caption).font(.ui(12)).lineSpacing(1.5).foregroundStyle(t.fg2).fixedSize(horizontal: false, vertical: true)
             }
         }

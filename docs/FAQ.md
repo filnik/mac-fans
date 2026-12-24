@@ -26,6 +26,7 @@ Each entry is titled by what you see. Back to the [documentation](README.md).
 - [My Mac no longer sleeps by itself on the charger](#my-mac-no-longer-sleeps-by-itself-on-the-charger)
 - [My Mac went to sleep with the lid closed](#my-mac-went-to-sleep-with-the-lid-closed)
 - [Fan Monitor shut down my Mac](#fan-monitor-shut-down-my-mac)
+- [My Mac went to sleep or shut down while another app kept it awake](#my-mac-went-to-sleep-or-shut-down-while-another-app-kept-it-awake)
 - [Another app turned sleep off](#another-app-turned-sleep-off)
 - [The fans run after sleep, or with the lid closed](#the-fans-run-after-sleep-or-with-the-lid-closed)
 - [macOS says Fan Monitor is damaged or can't be checked](#macos-says-fan-monitor-is-damaged-or-cant-be-checked)
@@ -319,12 +320,24 @@ Sleep can also follow unplugging, Fast User Switching or the app or fan service 
 ## Fan Monitor shut down my Mac
 
 **Solution:** Open the lid and give the Mac room to cool. A dangerously hot closed Mac can shut down after sleep
-fails. For another closed-lid session, turn on **Energy › Lid closed and safeguards › Stay awake on power** again.
-Fan Monitor turns the setting off when it requests a protective shutdown.
+fails. If you were using **Stay awake on power**, Fan Monitor turns it off. Turn it back on for another session in
+**Energy › Lid closed and safeguards › Stay awake on power**. If another app was keeping the Mac awake, see
+[My Mac went to sleep or shut down while another app kept it awake](#my-mac-went-to-sleep-or-shut-down-while-another-app-kept-it-awake).
+
+## My Mac went to sleep or shut down while another app kept it awake
+
+When another app keeps a closed Mac awake with no external display connected, Fan Monitor can turn on Low Power
+or put the Mac to sleep. It waits 30 seconds after the lid closes or the Mac wakes with the lid closed. If the Mac
+gets dangerously hot and sleep fails, it can shut down. If sleep is off for the whole Mac, the last step is a shutdown
+and the safeguard stays on. Fan Monitor shows the shutdown notice once at the next login.
+
+**Solution:** Open the lid and give the Mac room to cool. Check **Energy › Lid closed and safeguards › Other apps ›
+Step in when a closed Mac gets hot**. If sleep is off for the whole Mac, quit the app that disabled it or undo
+that setting if you changed it yourself.
 
 ## Another app turned sleep off
 
-**Solution:** When **Energy › Lid closed and safeguards** says **Sleep is off for the whole Mac**, quit the app
+**Solution:** When **Energy › Lid closed and safeguards** says that another app turned sleep off, quit the app
 that changed the system sleep setting. If you changed it from the terminal, undo that change before turning on
 **Stay awake on power**.
 

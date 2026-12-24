@@ -91,17 +91,23 @@ struct ServiceSettings: Sendable, Equatable {
             if pair.count == 2 { fields[String(pair[0])] = String(pair[1]) }
         }
         var result = Self()
-        if let lid = fields["lid_saved_powermode_ac"], ["0", "1", "2"].contains(lid) {
-            result.pending.insert("ac")
-        }
         for source in ["ac", "battery"] {
-            let legacy = Profile.isRetiredEnergyProfile(fields["profile_\(source)"] ?? "")
-            let saved = fields["saved_powermode_\(source)"].map { ["0", "1", "2"].contains($0) } ?? false
-            if (saved && !legacy) || fields["pending_powermode_\(source)"] == "1" {
+            if savedMode(for: source, fields: fields) != nil || fields["pending_powermode_\(source)"] == "1" {
                 result.pending.insert(source)
             }
         }
         return result
+    }
+
+    /// Same fallback order as uninstall.sh. A retired energy profile's snapshot was superseded by its migrated choice.
+    static func savedMode(for source: String, fields: [String: String]) -> Int? {
+        let legacy = Profile.isRetiredEnergyProfile(fields["profile_\(source)"] ?? "")
+        let slots = legacy ? ["lid_saved_powermode", "lid_guard_saved_powermode"]
+            : ["saved_powermode", "lid_saved_powermode", "lid_guard_saved_powermode"]
+        return slots.lazy.compactMap { slot -> Int? in
+            guard let value = fields["\(slot)_\(source)"], ["0", "1", "2"].contains(value) else { return nil }
+            return Int(value)
+        }.first
     }
 
     /// nil when the file is there and could not be read: what waits in it is not known. A file that is not there is

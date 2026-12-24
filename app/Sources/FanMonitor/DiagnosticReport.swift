@@ -359,6 +359,15 @@ enum DiagnosticReport {
                                   "threshold": .number, "trip": .object(["reason": .code, "time": .number]), "blocked": .code,
                                   "slept_at": .number, "woke_at": .number,
                                   "slept_for_heat": .flag]),
+            "lid_guard": .object([
+                "enabled": .flag, "state": .text("idle|asking|low_power|sleep|shutdown"),
+                "asking_since": .number, "held": .flag, "sleep_disabled": .flag,
+                "acted": .object([
+                    "action": .text("low_power|sleep|shutdown"),
+                    "reason": .text("average|battery|battery_rising|max_cooling|answer"),
+                    "low_power": .flag, "time": .number, "woke_at": .number,
+                ]),
+            ]),
             "last_shutdown": .object(["time": .number, "reason": .code]),
             "service": .object(["version": .text(DaemonLog.version), "build": .number]),
             "event": .object(["seq": .number, "type": .code, "time": .number]),

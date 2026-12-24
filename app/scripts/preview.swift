@@ -870,6 +870,13 @@ enum Preview {
         }
         let lidOpen = ["closed": false, "causes_sleep": true, "sleep_disabled": false]
         let lidClosed = ["closed": true, "causes_sleep": true, "sleep_disabled": false]
+        let lidSleepDisabled = ["closed": false, "causes_sleep": false, "sleep_disabled": true]
+        func lidGuard(
+            enabled: Bool = true, state: String = "idle", sleepDisabled: Bool = false, acted: [String: Any]? = nil
+        ) -> [String: Any] {
+            ["enabled": enabled, "state": state, "asking_since": NSNull(), "held": false,
+             "sleep_disabled": sleepDisabled, "acted": acted as Any? ?? NSNull()]
+        }
         let lidStates: [(String, [String: Bool], Bool, Bool, Bool, Int)] = [
             ("sleep", lidOpen, false, false, false, 0),
             ("waiting", lidOpen, true, false, false, 0),
@@ -878,19 +885,19 @@ enum Preview {
             ("low-power", lidClosed, true, true, true, 1),
             ("sleep-requested", lidClosed, true, false, true, 2),
             ("shutdown", lidClosed, false, false, true, 3),
-            ("refused", ["closed": false, "causes_sleep": false, "sleep_disabled": true], false, false, false, 0),
+            ("refused", lidSleepDisabled, false, false, false, 0),
         ]
         for (name, lid, enabled, armed, regime, level) in lidStates {
             var state: [String: Any] = ["enabled": enabled, "armed": armed, "regime": regime, "level": level,
                                         "threshold": 90, "latched": level >= 2]
             if level > 0 { state["trip"] = ["reason": "battery", "time": now.timeIntervalSince1970 - 20] }
             if level == 2 { state["slept_at"] = now.timeIntervalSince1970 - 15 }
-            let shown = model(["lid": lid, "lid_awake": state], sample)
+            let shown = model(["lid": lid, "lid_awake": state, "lid_guard": lidGuard(sleepDisabled: lid["sleep_disabled"] == true)], sample)
             shots.append(Shot(name: "lid-\(name)", model: shown, tab: .energy, preset: PanelPreset(lidDetails: true)))
             if level == 2 || name == "refused" { shots.append(Shot(name: "lid-overview-\(name)", model: shown)) }
             if name == "armed" { shots.append(Shot(name: "lid-energy-armed", model: shown, tab: .energy)) }
         }
-        let noServiceLid = PanelModel.make(status: nil, smc: sample, fallbackCurve: .standard, now: now)
+        let noServiceLid = model(nil, sample)
         shots.append(Shot(name: "lid-needs-service", model: noServiceLid, tab: .energy, preset: PanelPreset(lidDetails: true)))
         let desktop = model(desktopPower, sample, awake: KeepAwake.Snapshot(hasBattery: false))
         shots.append(Shot(name: "lid-desktop", model: desktop, tab: .energy))
@@ -899,9 +906,59 @@ enum Preview {
         }
         shots.append(Shot(name: "energy-hot-info-desktop", model: desktop, tab: .energy, preset: PanelPreset(energyInfo: true)))
         let noFans = SMCSample()
-        var air = model(["fans": [], "lid": lidOpen], noFans)
+        let lidPreset = PanelPreset(lidDetails: true)
+        let lidAwakeOff: [String: Any] = ["enabled": false, "regime": false, "armed": false, "level": 0,
+                                         "latched": false, "threshold": 90]
+        let guardModels: [(String, [String: Any]?)] = [
+            ("on", lidGuard()), ("off", lidGuard(enabled: false)), ("needs-update", nil),
+            ("notifications-off", lidGuard()),
+            ("notifications-off-sleep-disabled", lidGuard(sleepDisabled: true)),
+            ("sleep-disabled-on", lidGuard(sleepDisabled: true)),
+            ("sleep-disabled-off", lidGuard(enabled: false, sleepDisabled: true)),
+        ]
+        for (name, guardStatus) in guardModels {
+            let lid = guardStatus?["sleep_disabled"] as? Bool == true ? lidSleepDisabled : lidOpen
+            var shown = model(["lid": lid, "lid_awake": lidAwakeOff, "lid_guard": guardStatus as Any? ?? NSNull()], sample)
+            shown.lidGuardNotificationsOff = name.hasPrefix("notifications-off")
+            shots.append(Shot(name: "lid-guard-\(name)", model: shown, tab: .energy, preset: lidPreset))
+            if name == "sleep-disabled-on" { shots.append(Shot(name: "lid-energy-sleep-disabled", model: shown, tab: .energy)) }
+        }
+        shots.append(Shot(name: "lid-guard-needs-service", model: noServiceLid, tab: .energy, preset: lidPreset))
+        shots.append(Shot(name: "lid-guard-desktop", model: desktop, tab: .energy))
+        let eventTime = now.timeIntervalSince1970 - 120
+        for (name, action, lowPower, woke) in [
+            ("low-power", "low_power", true, false), ("requested-low-power", "low_power", false, false),
+            ("sleep", "sleep", false, true),
+            ("low-power-and-sleep", "sleep", true, true), ("sleep-requested", "sleep", true, false),
+            ("sleep-requested-without-low-power", "sleep", false, false),
+            ("shutdown", "shutdown", true, false),
+        ] {
+            let acted: [String: Any] = ["action": action, "reason": "battery", "low_power": lowPower,
+                                        "time": eventTime, "woke_at": woke ? eventTime + 60 as Any : NSNull()]
+            let pending = action == "low_power" && !lowPower
+            let shown = model(["lid": pending ? lidClosed : lidOpen, "lid_awake": lidAwakeOff,
+                               "lid_guard": lidGuard(state: pending ? "low_power" : "idle", acted: acted)], sample)
+            shots.append(Shot(name: "lid-guard-acted-\(name)", model: shown, tab: .energy, preset: lidPreset))
+            shots.append(Shot(name: "overview-lid-guard-\(name)", model: shown))
+        }
+        var lidAwakeCooling = lidAwakeOff
+        lidAwakeCooling["regime"] = true
+        lidAwakeCooling["enabled"] = true
+        for (regime, status) in [
+            ("guard", ["lid_guard": lidGuard(state: "low_power")]),
+            ("ladder", ["lid_awake": lidAwakeCooling, "lid_guard": lidGuard()]),
+        ] {
+            for (name, reason, percent) in [("higher", "manual", 85), ("lower", "curve", 20)] {
+                let shown = model(with(status, ["lid": lidClosed, "reason": reason,
+                                               "manual": ["active": true, "percent": percent]]), sample)
+                shots.append(Shot(name: "lid-manual-\(regime)-\(name)", model: shown))
+            }
+        }
+        var air = model(["fans": [], "lid": lidOpen, "lid_guard": lidGuard()], noFans)
         air.fanless = true
         shots.append(Shot(name: "lid-fanless", model: air, tab: .energy, preset: PanelPreset(lidDetails: true)))
+        shots.append(Shot(name: "lid-guard-fanless", model: air, tab: .energy, preset: lidPreset))
+        shots.append(Shot(name: "lid-energy-fanless", model: air, tab: .energy))
         // The chosen Battery boards share the same history fixture as the design.
         let weak = batteryShot("weak", sample: sample, end: 136, at: 120, range: .hour, card: .notEnough)
         shots += [

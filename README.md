@@ -49,6 +49,8 @@ the Trash (with Homebrew, `brew uninstall --cask fan-monitor`); [to remove every
   **processes** that used the power, and **runaway processes** stopped if you want.
 - **Stay awake on power** keeps a fan-equipped MacBook awake with the lid closed and a power adapter connected.
   Fan Monitor can lower power, put the Mac to sleep or shut it down to protect it.
+  **Step in when a closed Mac gets hot** also protects MacBooks, including fanless MacBook Airs, when another app
+  keeps them awake with the lid closed and no external display connected. Both chip and battery temperature limits apply.
   See [Lid closed and safeguards](docs/guide/behaviours.md#lid-closed-and-safeguards).
 - On Macs with a battery, **Battery** shows what the Mac uses and what the charger gives, with a plug in the menu bar
   and a notification when the battery drains while plugged in. **Power history** shows up to 7 days of charger power,
@@ -97,7 +99,18 @@ menu bar number stays plain, not orange.
 **Solution:** **Settings › Fans › Profile by power source**: choose **Moderate** (from 68 °C) or **Aggressive**
 (from 62 °C) for the power source you use. There is one setting for the power adapter and, on a Mac with a battery, one for the battery.
 
-Thirty-eight more answers, by symptom, are in the [FAQ](docs/FAQ.md).
+### My Mac went to sleep or shut down while another app kept it awake
+
+When another app keeps a closed Mac awake with no external display connected, Fan Monitor can turn on Low Power
+or put the Mac to sleep. It waits 30 seconds after the lid closes or the Mac wakes with the lid closed. If the Mac
+gets dangerously hot and sleep fails, it can shut down. If sleep is off for the whole Mac, the last step is a shutdown
+and the safeguard stays on. Fan Monitor shows the shutdown notice once at the next login.
+
+**Solution:** Open the lid and give the Mac room to cool. Check **Energy › Lid closed and safeguards › Other apps ›
+Step in when a closed Mac gets hot**. If sleep is off for the whole Mac, quit the app that disabled it or undo
+that setting if you changed it yourself.
+
+More answers, by symptom, are in the [FAQ](docs/FAQ.md).
 
 ## Privacy
 

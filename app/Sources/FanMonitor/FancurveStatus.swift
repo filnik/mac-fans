@@ -268,10 +268,15 @@ struct FancurveStatus: Decodable, Sendable, Equatable {
     }
     /// False with the Apple profile, which leaves the fans to macOS.
     var profileRunsFans: Bool { v2 == nil || curve != nil }
-    /// Manual mode as it is running: during Power Nap the daemon suspends it and the profile runs instead, and
-    /// during a quiet call the fans are with Apple.
-    var manual: StatusV2.Manual? { v2.flatMap { $0.manual.active && !$0.isDark && !$0.isQuiet && $0.lidAwake?.regime != true ? $0.manual : nil } }
-    var manualSuspended: Bool { v2.map { $0.manual.active && ($0.isDark || $0.isQuiet || $0.lidAwake?.regime == true) } ?? false }
+    /// The daemon reports which target won while a closed-lid safeguard controls the fans.
+    private var suspendsManual: Bool {
+        guard let v2 else { return false }
+        if v2.lidControlsFans { return reason != .manual }
+        return v2.isDark || v2.isQuiet
+    }
+
+    var manual: StatusV2.Manual? { v2.flatMap { $0.manual.active && !suspendsManual ? $0.manual : nil } }
+    var manualSuspended: Bool { v2?.manual.active == true && suspendsManual }
     /// fancurve drives the fans above Apple's own speed (a curve level, or max cooling), or the chip is hot: macOS
     /// alone, for the seconds of a service update, would let them drop while the heat is there. The average, the
     /// reading while it warms up; hot from where fancurve keeps the Mac awake.
@@ -424,10 +429,49 @@ struct StatusV2: Decodable, Sendable, Equatable {
         var wokeAt: Double?
         var sleptForHeat: Bool?
 
+        static let recentWindow: TimeInterval = 900
+
         /// `sleptAt`, the time to show, while the Mac woke from that sleep less than 15 minutes ago.
         func recentSleep(at now: Date) -> Double? {
-            sleptAt.flatMap { (0..<900).contains(now.timeIntervalSince1970 - (wokeAt ?? $0)) ? $0 : nil }
+            sleptAt.flatMap { (0..<Self.recentWindow).contains(now.timeIntervalSince1970 - (wokeAt ?? $0)) ? $0 : nil }
         }
+    }
+
+    struct LidGuard: Decodable, Sendable, Equatable {
+        enum Step: String, Decodable, Sendable {
+            case idle, asking, lowPower = "low_power", sleep, shutdown, unknown
+
+            init(from decoder: Decoder) throws {
+                self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+            }
+        }
+
+        struct Acted: Decodable, Sendable, Equatable {
+            var action: Step
+            var reason: String
+            /// The daemon confirmed that it turned on Low Power in this episode.
+            var lowPower: Bool
+            var time: Double
+            var wokeAt: Double?
+
+            func describesSleep(at start: Double, wokeAt wake: Double?) -> Bool {
+                action == .sleep && (time == start || (wokeAt != nil && wokeAt == wake))
+            }
+
+            func isRecent(at now: Date) -> Bool {
+                let reportable = action == .sleep || action == .shutdown || (action == .lowPower && lowPower)
+                return reportable && (0..<LidAwake.recentWindow).contains(now.timeIntervalSince1970 - (wokeAt ?? time))
+            }
+        }
+
+        var enabled: Bool
+        var state: Step
+        var askingSince: Double?
+        var held: Bool
+        var sleepDisabled: Bool
+        var acted: Acted?
+
+        var controlsFans: Bool { [.asking, .lowPower, .sleep, .shutdown].contains(state) }
     }
 
     struct LidTrip: Decodable, Sendable, Equatable {
@@ -498,7 +542,10 @@ struct StatusV2: Decodable, Sendable, Equatable {
     /// Absent on a Mac without a lid and in daemons from before 13 Dec 2026.
     var lid: Lid?
     var lidAwake: LidAwake?
+    var lidGuard: LidGuard?
     var lastShutdown: LidTrip?
+
+    var lidControlsFans: Bool { lidAwake?.regime == true || lidGuard?.controlsFans == true }
 
     var isDark: Bool { dark == true }
     var keepAwakeBatteryLow: Bool { keepAwakeBlocked == "battery_low" }

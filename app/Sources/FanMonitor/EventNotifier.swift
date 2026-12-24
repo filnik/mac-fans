@@ -83,8 +83,8 @@ enum MaxCoolingNotice {
         Bundle.main.bundleIdentifier == nil ? nil : .current()
     }
 
-    static func requestPermission() {
-        center?.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    static func requestPermission(onResult: @escaping @Sendable () -> Void = {}) {
+        center?.requestAuthorization(options: [.alert, .sound]) { _, _ in onResult() }
     }
 
     static func post(profile: Profile, fansBy: FancurveStatus.FansBy?) { post(title: title, body: body(profile: profile, fansBy: fansBy)) }
@@ -134,6 +134,7 @@ enum CallNotice {
             UNNotificationCategory(identifier: category, actions: actions, intentIdentifiers: [], options: []),
             UNNotificationCategory(identifier: endCategory, actions: [stayAction], intentIdentifiers: [], options: []),
             UpdatedNotice.notificationCategory,
+            LidGuardNotice.notificationCategory,
         ])
     }
 
@@ -215,7 +216,8 @@ enum LidNotice {
     /// The sleep to tell about now. It waits for the lid to be no longer closed: one notification after a night of DarkWakes.
     static func sleepToTell(_ v2: StatusV2, told: Double, now: Date) -> Double? {
         guard v2.lid?.closed != true, let lid = v2.lidAwake, lid.sleptForHeat == true,
-              let slept = lid.recentSleep(at: now), slept > told else { return nil }
+              let slept = lid.recentSleep(at: now), slept > told,
+              v2.lidGuard?.acted?.describesSleep(at: slept, wokeAt: lid.wokeAt) != true else { return nil }
         return slept
     }
 
@@ -224,14 +226,164 @@ enum LidNotice {
     static func sleptBody(at time: Double) -> String { LidWords.slept(at: time) }
     static func slept(at time: Double) { MaxCoolingNotice.post(title: sleptTitle, body: sleptBody(at: time)) }
 
-    static func markShutdownSeen(_ request: StatusV2.LidTrip?, launchedAt: Double, defaults: UserDefaults) -> Bool {
-        guard let request, request.time < launchedAt, request.time > defaults.double(forKey: shutdownKey) else { return false }
+    static let bootedAt: Double? = {
+        var boot = timeval()
+        var size = MemoryLayout.size(ofValue: boot)
+        guard sysctlbyname("kern.boottime", &boot, &size, nil, 0) == 0, boot.tv_sec > 0 else { return nil }
+        return Double(boot.tv_sec) + Double(boot.tv_usec) / 1_000_000
+    }()
+
+    static func markShutdownSeen(_ request: StatusV2.LidTrip?, bootedAt: Double?, defaults: UserDefaults) -> Bool {
+        // The app can relaunch while the same system is still running and the shutdown helper is retrying.
+        guard let request, let bootedAt, request.time < bootedAt,
+              request.time > defaults.double(forKey: shutdownKey) else { return false }
         defaults.set(request.time, forKey: shutdownKey)
         return true
     }
 
     static func shutdown() {
         MaxCoolingNotice.post(title: String(localized: "Fan Monitor requested a shutdown"),
-                              body: String(localized: "The closed Mac got too hot and could not sleep. Stay awake on power was turned off."))
+                              body: String(localized: "The closed Mac got too hot and could not sleep."))
+    }
+}
+
+/// A single outstanding question. Remember the last question even if it ended before it could be posted.
+struct LidGuardQuestions {
+    enum Change: Equatable { case post(Double), withdraw }
+    static let defaultsKey = "lastNotifiedLidGuardQuestion"
+    var lastHandled: Double?
+    private var observed: Double?
+    private var showing: Double?
+    private var reconciled = false
+
+    static func question(in v2: StatusV2?) -> Double? {
+        guard v2?.lidGuard?.state == .asking else { return nil }
+        return answerable(in: v2)
+    }
+
+    static func answerable(in v2: StatusV2?) -> Double? {
+        guard let guardStatus = v2?.lidGuard, guardStatus.enabled, !guardStatus.held, v2?.lid?.closed != false,
+              guardStatus.state == .asking || guardStatus.state == .lowPower else { return nil }
+        return guardStatus.askingSince
+    }
+
+    mutating func update(question: Double?, allowed: Bool?) -> Change? {
+        if let question {
+            observed = question
+            if allowed == nil { return nil }
+        } else if let observed {
+            lastHandled = observed
+            self.observed = nil
+        }
+        guard let question, allowed == true else {
+            defer { reconciled = true; showing = nil }
+            return !reconciled || showing != nil ? .withdraw : nil
+        }
+        reconciled = true
+        showing = question
+        guard lastHandled != question else { return nil }
+        lastHandled = question
+        return .post(question)
+    }
+
+    /// The action can arrive before the first tick of a newly launched app.
+    mutating func finish(_ question: Double) -> Bool {
+        guard showing == question || (!reconciled && lastHandled == question) else { return false }
+        lastHandled = question
+        showing = nil
+        reconciled = true
+        return true
+    }
+}
+
+enum LidGuardNotice {
+    static let category = "lid-guard"
+    private static let keep = "lid-guard.keep"
+    private static let sleep = "lid-guard.sleep"
+    static let questionKey = "asking_since"
+
+    struct Delivery {
+        var permission: (@escaping @Sendable (Bool) -> Void) -> Void
+        var apply: (LidGuardQuestions.Change) -> Void
+
+        static var live: Self {
+            Self(permission: LidGuardNotice.permission, apply: { change in
+                switch change {
+                case .post(let question): LidGuardNotice.post(question: question)
+                case .withdraw: LidGuardNotice.withdraw()
+                }
+            })
+        }
+    }
+
+    static var title: String { String(localized: "The closed Mac is getting hot") }
+    static var body: String {
+        String(localized: "Another app is keeping it awake. With no answer, Fan Monitor turns on Low Power in 20 seconds.")
+    }
+
+    static var notificationCategory: UNNotificationCategory {
+        UNNotificationCategory(identifier: category, actions: [
+            UNNotificationAction(identifier: keep, title: String(localized: "Keep Awake"), options: []),
+            UNNotificationAction(identifier: sleep, title: String(localized: "Let It Sleep"), options: []),
+        ], intentIdentifiers: [], options: [])
+    }
+
+    static func answer(action: String) -> DaemonClient.LidGuardAnswer? {
+        switch action {
+        case keep: .keep
+        case sleep: .sleep
+        default: nil
+        }
+    }
+
+    static func sendAnswer(_ answer: DaemonClient.LidGuardAnswer, command: (String) async throws -> Void) async throws {
+        do { try await command(DaemonClient.lidGuardAnswer(answer)) }
+        catch DaemonClient.Failure.refused("not asking") {}
+    }
+
+    static func permission(_ result: @escaping @Sendable (Bool) -> Void) {
+        guard let center = MaxCoolingNotice.center else { return result(false) }
+        center.getNotificationSettings { settings in
+            result(settings.authorizationStatus == .authorized)
+        }
+    }
+
+    static func post(question: Double) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.categoryIdentifier = category
+        content.sound = .default
+        content.userInfo = [questionKey: question]
+        MaxCoolingNotice.center?.add(UNNotificationRequest(identifier: category, content: content, trigger: nil))
+    }
+
+    static func withdraw() {
+        MaxCoolingNotice.center?.removePendingNotificationRequests(withIdentifiers: [category])
+        MaxCoolingNotice.center?.removeDeliveredNotifications(withIdentifiers: [category])
+    }
+
+    static func acted(_ event: StatusV2.LidGuard.Acted) {
+        let title: String
+        switch event.action {
+        case .lowPower where event.lowPower: title = String(localized: "Fan Monitor turned on Low Power")
+        case .sleep where event.wokeAt != nil: title = LidNotice.sleptTitle
+        default: return
+        }
+        MaxCoolingNotice.post(title: title, body: LidGuardWords.acted(event))
+    }
+
+    /// The guard handles a sleep even when a service also reports the same sleep through the ladder's field.
+    static func actedToTell(_ v2: StatusV2, now: Date, defaults: UserDefaults) -> StatusV2.LidGuard.Acted? {
+        // An unconfirmed Low Power request is not yet a reportable intervention and must not consume its timestamp.
+        guard let event = v2.lidGuard?.acted, event.isRecent(at: now) else { return nil }
+        // Requests can end without a sleep. Shutdowns are told only from the durable record on the next boot.
+        guard event.action == .lowPower || (event.action == .sleep && event.wokeAt != nil && v2.lid?.closed != true) else {
+            return nil
+        }
+        let key = "lastNotifiedLidGuard-\(event.action.rawValue)"
+        guard defaults.double(forKey: key) != event.time else { return nil }
+        defaults.set(event.time, forKey: key)
+        return event
     }
 }

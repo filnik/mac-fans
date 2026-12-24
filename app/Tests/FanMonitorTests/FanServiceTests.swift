@@ -57,6 +57,21 @@ struct FanServiceTests {
         #expect(!FanService.canInstall(from: URL(fileURLWithPath: "/Applications/../Users/me/Fan Monitor.app")))
     }
 
+    @Test func removeWaitsForSavedGuardModesOnBothSources() async {
+        let file = SettingsFile("""
+            saved_powermode_ac=-1
+            lid_saved_powermode_ac=-1
+            lid_guard_saved_powermode_ac=0
+            lid_guard_saved_powermode_battery=1
+            user_powermode_battery=2
+            """)
+        #expect(file.settings.pending == ["ac", "battery"])
+        let limit = Duration.milliseconds(15)
+        #expect(await ServiceSettings.waitForEnergy(settings: { file.settings }, limit: limit, poll: .milliseconds(5)) == false)
+        file.write("lid_guard_saved_powermode_ac=-1\nlid_guard_saved_powermode_battery=-1\n")
+        #expect(await ServiceSettings.waitForEnergy(settings: { file.settings }, limit: limit, poll: .milliseconds(5)))
+    }
+
     @Test func `remove waits for a call restore and ignores an already confirmed user choice`() async {
         let file = SettingsFile("saved_powermode_ac=1\nuser_powermode_battery=2\n")
         #expect(file.settings.pending == ["ac"])
@@ -65,6 +80,17 @@ struct FanServiceTests {
         file.write("saved_powermode_ac=-1\nuser_powermode_battery=2\n")
         #expect(await waiter.value)
         #expect(!(await ServiceSettings.waitForEnergy(settings: { nil }, limit: .milliseconds(20), poll: .milliseconds(5))))
+    }
+
+    @Test(arguments: ["ac", "battery"])
+    func removeRecognizesSavedModesInRestoreOrder(source: String) {
+        var fields = ["saved_powermode_\(source)": "2", "lid_saved_powermode_\(source)": "1",
+                      "lid_guard_saved_powermode_\(source)": "0"]
+        #expect(ServiceSettings.savedMode(for: source, fields: fields) == 2)
+        fields["profile_\(source)"] = "high-power"
+        #expect(ServiceSettings.savedMode(for: source, fields: fields) == 1)
+        fields["lid_saved_powermode_\(source)"] = "-1"
+        #expect(ServiceSettings.savedMode(for: source, fields: fields) == 0)
     }
 
     @Test func `a settings file that is not there is the defaults and one that cannot be read is not`() throws {

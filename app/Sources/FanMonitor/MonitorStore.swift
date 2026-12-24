@@ -1,7 +1,8 @@
 import Foundation
 import Observation
 
-/// Samples the SMC and fancurve's status file: every second with the panel open, every 5 s with it closed.
+/// Samples the SMC and fancurve's status file on the panel's cadence. With a closed lid and the guard on,
+/// the closed-panel loop also checks the status halfway to the next tick.
 /// With the panel open it also asks fancurve for the processes and re-reads the ring files.
 @MainActor
 @Observable
@@ -14,6 +15,7 @@ final class MonitorStore {
     private(set) var notice: String?
     @ObservationIgnored var serviceNotInstalled: () -> Bool = { false }
     @ObservationIgnored var onChange: (() -> Void)?
+    @ObservationIgnored var readLidState: (() -> Bool?)?
 
     @ObservationIgnored private let sample: @Sendable (Bool) async -> SMCSample
     @ObservationIgnored private let client: DaemonClient
@@ -48,8 +50,18 @@ final class MonitorStore {
     @ObservationIgnored private var lidRenewing = false
     @ObservationIgnored private var lidRenewFailed = false
     @ObservationIgnored private var lidWasEngaged = false
+    @ObservationIgnored private(set) var lidGuardPolling = LidGuardPolling()
+    @ObservationIgnored private(set) var lidGuardActivity: LidActivity?
+    @ObservationIgnored private var lidGuardDisplay = LidGuardDisplay()
+    @ObservationIgnored private var lidGuardDisplaySending = false
+    @ObservationIgnored private var lidGuardQuestions: LidGuardQuestions
+    @ObservationIgnored private var lidGuardQuestion: Double?
+    @ObservationIgnored private let lidGuardNotices: LidGuardNotice.Delivery
+    @ObservationIgnored private var lidGuardAnswering = false
+    @ObservationIgnored private var lidGuardNotificationsAllowed: Bool?
+    @ObservationIgnored private var lidGuardPermissionAt = ContinuousClock.Instant.now
+    @ObservationIgnored private var lidGuardCheckingPermission = false
     @ObservationIgnored private var lidNoticeAt: Double = 0
-    @ObservationIgnored private let launchedAt = Date.now.timeIntervalSince1970
     @ObservationIgnored private var manualEnded: Date?
     @ObservationIgnored private var lastDuration = ManualDuration.untilSwitchBack
     /// When the app last sent `manual`: fancurve's status shows it only from its next cycle.
@@ -82,6 +94,7 @@ final class MonitorStore {
     let charger: Charger.Controller
     /// A charger shortcut is pending until the panel handles it.
     private(set) var batteryRequests = 0
+    private(set) var lidRequests = 0
     /// Whether the quiet was held until it was turned off (Stay Quiet, Quiet Fans with no call) when the app last ran.
     static let heldKey = "quietHeld"
     /// Commands go to fancurve one at a time, in the order they were sent: the exchange itself runs off the main thread.
@@ -104,8 +117,11 @@ final class MonitorStore {
          loadStatus: @escaping (Date, Date?) -> FancurveStatus? = { FancurveStatus.load(now: $0, wokeAt: $1, includingStopped: true) },
          handback: @escaping @Sendable () async -> FanHandback.Reading = MonitorStore.readHandback,
          awake backend: any KeepAwake.Backend = KeepAwake.LiveBackend(),
-         charger chargerBackend: any Charger.Backend = Charger.LiveBackend()) {
+         charger chargerBackend: any Charger.Backend = Charger.LiveBackend(),
+         lidGuardNotices: LidGuardNotice.Delivery = .live) {
         self.defaults = defaults
+        self.lidGuardNotices = lidGuardNotices
+        lidGuardQuestions = LidGuardQuestions(lastHandled: defaults.object(forKey: LidGuardQuestions.defaultsKey) as? Double)
         awake = KeepAwake.Controller(backend: backend, defaults: defaults)
         charger = Charger.Controller(backend: chargerBackend)
         notifier = EventNotifier(notified: defaults.object(forKey: EventNotifier.defaultsKey) as? Int)
@@ -140,6 +156,7 @@ final class MonitorStore {
             setLidAwake: { [weak self] on in
                 self?.send(on ? DaemonClient.lidLease(renew: false, external: LidActivity.externalDisplay()) : DaemonClient.lidOff)
             },
+            setLidGuard: { [weak self] in self?.send(DaemonClient.lidGuard($0)) },
             setLidTrip: { [weak self] degrees in self?.send(DaemonClient.lidTrip(degrees)) },
             awakeChoose: { [weak self] in self?.awake.choose($0) },
             awakeSet: { [weak self] in self?.awake.set($0) },
@@ -154,7 +171,8 @@ final class MonitorStore {
             setChargerNotice: { [weak self] in self?.setChargerNotice($0) },
             batteryVisible: { [weak self] in self?.setBatteryShown($0) },
             retryPowerHistory: { [weak self] in self?.refreshPowerHistory(.now, force: true) },
-            handledBatteryRequest: { [weak self] in self?.batteryRequests = 0 })
+            handledBatteryRequest: { [weak self] in self?.batteryRequests = 0 },
+            handledLidRequest: { [weak self] in self?.lidRequests = 0 })
     }
 
     /// The microphone is in use, whatever "During calls" says. One that could not be read counts as in use.
@@ -223,24 +241,50 @@ final class MonitorStore {
         charger.start()
         calls.onChange = { [weak self] in self?.publish(.now) }
         calls.start()
-        // A panel change can wake the sleeping loop. A read already in flight observes it on return.
+        startPolling()
+    }
+
+    private func startPolling(readImmediately: Bool = true) {
+        // A read already in flight observes the new cadence on return.
         guard !ticking else { return }
         loop?.cancel()
         loop = Task { [weak self] in
+            if !readImmediately, let cadence = self?.pollCadence {
+                try? await Task.sleep(for: cadence.interval, tolerance: cadence.tolerance)
+            }
+            var statusOnly = false
             while !Task.isCancelled {
                 let wasOpen = self?.panelOpen
                 self?.ticking = true
-                await self?.tick()
+                await self?.tick(statusOnly: statusOnly)
                 self?.ticking = false
                 guard let open = self?.panelOpen else { return }
                 if open != wasOpen || self?.tickAgain == true {
                     self?.tickAgain = false
                     self?.lastSample = .distantPast
+                    statusOnly = false
                     continue
                 }
-                try? await Task.sleep(for: .seconds(open ? 1 : 5), tolerance: .seconds(open ? 0.1 : 1))
+                // Give a question its 20 s window without doubling closed-panel SMC reads or UI updates.
+                statusOnly = !open && self?.lidGuardPolling.active == true && !statusOnly
+                guard let cadence = self?.pollCadence else { return }
+                try? await Task.sleep(for: cadence.interval, tolerance: cadence.tolerance)
             }
         }
+    }
+
+    private var pollCadence: (interval: Duration, tolerance: Duration) {
+        lidGuardPolling.cadence(panelOpen: panelOpen)
+    }
+
+    func lidChanged(_ closed: Bool?) {
+        let active = lidGuardPolling.active
+        lidGuardPolling.lidClosed = closed
+        updateLidGuardActivity()
+        if closed == false && active { checkLidGuardQuestion(nil) }
+        guard loop != nil, !panelOpen, active != lidGuardPolling.active else { return }
+        // On opening, replace the fast wait with a normal wait, without inserting a status read.
+        startPolling(readImmediately: lidGuardPolling.active)
     }
 
     /// The Mac woke: read the status at once. Until fancurve's first cycle the file is the one from before the sleep,
@@ -258,7 +302,9 @@ final class MonitorStore {
 
     /// The app quits: Keep awake lets go of every assertion and observer. Its choice stays saved.
     func shutdown() {
+        loop?.cancel()
         lidActivity = nil
+        lidGuardActivity = nil
         awake.shutdown()
         charger.shutdown()
     }
@@ -271,6 +317,48 @@ final class MonitorStore {
     }
 
     func openBattery() { batteryRequests = 1 }
+
+    func openLid() { lidRequests = 1 }
+
+    func answerLidGuard(_ answer: DaemonClient.LidGuardAnswer, question: Double) async {
+        guard !lidGuardAnswering else { return }
+        // Read now: the first tick may not have run when macOS launches us for this action.
+        let now = Date.now
+        let current = loadStatus(now, nil)
+        guard LidWatchdog.fresh(current, now: now), LidGuardQuestions.answerable(in: current?.v2) == question else {
+            if lidGuardQuestions.finish(question) { lidGuardNotices.apply(.withdraw) }
+            return
+        }
+        lidGuardAnswering = true
+        defer { lidGuardAnswering = false }
+        do {
+            try await LidGuardNotice.sendAnswer(answer, command: client.command)
+            if lidGuardQuestions.finish(question) { lidGuardNotices.apply(.withdraw) }
+        } catch {
+            ClientLog.failed(DaemonClient.lidGuardAnswer(answer), error)
+            show(error)
+        }
+    }
+
+    func lidGuardPermissionChanged() {
+        lidGuardPermissionAt = .now
+        if status?.v2?.lidGuard?.enabled == true { refreshLidGuardPermission() }
+    }
+
+    private func refreshLidGuardPermission() {
+        guard !lidGuardCheckingPermission, .now >= lidGuardPermissionAt else { return }
+        lidGuardCheckingPermission = true
+        lidGuardPermissionAt = .now + .seconds(30)
+        lidGuardNotices.permission { [weak self] allowed in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.lidGuardCheckingPermission = false
+                self.lidGuardNotificationsAllowed = allowed
+                self.checkLidGuardQuestion(self.lidGuardQuestion)
+                if self.panelOpen { self.publish(.now) }
+            }
+        }
+    }
 
     func clearPowerHistory() {
         data.powerHistory = .ready([])
@@ -286,7 +374,10 @@ final class MonitorStore {
         guard open != panelOpen else { return }
         panelOpen = open
         charger.setBatteryVisible(open && batteryShown)
-        if open { refreshPowerHistory(.now, force: true) }
+        if open {
+            refreshPowerHistory(.now, force: true)
+            lidGuardPermissionAt = .now
+        }
         // The panel closed with the question still on its card: the notification takes it over for the time left.
         if !open, let left = calls.card?.endsIn, left > 0 { notifyEnd(seconds: left) }
         start()
@@ -297,8 +388,12 @@ final class MonitorStore {
         status == nil || status?.warming == true || status?.reading == nil
     }
 
-    func tick(now: Date = .now) async {
+    func tick(now: Date = .now, statusOnly: Bool = false) async {
+        guard !Task.isCancelled else { return }
+        if !statusOnly, let readLidState { lidChanged(readLidState()) }
         let status = readStatus(now)
+        checkLidGuard(status, now: now, reportDisplay: !statusOnly)
+        if statusOnly && lidGuardPolling.active { return }
         // Release immediately on loss of state, even if the fallback SMC read takes time.
         if status == nil && !Task.isCancelled { checkLid(nil, now: now) }
         // Read before the status is taken: no publish meanwhile shows fancurve gone without who has the fans
@@ -308,7 +403,7 @@ final class MonitorStore {
         handbackNow = reading
         if let curve = status?.curve { self.curve = curve }
         if let status { checkLid(status, now: now) }
-        notify(status)
+        notify(status, now: now)
         calls.tick(available: status?.v2?.quiet != nil, reported: status?.v2?.isQuiet == true)
         // With the panel open the SMC is read every other second: the ticks in between only move the countdown.
         if now.timeIntervalSince(lastSample) >= (panelOpen ? 1.9 : 0) {
@@ -375,6 +470,46 @@ final class MonitorStore {
         send(DaemonClient.lidLease(renew: true, external: LidActivity.externalDisplay()))
     }
 
+    private func updateLidGuardActivity() {
+        if lidGuardPolling.active {
+            if lidGuardActivity == nil {
+                lidGuardActivity = LidActivity(reason: "Check for closed-lid heat questions")
+            }
+        } else {
+            lidGuardActivity = nil
+        }
+    }
+
+    private func checkLidGuard(_ status: FancurveStatus?, now: Date, reportDisplay: Bool) {
+        let v2 = status?.v2
+        let removed = serviceNotInstalled()
+        let enabled = v2?.lidGuard?.enabled == true && !removed
+        lidGuardPolling.step = enabled ? v2?.lidGuard?.state : nil
+        updateLidGuardActivity()
+        if enabled { refreshLidGuardPermission() }
+        let fresh = LidWatchdog.fresh(status, now: now)
+        // The daemon can already be asking before the kernel notification reaches the app.
+        checkLidGuardQuestion(enabled && fresh ? LidGuardQuestions.question(in: v2) : nil)
+        if reportDisplay, !lidGuardDisplaySending, v2 != nil || removed,
+           let external = lidGuardDisplay.update(enabled: enabled, now: .now, online: {
+            guard fresh, KeepAwake.sessionNow().onScreen else { return nil }
+            return LidActivity.externalDisplay()
+        }) {
+            lidGuardDisplaySending = true
+            send(DaemonClient.lidGuardDisplay(external))
+        }
+    }
+
+    private func checkLidGuardQuestion(_ question: Double?) {
+        lidGuardQuestion = question
+        let before = lidGuardQuestions.lastHandled
+        let change = lidGuardQuestions.update(question: question, allowed: lidGuardNotificationsAllowed)
+        if let handled = lidGuardQuestions.lastHandled, handled != before {
+            defaults.set(handled, forKey: LidGuardQuestions.defaultsKey)
+        }
+        if let change { lidGuardNotices.apply(change) }
+    }
+
     private func take(_ status: FancurveStatus?, now: Date) {
         self.status = status
         // Only the wake's grace lets a stale file through.
@@ -383,28 +518,35 @@ final class MonitorStore {
 
     private func publish(_ now: Date) {
         if status?.isSafetyMaximum != true { manualEnded = nil }
-        model = PanelModel.make(
+        var updated = PanelModel.make(
             status: status, smc: smc, fallbackCurve: curve, now: now, manualEnded: manualEnded, lastDuration: lastDuration,
             call: calls.card, calls: calls.setting, quiet: calls.machine.phase, handback: handbackNow, awake: awake.snapshot,
             charger: charger.snapshot, chargerNotice: defaults.object(forKey: Charger.noticeKey) as? Bool ?? true)
+        updated.lidGuardNotificationsOff = lidGuardNotificationsAllowed == false
+        model = updated
         onChange?()
     }
 
     /// The "Max cooling on" notification, once per event, when the reading after the event's still shows max cooling.
-    private func notify(_ status: FancurveStatus?) {
+    private func notify(_ status: FancurveStatus?, now: Date) {
         var event = false
         if let v2 = status?.v2 {
+            let guardEvent = v2.lidGuard?.acted
+            if let acted = LidGuardNotice.actedToTell(v2, now: now, defaults: defaults) {
+                LidGuardNotice.acted(acted)
+            }
             if let lid = v2.lidAwake {
-                if lid.level == 1, v2.energyMode?.ac == 1, let trip = lid.trip, trip.time > lidNoticeAt {
+                if lid.level == 1, v2.energyMode?.ac == 1, let trip = lid.trip, trip.time > lidNoticeAt,
+                   guardEvent?.time != trip.time {
                     lidNoticeAt = trip.time
                     LidNotice.lowPower()
                 }
             }
-            if let slept = LidNotice.sleepToTell(v2, told: lidNoticeAt, now: .now) {
+            if let slept = LidNotice.sleepToTell(v2, told: lidNoticeAt, now: now) {
                 lidNoticeAt = slept
                 LidNotice.slept(at: slept)
             }
-            if LidNotice.markShutdownSeen(v2.lastShutdown, launchedAt: launchedAt, defaults: defaults) {
+            if let shutdown = v2.lastShutdown, LidNotice.markShutdownSeen(shutdown, bootedAt: LidNotice.bootedAt, defaults: defaults) {
                 LidNotice.shutdown()
             }
         }
@@ -470,6 +612,7 @@ final class MonitorStore {
     private func send(_ request: String) {
         if case .dropped(let oldest) = outbox.yield(request) {
             if oldest.hasPrefix("lid-awake renew ") { lidRenewing = false }
+            if oldest.hasPrefix(DaemonClient.lidGuardDisplayPrefix) { lidGuardDisplaySending = false }
             ClientLog.dropped(oldest, limit: Self.outboxLimit)
         }
     }
@@ -478,11 +621,16 @@ final class MonitorStore {
     /// next cycle, up to about a second later), for 3 s at most. The next command does not wait for that.
     private func deliver(_ request: String) async {
         let renew = request.hasPrefix("lid-awake renew ")
-        defer { if renew { lidRenewing = false } }
+        let guardDisplay = request.hasPrefix(DaemonClient.lidGuardDisplayPrefix)
+        defer {
+            if renew { lidRenewing = false }
+            if guardDisplay { lidGuardDisplaySending = false }
+        }
         do {
             let before = status?.updated
             try await client.command(request)
             ClientLog.commandWent()
+            if guardDisplay { return }
             if renew {
                 lidRenewFailed = false
                 return
@@ -498,6 +646,7 @@ final class MonitorStore {
             }
         } catch {
             ClientLog.failed(request, error)
+            if guardDisplay { return }
             if renew {
                 lidRenewFailed = true
                 awake.inhibitForLid(lidWasEngaged)

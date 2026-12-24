@@ -1515,6 +1515,90 @@
         }
       }
     },
+    "Another app is keeping it awake. With no answer, Fan Monitor turns on Low Power in 20 seconds." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eine andere App hält ihn wach. Ohne Antwort aktiviert Fan Monitor in 20 Sekunden „Leistung reduzieren“."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Another app is keeping it awake. With no answer, Fan Monitor turns on Low Power in 20 seconds."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une autre app le garde éveillé. Sans réponse, Fan Monitor active Économie d’énergie dans 20 secondes."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un’altra app lo tiene sveglio. Se non rispondi, Fan Monitor attiva il risparmio energetico tra 20 secondi."
+          }
+        }
+      }
+    },
+    "Another app turned sleep off for the whole Mac, so Fan Monitor can’t put it to sleep. If it gets hot with the lid closed, Fan Monitor steps in and, if it gets dangerously hot, shuts it down. Quit that app, or run “sudo pmset -a disablesleep 0”." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eine andere App hat den Ruhezustand für den ganzen Mac ausgeschaltet, daher kann Fan Monitor ihn nicht in den Ruhezustand schicken. Wird er zugeklappt heiß, greift Fan Monitor ein. Wird er gefährlich heiß, schaltet es ihn aus. Beende diese App oder führe „sudo pmset -a disablesleep 0“ aus."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Another app turned sleep off for the whole Mac, so Fan Monitor can’t put it to sleep. If it gets hot with the lid closed, Fan Monitor steps in and, if it gets dangerously hot, shuts it down. Quit that app, or run “sudo pmset -a disablesleep 0”."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une autre app a désactivé la veille pour tout le Mac : Fan Monitor ne peut donc pas le mettre en veille. S’il chauffe écran fermé, Fan Monitor intervient et, si la température devient dangereuse, l’éteint. Quittez cette app, ou exécutez « sudo pmset -a disablesleep 0 »."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un’altra app ha disattivato lo stop per tutto il Mac, quindi Fan Monitor non può metterlo in stop. Se si scalda a coperchio chiuso, Fan Monitor interviene e, se si scalda troppo, lo spegne. Chiudi quell’app, o esegui «sudo pmset -a disablesleep 0»."
+          }
+        }
+      }
+    },
+    "Another app turned sleep off for the whole Mac, so Fan Monitor can’t put it to sleep. Quit that app, or run “sudo pmset -a disablesleep 0”." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eine andere App hat den Ruhezustand für den ganzen Mac ausgeschaltet, daher kann Fan Monitor ihn nicht in den Ruhezustand schicken. Beende diese App oder führe „sudo pmset -a disablesleep 0“ aus."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Another app turned sleep off for the whole Mac, so Fan Monitor can’t put it to sleep. Quit that app, or run “sudo pmset -a disablesleep 0”."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une autre app a désactivé la veille pour tout le Mac : Fan Monitor ne peut donc pas le mettre en veille. Quittez cette app, ou exécutez « sudo pmset -a disablesleep 0 »."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un’altra app ha disattivato lo stop per tutto il Mac, quindi Fan Monitor non può metterlo in stop. Chiudi quell’app, o esegui «sudo pmset -a disablesleep 0»."
+          }
+        }
+      }
+    },
     "Any command" : {
       "localizations" : {
         "de" : {
@@ -1760,6 +1844,174 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "In stop"
+          }
+        }
+      }
+    },
+    "At %@ the closed Mac got hot while another app kept it awake: Fan Monitor asked it to sleep." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um %@ Uhr wurde der zugeklappte Mac heiß, während eine andere App ihn wach hielt: Fan Monitor hat den Ruhezustand angefordert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "At %@ the closed Mac got hot while another app kept it awake: Fan Monitor asked it to sleep."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "À %@, le Mac fermé a chauffé pendant qu’une autre app le gardait éveillé : Fan Monitor a demandé sa mise en veille."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle %@ il Mac chiuso si è scaldato mentre un’altra app lo teneva sveglio: Fan Monitor ha chiesto al Mac di andare in stop."
+          }
+        }
+      }
+    },
+    "At %@ the closed Mac got hot while another app kept it awake: Fan Monitor put it to sleep." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um %@ Uhr wurde der zugeklappte Mac heiß, während eine andere App ihn wach hielt: Fan Monitor hat ihn in den Ruhezustand geschickt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "At %@ the closed Mac got hot while another app kept it awake: Fan Monitor put it to sleep."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "À %@, le Mac fermé a chauffé pendant qu’une autre app le gardait éveillé : Fan Monitor l’a mis en veille."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle %@ il Mac chiuso si è scaldato mentre un’altra app lo teneva sveglio: Fan Monitor l’ha messo in stop."
+          }
+        }
+      }
+    },
+    "At %@ the closed Mac got hot while another app kept it awake: Fan Monitor turned on Low Power and asked it to sleep." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um %@ Uhr wurde der zugeklappte Mac heiß, während eine andere App ihn wach hielt: Fan Monitor hat „Leistung reduzieren“ aktiviert und den Ruhezustand angefordert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "At %@ the closed Mac got hot while another app kept it awake: Fan Monitor turned on Low Power and asked it to sleep."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "À %@, le Mac fermé a chauffé pendant qu’une autre app le gardait éveillé : Fan Monitor a activé Économie d’énergie et demandé sa mise en veille."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle %@ il Mac chiuso si è scaldato mentre un’altra app lo teneva sveglio: Fan Monitor ha attivato il risparmio energetico e ha chiesto al Mac di andare in stop."
+          }
+        }
+      }
+    },
+    "At %@ the closed Mac got hot while another app kept it awake: Fan Monitor turned on Low Power and put it to sleep." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um %@ Uhr wurde der zugeklappte Mac heiß, während eine andere App ihn wach hielt: Fan Monitor hat „Leistung reduzieren“ aktiviert und ihn in den Ruhezustand geschickt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "At %@ the closed Mac got hot while another app kept it awake: Fan Monitor turned on Low Power and put it to sleep."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "À %@, le Mac fermé a chauffé pendant qu’une autre app le gardait éveillé : Fan Monitor a activé Économie d’énergie et l’a mis en veille."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle %@ il Mac chiuso si è scaldato mentre un’altra app lo teneva sveglio: Fan Monitor ha attivato il risparmio energetico e l’ha messo in stop."
+          }
+        }
+      }
+    },
+    "At %@ the closed Mac got hot while another app kept it awake: Fan Monitor turned on Low Power." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um %@ Uhr wurde der zugeklappte Mac heiß, während eine andere App ihn wach hielt: Fan Monitor hat „Leistung reduzieren“ aktiviert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "At %@ the closed Mac got hot while another app kept it awake: Fan Monitor turned on Low Power."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "À %@, le Mac fermé a chauffé pendant qu’une autre app le gardait éveillé : Fan Monitor a activé Économie d’énergie."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle %@ il Mac chiuso si è scaldato mentre un’altra app lo teneva sveglio: Fan Monitor ha attivato il risparmio energetico."
+          }
+        }
+      }
+    },
+    "At %@ the closed Mac got too hot while another app kept it awake: Fan Monitor requested a shutdown." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um %@ Uhr wurde der zugeklappte Mac zu heiß, während eine andere App ihn wach hielt: Fan Monitor hat das Ausschalten angefordert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "At %@ the closed Mac got too hot while another app kept it awake: Fan Monitor requested a shutdown."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "À %@, le Mac fermé a trop chauffé pendant qu’une autre app le gardait éveillé : Fan Monitor a demandé son arrêt."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle %@ il Mac chiuso si è scaldato troppo mentre un’altra app lo teneva sveglio: Fan Monitor ha chiesto lo spegnimento."
           }
         }
       }
@@ -3965,6 +4217,34 @@
         }
       }
     },
+    "Fan Monitor turned on Low Power" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fan Monitor hat „Leistung reduzieren“ aktiviert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Fan Monitor turned on Low Power"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fan Monitor a activé Économie d’énergie"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fan Monitor ha attivato il risparmio energetico"
+          }
+        }
+      }
+    },
     "Fan Monitor updated" : {
       "comment" : "Notification title, after an automatic update",
       "localizations" : {
@@ -4640,30 +4920,142 @@
         }
       }
     },
-    "If the closed Mac gets hot, Fan Monitor turns on Low Power, then asks it to sleep. If it gets dangerously hot and sleep fails, it shuts down. The Mac can also sleep if the fan service or Fan Monitor stops." : {
+    "The closed-lid safeguards are asking for more cooling than By hand." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Wird der geschlossene Mac heiß, schaltet Fan Monitor den Stromsparmodus ein und fordert den Ruhezustand an. Wird er gefährlich heiß und der Ruhezustand schlägt fehl, schaltet er sich aus. Auch wenn der Lüfterdienst oder Fan Monitor beendet wird, kann der Mac in den Ruhezustand wechseln."
+            "value" : "Die Schutzfunktionen bei geschlossenem Deckel verlangen mehr Kühlung als „Manuell“."
           }
         },
         "en" : {
           "stringUnit" : {
-            "state" : "translated",
-            "value" : "If the closed Mac gets hot, Fan Monitor turns on Low Power, then asks it to sleep. If it gets dangerously hot and sleep fails, it shuts down. The Mac can also sleep if the fan service or Fan Monitor stops."
+            "state" : "new",
+            "value" : "The closed-lid safeguards are asking for more cooling than By hand."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Si le Mac fermé chauffe, Fan Monitor active le mode économie d’énergie, puis demande la mise en veille. En cas de surchauffe dangereuse et d’échec de la mise en veille, le Mac s’éteint. Il peut aussi se mettre en veille si le service de ventilation ou Fan Monitor s’arrête."
+            "value" : "Les protections écran fermé demandent plus de refroidissement que le réglage manuel."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Se il Mac chiuso si scalda, Fan Monitor attiva il risparmio energetico, poi chiede lo stop. Se il calore diventa pericoloso e lo stop non riesce, il Mac si spegne. Il Mac può entrare in stop anche se il servizio ventole o Fan Monitor si arresta."
+            "value" : "Le protezioni a coperchio chiuso richiedono più raffreddamento di «A mano»."
+          }
+        }
+      }
+    },
+    "When another app keeps the Mac awake with the lid closed and no display connected. Fan Monitor asks first. With no answer in 20 seconds it turns on Low Power." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn eine andere App den Mac zugeklappt und ohne angeschlossenen Bildschirm wach hält. Fan Monitor fragt zuerst. Ohne Antwort nach 20 Sekunden aktiviert es „Leistung reduzieren“."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "When another app keeps the Mac awake with the lid closed and no display connected. Fan Monitor asks first. With no answer in 20 seconds it turns on Low Power."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quand une autre app garde le Mac éveillé écran fermé, sans moniteur branché. Fan Monitor demande d’abord. Sans réponse sous 20 secondes, il active Économie d’énergie."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quando un’altra app tiene sveglio il Mac a coperchio chiuso e senza un monitor collegato. Fan Monitor chiede prima. Se nessuno risponde entro 20 secondi, attiva il risparmio energetico."
+          }
+        }
+      }
+    },
+    "It can put the Mac to sleep straight away at the sleep limits. If it gets dangerously hot and can’t sleep, it shuts down." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An den Temperaturgrenzen kann der Mac sofort in den Ruhezustand gehen. Wird er gefährlich heiß und kann nicht in den Ruhezustand gehen, schaltet er sich aus."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "It can put the Mac to sleep straight away at the sleep limits. If it gets dangerously hot and can’t sleep, it shuts down."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aux seuils de mise en veille, il peut mettre le Mac en veille immédiatement. Si le Mac chauffe dangereusement et ne peut pas se mettre en veille, il s’éteint."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle soglie di stop può mettere subito il Mac in stop. Se il Mac si scalda troppo e non riesce ad andare in stop, si spegne."
+          }
+        }
+      }
+    },
+    "When another app keeps the Mac awake with the lid closed and no display connected. Notifications are off, so Fan Monitor can’t ask: after 20 seconds it turns on Low Power." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn eine andere App den Mac zugeklappt und ohne angeschlossenen Bildschirm wach hält. Mitteilungen sind aus. Fan Monitor kann daher nicht fragen und aktiviert nach 20 Sekunden „Leistung reduzieren“."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "When another app keeps the Mac awake with the lid closed and no display connected. Notifications are off, so Fan Monitor can’t ask: after 20 seconds it turns on Low Power."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quand une autre app garde le Mac éveillé écran fermé, sans moniteur branché. Les notifications sont désactivées : Fan Monitor ne peut pas demander et active Économie d’énergie après 20 secondes."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quando un’altra app tiene sveglio il Mac a coperchio chiuso e senza un monitor collegato. Le notifiche sono disattivate, quindi Fan Monitor non può chiedere e attiva il risparmio energetico dopo 20 secondi."
+          }
+        }
+      }
+    },
+    "With Stay awake on power, Fan Monitor turns on Low Power when the closed Mac gets hot, then asks it to sleep. If it gets dangerously hot and sleep fails, it shuts down. The Mac can also sleep if the fan service or Fan Monitor stops." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit „Wach bleiben am Netz“ aktiviert Fan Monitor „Leistung reduzieren“, wenn der zugeklappte Mac heiß wird, und fordert dann den Ruhezustand an. Wird er gefährlich heiß und der Ruhezustand schlägt fehl, schaltet er sich aus. Auch wenn der Lüfterdienst oder Fan Monitor beendet wird, kann der Mac in den Ruhezustand wechseln."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "With Stay awake on power, Fan Monitor turns on Low Power when the closed Mac gets hot, then asks it to sleep. If it gets dangerously hot and sleep fails, it shuts down. The Mac can also sleep if the fan service or Fan Monitor stops."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avec « Rester éveillé sur secteur », Fan Monitor active Économie d’énergie si le Mac fermé chauffe, puis demande la mise en veille. En cas de surchauffe dangereuse et d’échec de la mise en veille, le Mac s’éteint. Il peut aussi se mettre en veille si le service de ventilation ou Fan Monitor s’arrête."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Con «Resta sveglio con l’alimentatore», Fan Monitor attiva il risparmio energetico se il Mac chiuso si scalda, poi chiede lo stop. Se il calore diventa pericoloso e lo stop non riesce, il Mac si spegne. Il Mac può entrare in stop anche se il servizio ventole o Fan Monitor si arresta."
           }
         }
       }
@@ -5216,6 +5608,34 @@
         }
       }
     },
+    "Keep Awake" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wach halten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Keep Awake"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Garder éveillé"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tieni sveglio"
+          }
+        }
+      }
+    },
     "Keep awake paused by the lid safeguards." : {
       "localizations" : {
         "de" : {
@@ -5487,6 +5907,34 @@
         }
       }
     },
+    "Let It Sleep" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In den Ruhezustand"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Let It Sleep"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mettre en veille"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Metti in stop"
+          }
+        }
+      }
+    },
     "Lid closed and safeguards" : {
       "localizations" : {
         "de" : {
@@ -5705,6 +6153,34 @@
         }
       }
     },
+    "Turned on Low Power: another app kept the closed Mac awake." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Leistung reduziert: Eine andere App hielt den Mac zugeklappt wach."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Turned on Low Power: another app kept the closed Mac awake."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Économie d’énergie activée : une autre app a gardé le Mac éveillé écran fermé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Risparmio energetico attivato: un’altra app ha tenuto sveglio il Mac chiuso."
+          }
+        }
+      }
+    },
     "Low Power on: the closed Mac is hot" : {
       "localizations" : {
         "de" : {
@@ -5808,34 +6284,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "macOS ha rifiutato di mantenere il Mac sveglio a coperchio chiuso."
-          }
-        }
-      }
-    },
-    "Manual fan control pauses with the lid closed." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bei geschlossenem Deckel pausiert die manuelle Lüftersteuerung."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Manual fan control pauses with the lid closed."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le contrôle manuel des ventilateurs est suspendu capot fermé."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Il controllo manuale delle ventole è in pausa a coperchio chiuso."
           }
         }
       }
@@ -6487,34 +6935,6 @@
         }
       }
     },
-    "Needs the fan service" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lüfterdienst erforderlich"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Needs the fan service"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Service de ventilation requis"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Serve il servizio ventole"
-          }
-        }
-      }
-    },
     "Net, first to last" : {
       "comment" : "Power history: difference between the first and last battery levels",
       "localizations" : {
@@ -6930,6 +7350,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Non collegato"
+          }
+        }
+      }
+    },
+    "Not while another app keeps sleep off." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nicht, solange eine andere App den Ruhezustand ausgeschaltet lässt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Not while another app keeps sleep off."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pas tant qu’une autre app désactive la veille."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non mentre un’altra app tiene disattivato lo stop."
           }
         }
       }
@@ -7734,6 +8182,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Altro"
+          }
+        }
+      }
+    },
+    "Other apps" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andere Apps"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Other apps"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autres apps"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Altre app"
           }
         }
       }
@@ -9316,6 +9792,34 @@
         }
       }
     },
+    "Shutdown requested: another app kept the closed Mac awake." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ausschalten angefordert: Eine andere App hielt den Mac zugeklappt wach."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Shutdown requested: another app kept the closed Mac awake."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrêt demandé : une autre app a gardé le Mac éveillé écran fermé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spegnimento richiesto: un’altra app ha tenuto sveglio il Mac chiuso."
+          }
+        }
+      }
+    },
     "Sleep" : {
       "localizations" : {
         "de" : {
@@ -9400,6 +9904,62 @@
         }
       }
     },
+    "Sleep requested: another app kept the closed Mac awake." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ruhezustand angefordert: Eine andere App hielt den Mac zugeklappt wach."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Sleep requested: another app kept the closed Mac awake."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Veille demandée : une autre app a gardé le Mac éveillé écran fermé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop richiesto: un’altra app ha tenuto sveglio il Mac chiuso."
+          }
+        }
+      }
+    },
+    "Slept after Low Power: another app kept the Mac awake." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ruhezustand nach Leistungsreduzierung: Eine andere App hielt den Mac wach."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Slept after Low Power: another app kept the Mac awake."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Veille après Économie d’énergie : une autre app a gardé le Mac éveillé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop dopo il risparmio energetico: un’altra app teneva sveglio il Mac."
+          }
+        }
+      }
+    },
     "Slept with the lid closed at %@." : {
       "localizations" : {
         "de" : {
@@ -9424,6 +9984,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "In stop a coperchio chiuso alle %@."
+          }
+        }
+      }
+    },
+    "Slept: another app kept the closed Mac awake." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ruhezustand: Eine andere App hielt den Mac zugeklappt wach."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Slept: another app kept the closed Mac awake."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mis en veille : une autre app a gardé le Mac éveillé écran fermé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In stop: un’altra app ha tenuto sveglio il Mac chiuso."
           }
         }
       }
@@ -9704,6 +10292,34 @@
         }
       }
     },
+    "Step in when a closed Mac gets hot" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eingreifen, wenn ein zugeklappter Mac heiß wird"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Step in when a closed Mac gets hot"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Intervenir si un Mac fermé chauffe"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Intervieni se un Mac chiuso si scalda"
+          }
+        }
+      }
+    },
     "Stop runaway commands" : {
       "localizations" : {
         "de" : {
@@ -9904,6 +10520,34 @@
         }
       }
     },
+    "The closed Mac got too hot and could not sleep." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der zugeklappte Mac wurde zu heiß und konnte nicht in den Ruhezustand gehen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The closed Mac got too hot and could not sleep."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le Mac fermé a trop chauffé et n’a pas pu se mettre en veille."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il Mac chiuso si è scaldato troppo e non è riuscito ad andare in stop."
+          }
+        }
+      }
+    },
     "The closed Mac got too hot and could not sleep. Stay awake on power was turned off." : {
       "localizations" : {
         "de" : {
@@ -9928,6 +10572,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Il Mac chiuso si è scaldato troppo e non è riuscito a entrare in stop. Resta sveglio con alimentatore è stato disattivato."
+          }
+        }
+      }
+    },
+    "The closed Mac is getting hot" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der zugeklappte Mac wird heiß"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The closed Mac is getting hot"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le Mac fermé chauffe"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il Mac chiuso si sta scaldando"
           }
         }
       }

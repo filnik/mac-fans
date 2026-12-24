@@ -43,7 +43,8 @@ private struct PanelHost: View {
             model: store.model, history: store.history, data: store.data, sheet: store.sheet, donation: donation.showing,
             notice: store.notice, service: service.model(running: store.model.link != .notRunning, outdated: store.model.link.isOld), report: report.sheet,
             crashOffer: crashes.showing != nil,
-            runaway: guardian.settings, language: language.setting, updates: updates.settings, loginItem: loginItem.status, batteryRequests: store.batteryRequests, actions: actions)
+            runaway: guardian.settings, language: language.setting, updates: updates.settings, loginItem: loginItem.status, batteryRequests: store.batteryRequests,
+            lidRequests: store.lidRequests, actions: actions)
     }
 }
 
@@ -72,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var outsideClicks: Any?
     private var closedOutside: ContinuousClock.Instant?
     private var appearance: NSKeyValueObservation?
+    private var lidObserver: LidStateObserver?
     private var wake: (any NSObjectProtocol)?
     private var sleep: (any NSObjectProtocol)?
     private var active: (any NSObjectProtocol)?
@@ -82,6 +84,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// did not change: without this check the observer and `updateStatusItem` call each other forever (a full core,
     /// about 5 W).
     private var shown: (state: MenuBarState, dark: Bool)?
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // macOS can launch the app to deliver an action from an already posted notification.
+        if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().delegate = self }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // The open event is current here, not in applicationWillFinishLaunching.
@@ -122,6 +129,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         report.save = { [weak self] text, name, done in self?.save(text, name: name, done: done) }
         service.endQuiet = { [weak self] in self?.store.endQuiet() }
         updateStatusItem()
+        lidObserver = LidStateObserver(hasBattery: store.awake.hasBattery) { [weak store] in store?.lidChanged($0) }
+        if let lidObserver {
+            store.readLidState = { [weak lidObserver] in lidObserver?.closed }
+            store.lidChanged(lidObserver.closed)
+        }
         store.start()
         wake = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
@@ -130,6 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             MainActor.assumeIsolated {
                 self?.updateDecision.wake()
                 self?.stagedDecision.wake()
+                self?.store.lidChanged(self?.lidObserver?.closed)
                 self?.store.didWake()
             }
         }
@@ -139,8 +152,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             MainActor.assumeIsolated { self?.store.willSleep() }
         }
         guardian.refresh()
-        if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().delegate = self }
-        MaxCoolingNotice.requestPermission()
+        if store.lidRequests != 0 && panel?.isVisible != true { showPanel() }
+        MaxCoolingNotice.requestPermission { [weak store] in
+            Task { @MainActor in store?.lidGuardPermissionChanged() }
+        }
         CallNotice.register()
         // A question an earlier run left in Notification Center: nothing is waiting for its answer now.
         CallNotice.withdraw()
@@ -227,6 +242,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let action = response.actionIdentifier
         if category == UpdatedNotice.category {
             await MainActor.run { updates.answerNotice(action: action) }
+            return
+        }
+        if category == LidGuardNotice.category {
+            if let answer = LidGuardNotice.answer(action: action),
+               let question = response.notification.request.content.userInfo[LidGuardNotice.questionKey] as? Double {
+                await store.answerLidGuard(answer, question: question)
+            } else if action == UNNotificationDefaultActionIdentifier {
+                await MainActor.run {
+                    store.openLid()
+                    if item != nil && panel?.isVisible != true { showPanel() }
+                }
+            }
             return
         }
         if category == ChargerNotice.category {
@@ -386,7 +413,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         savePanel.makeKey()
     }
 
-    func applicationWillTerminate(_ notification: Notification) { store.shutdown() }
+    func applicationWillTerminate(_ notification: Notification) {
+        lidObserver = nil
+        store.shutdown()
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }

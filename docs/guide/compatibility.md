@@ -21,8 +21,10 @@ assuming it, and when the SMC refuses it leaves the fans to Apple and says so.
 | Mac mini M4, M4 Pro | by research | `F0Md`, no `Ftst`: a direct write is expected to work |
 | Mac mini M1/M2, Mac Studio M1/M2/M3, MacBook Pro M2 and M3 (base), iMac (M1 to M4), Mac Pro | unknown | no dump of their fan keys; the sensors of their chips are covered, except M2 Ultra and M3 Ultra |
 | any Mac with 3 to 10 fans | by research | every fan is driven and recorded (the limit was 4, and the history kept the first two); only simulated: the tested Macs have two |
-| MacBook Air | by research | no fans: `fancurve` only records temperatures and processes, the app says **This Mac has no fans** |
+| MacBook Air | by research | no fans: the app says **This Mac has no fans**. **Step in when a closed Mac gets hot** uses both chip and battery temperature limits, with no **Stay awake on power** option |
 | Intel | not supported | other value formats (`fpe2`), mode keys (`FS! `) and sensors |
+
+**Lid closed and safeguards** is available on MacBooks. **Stay awake on power** requires fans.
 
 ## What is known not to be perfect
 

@@ -187,3 +187,5 @@ By hand ends:
 By hand survives sleep, but not a restart of the service. During Power Nap it is suspended and the profile runs
 instead, so the fans are never left pinned in a closed Mac (**Manual resumes when the Mac wakes up fully.**). During a
 quiet call it waits too (**Manual resumes after the call.**, or **Manual resumes afterwards.** when Quiet Fans was turned on by hand).
+When a closed-lid safeguard controls the fans, **By hand** keeps control if it asks for more cooling than the
+safeguard. The safeguard takes over when it asks for more.
