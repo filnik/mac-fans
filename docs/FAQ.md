@@ -29,6 +29,8 @@ Each entry is titled by what you see. Back to the [documentation](README.md).
 - [Another app turned sleep off](#another-app-turned-sleep-off)
 - [The fans run after sleep, or with the lid closed](#the-fans-run-after-sleep-or-with-the-lid-closed)
 - [macOS says Fan Monitor is damaged or can't be checked](#macos-says-fan-monitor-is-damaged-or-cant-be-checked)
+- ["Fan Monitor would like to access files in your Documents folder"](#fan-monitor-would-like-to-access-files-in-your-documents-folder)
+- [A runaway command is reported but not stopped](#a-runaway-command-is-reported-but-not-stopped)
 - [Opening Fan Monitor again shows no window, or I see two icons](#opening-fan-monitor-again-shows-no-window-or-i-see-two-icons)
 - [Fan Monitor doesn't open at login](#fan-monitor-doesnt-open-at-login)
 - [The language doesn't change](#the-language-doesnt-change)
@@ -347,6 +349,28 @@ or a broken download.
 
 **Solution:** delete that copy and download `Fan-Monitor-<version>.dmg` again from
 [GitHub Releases](https://github.com/filnik/mac-fans/releases/latest).
+
+## "Fan Monitor would like to access files in your Documents folder"
+
+macOS asks this, or the same about Desktop, Downloads, a cloud folder or another disk, when an app opens a file there.
+Up to version 0.1.8 the **Processes** tab did: for each app in the list it opened the app's own files to get its icon,
+name and version, and an app of yours was running from that folder. It did nothing else there, and nothing left the
+Mac. Later versions don't open the files of an app kept in one of those places: its row has a letter instead of the
+icon, and its details have no version.
+
+**Solution:** click **Don't Allow**. Only the icons and the details of the apps kept there change; the fans, the
+temperatures and the rest work the same. To change the answer later, **System Settings › Privacy & Security ›
+Files & Folders** (on macOS 14, **Files and Folders**) › **Fan Monitor**.
+
+## A runaway command is reported but not stopped
+
+On macOS 27.3, Fan Monitor 0.1.8 takes many commands, such as `git`, Node and Python, for apps: it doesn't stop them,
+and only warns about them if **Warn about any process whose memory explodes** is on. Up to 0.1.8 it also never stopped
+Homebrew's, python.org's or Xcode's Python, on any macOS. Java and commands that can open windows are never stopped:
+quit them in **Processes**.
+
+**Solution:** update to 0.1.9 or later, then check **Settings › Processes › Runaway processes › Stop runaway
+commands**. For commands you start yourself, set **Commands to stop** to **Any command**.
 
 ## Opening Fan Monitor again shows no window, or I see two icons
 

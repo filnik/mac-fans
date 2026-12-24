@@ -192,7 +192,8 @@ What uses the power that heats the chip.
 - **Now**: every process with its **Power**, **CPU** and **Memory**, and **All processes** in watts. Click a column
   to sort by it. Select a process to see how long it has been running, what started it, and its arguments. Your own processes have
   **Quit…**, which asks first and offers **Force Quit** if one doesn't stop; a system process says **System process:
-  only macOS can stop it**.
+  only macOS can stop it**. An app that runs from Documents, Desktop, Downloads, a cloud folder or another disk has a
+  letter instead of its icon, and no version: macOS asks you before an app opens files there, so Fan Monitor doesn't.
 - **Over time**: **Power by process** for the range you pick, from **10 min** to **7 days**, with the chip's
   temperature as a coloured strip above and the time asleep shaded. The table gives each process's **Energy**, its
   **Peak** power and how long it was **On top**.

@@ -301,31 +301,44 @@ struct EscapeKey: ViewModifier {
     }
 }
 
-/// The app's real icon when its bundle is on disk; otherwise the design's tiles: a letter for apps, a prompt for tools.
+/// The app's real icon when its bundle is on disk and can be opened without macOS asking the user; otherwise the
+/// design's tiles: a letter for apps, a prompt for tools.
 struct ProcessIcon: View {
     let process: ProcessEntry
     let size: CGFloat
     let t: Theme
 
+    private final class Cached {
+        /// nil for a bundle that is not to be opened.
+        let image: NSImage?
+        init(_ image: NSImage?) { self.image = image }
+    }
+
     /// Bounded: bundle paths keep changing over weeks (translocated apps, fresh builds).
     @MainActor private static let cache = {
-        let cache = NSCache<NSString, NSImage>()
+        let cache = NSCache<NSString, Cached>()
         cache.countLimit = 64
         return cache
     }()
 
-    private var icon: NSImage? {
+    /// NSRunningApplication's icon is no way around `canRead`: it opens the bundle's PkgInfo from this process too.
+    @MainActor static func icon(
+        of process: ProcessEntry, canRead: (String) -> Bool = { PrivatePlaces.canRead($0) }, read: (String) -> NSImage? = onDisk
+    ) -> NSImage? {
         guard process.isApp, let bundle = process.bundlePath else { return nil }
-        if let cached = Self.cache.object(forKey: bundle as NSString) { return cached }
-        guard FileManager.default.fileExists(atPath: bundle) else { return nil }
-        let image = NSWorkspace.shared.icon(forFile: bundle)
-        Self.cache.setObject(image, forKey: bundle as NSString)
+        if let cached = cache.object(forKey: bundle as NSString) { return cached.image }
+        let allowed = canRead(bundle), image = allowed ? read(bundle) : nil
+        if image != nil || !allowed { cache.setObject(Cached(image), forKey: bundle as NSString) }
         return image
+    }
+
+    nonisolated private static func onDisk(_ bundle: String) -> NSImage? {
+        FileManager.default.fileExists(atPath: bundle) ? NSWorkspace.shared.icon(forFile: bundle) : nil
     }
 
     var body: some View {
         Group {
-            if let icon {
+            if let icon = Self.icon(of: process) {
                 Image(nsImage: icon).resizable().interpolation(.high)
             } else if process.isApp {
                 Text(process.name.prefix(1).uppercased()).font(.ui(size * 0.55, .semibold)).foregroundStyle(t.tileFg)

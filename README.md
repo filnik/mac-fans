@@ -97,7 +97,7 @@ menu bar number stays plain, not orange.
 **Solution:** **Settings › Fans › Profile by power source**: choose **Moderate** (from 68 °C) or **Aggressive**
 (from 62 °C) for the power source you use. There is one setting for the power adapter and, on a Mac with a battery, one for the battery.
 
-Thirty-two more answers, by symptom, are in the [FAQ](docs/FAQ.md).
+Thirty-eight more answers, by symptom, are in the [FAQ](docs/FAQ.md).
 
 ## Privacy
 

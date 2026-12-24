@@ -284,6 +284,13 @@ enum Preview {
     static let xcode = ProcessDetails(
         user: NSUserName(), started: now.addingTimeInterval(-189_000), parentPid: 1, parentName: "launchd", arguments: [],
         app: ProcessDetails.App(name: "Xcode", version: "26.1", identifier: "com.apple.dt.Xcode"))
+    /// An app that runs from Documents: its bundle is not opened, so a letter for the icon and no version.
+    static let inDocuments = ProcessEntry(
+        pid: 5204, uid: getuid(), name: "Scanner", path: NSHomeDirectory() + "/Documents/projects/scanner/dist/Scanner.app/Contents/MacOS/Scanner",
+        hint: "", watts: 2.4, cpu: 38.2, memory: 312 * 1_048_576)
+    static let inDocumentsDetails = ProcessDetails(
+        user: NSUserName(), started: now.addingTimeInterval(-7_860), parentPid: 1, parentName: "launchd", arguments: [],
+        app: ProcessDetails.App(name: "Scanner", identifier: "com.example.scanner"))
     static let windowServer = ProcessDetails(user: "_windowserver", started: now.addingTimeInterval(-266_400), parentPid: 1, parentName: "launchd")
     /// A process that has left the list since it was selected.
     static let renderer = ProcessEntry(
@@ -570,6 +577,15 @@ enum Preview {
         shots.append(Shot(name: "processes-now-kinds", model: working, tab: .processes, preset: PanelPreset(selected: processes.processes[0], details: gradle, hovered: 180)))
         shots.append(Shot(name: "processes-now-details", model: working, tab: .processes, preset: PanelPreset(selected: processes.processes[0], details: gradle)))
         shots.append(Shot(name: "processes-now-details-app", model: working, tab: .processes, preset: PanelPreset(selected: processes.processes[4], details: xcode)))
+        var documents = PanelData(rings: rings, processes: processes)
+        documents.processes?.processes.append(inDocuments)
+        shots.append(Shot(
+            name: "processes-now-details-app-in-documents", model: working, tab: .processes,
+            preset: PanelPreset(selected: inDocuments, details: inDocumentsDetails), data: documents))
+        shots.append(Shot(
+            name: "processes-quit-confirm-app-in-documents", model: working, tab: .processes,
+            preset: PanelPreset(selected: inDocuments, details: inDocumentsDetails),
+            sheet: QuitSheet(kind: .confirm, process: inDocuments), data: documents))
         shots.append(Shot(
             name: "processes-now-details-system", model: working, tab: .processes, preset: PanelPreset(selected: processes.processes[6], details: windowServer)))
         shots.append(Shot(

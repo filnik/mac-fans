@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// What the details pane adds to a process of the list, read once when its row is selected.
 struct ProcessDetails: Sendable, Equatable {
@@ -82,13 +82,23 @@ struct ProcessDetails: Sendable, Equatable {
         }
     }
 
-    static func app(_ process: ProcessEntry) -> App? {
-        guard process.isApp, let path = process.bundlePath, let bundle = Bundle(path: path) else { return nil }
+    /// From the bundle or, where opening it would make macOS ask the user, what Launch Services knows of the running app.
+    static func app(
+        _ process: ProcessEntry, canRead: (String) -> Bool = { PrivatePlaces.canRead($0) }, running: (String) -> App? = running
+    ) -> App? {
+        guard process.isApp, let path = process.bundlePath else { return nil }
+        let file = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+        guard canRead(path) else { return running(path) ?? App(name: file) }
+        guard let bundle = Bundle(path: path) else { return nil }
         let info = bundle.infoDictionary ?? [:]
         let name = info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String
-        return App(
-            name: name ?? URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent,
-            version: info["CFBundleShortVersionString"] as? String, identifier: bundle.bundleIdentifier)
+        return App(name: name ?? file, version: info["CFBundleShortVersionString"] as? String, identifier: bundle.bundleIdentifier)
+    }
+
+    /// Looked up by the bundle's place, never by pid, which another program can have by now. None of this opens the bundle.
+    static func running(_ bundle: String) -> App? {
+        let app = NSWorkspace.shared.runningApplications.first { $0.bundleURL.map { PrivatePlaces.isSame($0.path, bundle) } == true }
+        return app.flatMap { app in app.localizedName.map { App(name: $0, identifier: app.bundleIdentifier) } }
     }
 
     /// Only for the user's own processes: the kernel refuses other users'.
