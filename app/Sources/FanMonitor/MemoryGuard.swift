@@ -63,8 +63,19 @@ extension GuardProcess {
             && !inside.contains(".app/") && !inside.contains(".appex/") && !inside.contains(".xpc/")
     }
 
+    /// A framework build of Python (Homebrew, python.org, the Command Line Tools) always runs from the Python.app inside
+    /// its framework: a command, unless another app or bundle holds the framework. Xcode's own python3 is one too.
+    var isFrameworkPython: Bool {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        let python = Array(parts.suffix(8)), folder = parts.dropLast(8)
+        guard python.count == 8, python[0] == "Python.framework" || python[0] == "Python3.framework", python[1] == "Versions",
+              python[2].first?.isNumber == true, python[3...] == ["Resources", "Python.app", "Contents", "MacOS", "Python"] else { return false }
+        guard let app = folder.firstIndex(where: { $0.lowercased().hasSuffix(".app") }) else { return !folder.contains("Contents") }
+        return folder[app].hasPrefix("Xcode") && folder[(app + 1)...] == ["Contents", "Developer", "Library", "Frameworks"]
+    }
+
     var hasProtectedPath: Bool {
-        !path.hasPrefix("/") || (path.localizedCaseInsensitiveContains(".app/") && !isXcodeToolchainCommand)
+        !path.hasPrefix("/") || (path.localizedCaseInsensitiveContains(".app/") && !isXcodeToolchainCommand && !isFrameworkPython)
             || path.localizedCaseInsensitiveContains(".xpc/")
             || path.hasPrefix("/System/") || path.hasPrefix("/usr/libexec/") || path.hasPrefix("/usr/lib/")
             || path.hasPrefix("/Library/Apple/") || path.hasPrefix("/usr/sbin/") || path.hasPrefix("/sbin/")

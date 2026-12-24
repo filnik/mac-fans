@@ -252,9 +252,11 @@ Runaway processes** can stop or report it. Both switches are off by default.
 
   Apps, system processes, other users' processes, Fan Monitor itself and the agents are protected. Inside Xcode, the
   command-line tools in `Contents/Developer/usr/bin`, `Toolchains` and `Platforms` (`git`, `clang`, `swift-frontend`,
-  `ld`, `xcodebuild`) count as commands, not as part of the app. When Fan Monitor
-  can't tell that a process may be stopped, it leaves it alone. A notification says **Stopped** and the command's
-  name. Fan Monitor must be running.
+  `ld`, `xcodebuild`) count as commands, not as part of the app. So does Python run from a terminal or by an agent
+  (Homebrew's, python.org's, Xcode's and the Command Line Tools'), even though it runs from a `Python.app`. A Python
+  inside another app stays protected, and so does a command that owns a window or has loaded AppKit, macOS's interface
+  library, as Java and Python with `tkinter` do. When Fan Monitor can't tell that a process may be stopped, it leaves it
+  alone. A notification says **Stopped** and the command's name. Fan Monitor must be running.
 - **Warn about any process whose memory explodes**: the same limits, for any process, and only a notification
   (**… is using … of memory**) after two readings in a row. Nothing is stopped: you can quit it in **Processes**.
 

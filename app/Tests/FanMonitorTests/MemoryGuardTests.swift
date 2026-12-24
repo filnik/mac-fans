@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import os
 import Testing
 @testable import FanMonitor
 
@@ -599,22 +600,6 @@ struct CommandScopeTests {
         #expect(guarder.scan(sample, now: 0).verdicts.map(\.process.pid) == [71])
     }
 
-    /// Runs where Xcode is installed: Xcode's git, started here and ended by closing its input, passes the live checks.
-    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: CommandScopeTests.xcodeGit), "Xcode is not installed"))
-    func liveChecksAcceptXcodesGit() throws {
-        let git = Process(), input = Pipe()
-        git.executableURL = URL(fileURLWithPath: Self.xcodeGit)
-        git.arguments = ["hash-object", "--stdin"]
-        git.standardInput = input
-        git.standardOutput = FileHandle.nullDevice
-        try git.run()
-        defer { try? input.fileHandleForWriting.close(); git.waitUntilExit() }
-        var sampler = GuardSampler()
-        let child = try #require(sampler.sample().first { $0.pid == git.processIdentifier })
-        #expect(child.path == URL(fileURLWithPath: Self.xcodeGit).resolvingSymlinksInPath().path && !child.hasProtectedPath)
-        #expect(GuardProtection.check(child) { _ in .headless } == .stoppable)
-    }
-
     @Test(arguments: [
         "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)",
         "/Applications/Xcode.app/Contents/MacOS/Xcode",
@@ -753,9 +738,19 @@ struct CommandScopeTests {
         }
     }
 
-    /// The premise of the vmmap test: vmmap reads this test process at all. A CI runner may refuse it, which the
+    /// The premise of the vmmap tests: vmmap reads this test process at all. A CI runner may refuse it, which the
     /// guard takes as no answer and stops nothing (aGUICheckWithoutAnAnswerStopsNothingAndIsAskedAgainFurtherApart).
-    static let vmmapAnswers = WindowServerClient.probe(getpid(), limit: 10) != .inconclusive
+    /// vmmap is asked without the probe: a probe that no longer works fails the tests, it does not skip them.
+    static let vmmapAnswers: Bool = {
+        let vmmap = Process()
+        vmmap.executableURL = URL(fileURLWithPath: "/usr/bin/vmmap")
+        vmmap.arguments = ["-wide", String(getpid()), "0x1000"]
+        vmmap.standardOutput = FileHandle.nullDevice
+        vmmap.standardError = FileHandle.nullDevice
+        guard (try? vmmap.run()) != nil else { return false }
+        vmmap.waitUntilExit()
+        return vmmap.terminationStatus == 0
+    }()
 
     /// vmmap's real answer, with a limit that only bounds a hang: a loaded Mac makes vmmap slow, not wrong.
     @Test(.enabled(if: CommandScopeTests.vmmapAnswers, "vmmap cannot read processes here"))
@@ -766,11 +761,36 @@ struct CommandScopeTests {
         }
     }
 
-    /// The premise: a GUI login session, where CoreGraphics connects this process to WindowServer.
-    @Test(.enabled(if: CommandScopeTests.vmmapAnswers && CGSessionCopyCurrentDictionary() != nil, "no GUI session or no vmmap here"))
+    /// This test process has AppKit loaded, as the app does.
+    @Test(.enabled(if: CommandScopeTests.vmmapAnswers, "vmmap cannot read processes here"))
     func liveProbeFindsAWindowServerClient() {
-        _ = CGMainDisplayID()
         #expect(WindowServerClient.probe(getpid(), limit: 10) == .client)
+    }
+
+    /// Only reads the list of a GUI login session: no window is opened, and window names are never asked for.
+    @Test(.enabled(if: CGSessionCopyCurrentDictionary() != nil, "no GUI session here"))
+    func `the live window list names every owner and tells a client from a process without windows`() throws {
+        let owners = try #require(WindowServerClient.windowOwners())
+        let owner = try #require(owners.first)
+        #expect(WindowServerClient.windows(of: owner, limit: 10) == .client)
+        try withOurSleep { #expect(WindowServerClient.windows(of: $0.pid, limit: 10) == .headless) }
+    }
+
+    @Test func `a process that owns a window is a client and a window list that cannot be read is no answer`() {
+        #expect(WindowServerClient.windows(of: 70, limit: 10) { [70, 71] } == .client)
+        #expect(WindowServerClient.windows(of: 70, limit: 10) { [71] } == .headless)
+        #expect(WindowServerClient.windows(of: 70, limit: 10) { nil } == .inconclusive)
+    }
+
+    @Test func `a system service that hangs gives no answer in time and holds one thread and is asked again once it answers`() {
+        let services = BoundedQuestion(), hang = DispatchSemaphore(value: 0), asked = OSAllocatedUnfairLock(initialState: 0)
+        let start = ContinuousClock.now
+        #expect(services.ask(limit: 0.2) { hang.wait() } == nil)
+        // While the first question hangs no other one starts.
+        for _ in 0..<3 { #expect(services.ask(limit: 0.05) { asked.withLock { $0 += 1 } } == nil) }
+        #expect(asked.withLock { $0 } == 0 && ContinuousClock.now - start < .seconds(5))
+        hang.signal()
+        #expect(services.ask(limit: 10) { 7 } == 7)
     }
 
     @Test func aGUICheckWithoutAnAnswerStopsNothingAndIsAskedAgainFurtherApart() throws {
@@ -805,11 +825,193 @@ struct CommandScopeTests {
     }
 
     @Test func windowServerClientsAndUnknownMappingsAreProtected() {
-        let sky = "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight"
-        #expect(WindowServerClient.answer("--->  __TEXT     123-456 r-x/r-x " + sky) == .client)
+        let kit = "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit"
+        #expect(WindowServerClient.answer("--->  __TEXT     123-456 r-x/r-x " + kit) == .client)
         #expect(WindowServerClient.answer("vmmap: could not read process") == .inconclusive)
-        #expect(WindowServerClient.answer("    unused __TEXT   abc-def unused " + sky) == .inconclusive)
+        #expect(WindowServerClient.answer("    unused __TEXT   abc-def unused " + kit) == .inconclusive)
         #expect(WindowServerClient.answer("--->  __TEXT     123-456 r-x/r-x /usr/lib/other.dylib") == .inconclusive)
-        #expect(WindowServerClient.answer("--->  unused __TEXT   123-456   r-x/r-x    unused " + sky) == .headless)
+        #expect(WindowServerClient.answer("--->  __TEXT     123-456 r-x/r-x /System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight") == .inconclusive)
+        #expect(WindowServerClient.answer("--->  unused __TEXT   123-456   r-x/r-x    unused " + kit) == .headless)
+    }
+}
+
+/// Paths as proc_pidpath gives them: a framework build of Python never runs from its bin folder or from /usr/bin/python3.
+struct FrameworkPythonTests {
+    private static let tail = "/Versions/3.15/Resources/Python.app/Contents/MacOS/Python"
+    private static let homebrew = "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework\(tail)"
+    private static let xcode = "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
+    private static let installs: [String] = [
+        homebrew, xcode, "/Applications/Xcode-beta.app/Contents/Developer/Library/Frameworks/Python3.framework\(tail)",
+        "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python",
+        "/Library/Frameworks/Python.framework\(tail)", "/Users/me/.pyenv/versions/3.15.2/Python.framework\(tail)",
+    ]
+    private static let lookAlikes: [String] = [
+        // Inside another app, or elsewhere inside Xcode.
+        "/Applications/Foo.app/Contents/Frameworks/Python.framework\(tail)",
+        "/Applications/Foo.APP/Contents/Frameworks/Python.framework\(tail)",
+        "/Applications/Foo.app/Contents/Developer/Library/Frameworks/Python3.framework\(tail)",
+        "/Applications/Xcode.app/Contents/Frameworks/Python3.framework\(tail)",
+        "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Inner.app/Contents/Frameworks/Python3.framework\(tail)",
+        "/Applications/Foo.app/Contents/Resources/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework\(tail)",
+        "/Library/Foo.appex/Contents/Frameworks/Python.framework\(tail)", "/Library/Foo.plugin/Contents/Frameworks/Python.framework\(tail)",
+        "/Library/Foo.xpc/Contents/Frameworks/Python.framework\(tail)",
+        "/System/Library/Frameworks/Python.framework\(tail)",
+        // Not Python's own app in its framework, or something more after it.
+        "/opt/homebrew/Python.app/Contents/MacOS/Python", "/opt/tools/Resources/Python.app/Contents/MacOS/Python",
+        "/opt/tools/NotPython.framework\(tail)", "/opt/tools/Python.framework/Resources/Python.app/Contents/MacOS/Python",
+        "/opt/tools/Python.framework/Versions/Foo.app/Resources/Python.app/Contents/MacOS/Python",
+        "/opt/tools/Python.framework/Versions/3.15/Resources/Other.app/Contents/MacOS/Python",
+        "/opt/tools/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Other",
+        "/opt/tools/Python.framework/Versions/3.15/extra/Resources/Python.app/Contents/MacOS/Python",
+        "/opt/tools/Python.framework\(tail)/Contents/MacOS/tool", "/opt/tools/Python.framework\(tail)/",
+        "opt/tools/Python.framework\(tail)",
+    ]
+    private let shell = process(50, parent: 1, "/bin/zsh")
+
+    private func anyCommand(warn: Bool = false) -> MemoryGuard {
+        var guarder = engine(warn: warn)
+        guarder.options.scope = .anyCommand
+        return guarder
+    }
+
+    @Test(arguments: installs)
+    func `a framework Python is a command under a shell and under an agent`(_ path: String) {
+        #expect(!process(70, parent: 50, path).hasProtectedPath)
+        var any = anyCommand()
+        #expect(any.scan([shell, process(70, parent: 50, path, gb: 40)], now: 0).verdicts.map(\.action) == [.stop])
+        var agentsOnly = engine()
+        let scan = agentsOnly.scan(session(1) + [process(70, parent: 110, path, gb: 40)], now: 0)
+        #expect(scan.verdicts.map(\.process.pid) == [70] && scan.verdicts.first?.action == .stop)
+    }
+
+    @Test(arguments: lookAlikes)
+    func `a Python inside another app and a path that only looks like a framework Python stay protected`(_ path: String) {
+        var guarder = anyCommand(warn: true)
+        let sample = [shell, process(70, parent: 50, path, gb: 40)]
+        #expect(guarder.scan(sample, now: 0).verdicts.isEmpty)
+        #expect(guarder.scan(sample, now: 1).verdicts.map(\.action) == [.warn])
+        var agentsOnly = engine()
+        #expect(agentsOnly.scan(session(1) + [process(70, parent: 110, path, gb: 40)], now: 0).verdicts.isEmpty)
+    }
+
+    /// 24 Dec: a Homebrew Python script grew to 69 GB in about a minute, and with both switches on it was only warned about.
+    @Test(arguments: [CommandScope.anyCommand, .agents])
+    func `a Python script that grows past the limits is stopped and not only warned about`(scope: CommandScope) throws {
+        var guarder = engine(warn: true)
+        guarder.options.scope = scope
+        let parents = scope == .agents ? Array(session(0.1).prefix(2)) : [shell]
+        var verdicts: [(second: Int, verdict: MemoryGuard.Verdict)] = []
+        for second in 0...55 {
+            let script = process(70, parent: scope == .agents ? 110 : 50, Self.homebrew, gb: 1.25 * Double(second))
+            verdicts += guarder.scan(parents + [script], now: Double(second)).verdicts.map { (second, $0) }
+        }
+        // 20 GB and 6 GB more than five seconds earlier: the first pass over the limits, and nothing after it.
+        #expect(verdicts.map(\.second) == [16] && verdicts.map(\.verdict.action) == [.stop])
+        let verdict = try #require(verdicts.first?.verdict)
+        var sent: [Int32] = []
+        let outcome = GuardStop.perform(verdict, me: me, ownPid: app, lookup: { _ in identity() }, eligible: { _ in .stoppable },
+                                        command: { _ in ["python3", "script.py"] }) { _, signal in
+            sent.append(signal)
+            return 0
+        }
+        #expect(outcome == .stopped(command: ["python3", "script.py"]) && sent == [SIGSTOP, SIGKILL])
+    }
+
+    @Test func `every other protection still covers a framework Python`() {
+        func stops(_ python: GuardProcess, others: [GuardProcess] = []) -> [Int32] {
+            var guarder = anyCommand()
+            return guarder.scan([shell] + others + [python], now: 0).verdicts.map(\.process.pid)
+        }
+        #expect(stops(process(70, parent: 50, Self.homebrew, gb: 40)) == [70])
+        #expect(stops(process(70, parent: 50, Self.homebrew, gb: 40, uid: 0)).isEmpty)
+        #expect(stops(process(70, parent: 50, Self.homebrew, gb: 40, uid: 502)).isEmpty)
+        var system = process(70, parent: 50, Self.homebrew, gb: 40), agent = system
+        system.systemProcess = true
+        agent.scriptAgent = true
+        #expect(stops(system).isEmpty && stops(agent).isEmpty)
+        // Fan Monitor itself, and a child of the app, which no shell started.
+        #expect(stops(process(app, parent: 50, Self.homebrew, gb: 40)).isEmpty)
+        let monitor = process(app, parent: 1, "/Applications/Fan Monitor.app/Contents/MacOS/FanMonitor")
+        #expect(stops(process(70, parent: app, Self.homebrew, gb: 40), others: [monitor]).isEmpty)
+        // memguard, which launchd starts with macOS's python3.
+        var memguard = process(900, parent: 1, Self.xcode, gb: 40)
+        memguard.memguard = true
+        #expect(stops(memguard).isEmpty)
+    }
+}
+
+/// The app's own checks, vmmap and the window list included, on harmless commands started here. No answer is given for
+/// them: they are what notices a macOS where the checks no longer tell a command from an app, as 27.3 did with SkyLight.
+@Suite(.enabled(if: CommandScopeTests.vmmapAnswers, "vmmap cannot read processes here"))
+struct LiveStopTests {
+    struct Command: Sendable, CustomTestStringConvertible {
+        var executable: String
+        var arguments: [String]
+        /// Answered with a line of output: the command is then past its start and waits for more.
+        var input: String
+        var testDescription: String { executable }
+    }
+
+    static let pythons = ["/opt/homebrew/bin/python3", "/Applications/Xcode.app/Contents/Developer/usr/bin/python3"]
+        .filter { FileManager.default.isExecutableFile(atPath: $0) }
+    static let commands = pythons.map { Command(executable: $0, arguments: ["-c", "import sys; print(sys.stdin.readline(), flush=True); sys.stdin.read()"], input: "go\n") }
+        + [Command(executable: CommandScopeTests.xcodeGit, arguments: ["hash-object", "--stdin-paths"], input: "/etc/hosts\n")]
+        .filter { FileManager.default.isExecutableFile(atPath: $0.executable) }
+
+    /// Runs the command and gives it as the sampler reads it, with a way to send a line and wait for the answer. It ends
+    /// when its input closes.
+    private func with(_ command: Command, _ body: (Process, GuardProcess, (String) throws -> Void) throws -> Void) throws {
+        let child = Process(), input = Pipe(), output = Pipe()
+        child.executableURL = URL(fileURLWithPath: command.executable)
+        child.arguments = command.arguments
+        child.standardInput = input
+        child.standardOutput = output
+        try child.run()
+        defer { try? input.fileHandleForWriting.close(); child.waitUntilExit() }
+        func send(_ line: String) throws {
+            try input.fileHandleForWriting.write(contentsOf: Data(line.utf8))
+            try #require(!output.fileHandleForReading.availableData.isEmpty)
+        }
+        try send(command.input)
+        var sampler = GuardSampler()
+        try body(child, try #require(sampler.sample().first { $0.pid == child.processIdentifier }), send)
+    }
+
+    @Test(arguments: commands)
+    func `a real command over the limit passes every live check and is stopped`(_ command: Command) throws {
+        try with(command) { child, sampled, _ in
+            #expect(!sampled.hasProtectedPath)
+            #expect(WindowServerClient.probe(sampled.pid, limit: 10) == .headless)
+            // Its real path and start time, under a shell and at a size it does not have.
+            var target = sampled, shell = process(50, parent: 1, "/bin/zsh")
+            target.ppid = shell.pid
+            shell.uid = getuid()
+            var guarder = MemoryGuard(uid: getuid(), ownPid: getpid())
+            guarder.options = MemoryGuard.Options(stopCommands: true, warnAll: true, scope: .anyCommand)
+            let verdict = try #require(guarder.scan([shell, target], now: 0) { $0.pid == target.pid ? 31 * MemoryGuard.gigabyte : 0 }.verdicts.first)
+            #expect(verdict.action == .stop && verdict.process.pid == child.processIdentifier)
+            let outcome = GuardStop.perform(verdict, eligible: { GuardProtection.check($0) { WindowServerClient.probe($0, limit: 10) } })
+            guard case .stopped(let argv) = outcome else {
+                Issue.record("\(outcome)")
+                return
+            }
+            #expect(argv.dropFirst().elementsEqual(command.arguments))
+            child.waitUntilExit()
+            #expect(child.terminationReason == .uncaughtSignal && child.terminationStatus == SIGKILL)
+        }
+    }
+
+    /// A Python with windows (tkinter, PyObjC, matplotlib) has AppKit loaded. Here it is only loaded: no window is opened.
+    @Test(arguments: pythons)
+    func `a real Python may be stopped until it loads AppKit and is protected from then on`(_ python: String) throws {
+        let code = "import sys, ctypes; print(sys.stdin.readline(), flush=True); sys.stdin.readline(); "
+            + "ctypes.CDLL('/System/Library/Frameworks/AppKit.framework/AppKit'); print('loaded', flush=True); sys.stdin.read()"
+        try with(Command(executable: python, arguments: ["-c", code], input: "go\n")) { _, sampled, send in
+            #expect(sampled.path.hasSuffix("/Resources/Python.app/Contents/MacOS/Python"))
+            let check = { GuardProtection.check(sampled) { WindowServerClient.probe($0, limit: 10) } }
+            #expect(check() == .stoppable)
+            try send("load\n")
+            #expect(WindowServerClient.probe(sampled.pid, limit: 10) == .client && check() == .protected)
+        }
     }
 }
