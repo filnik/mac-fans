@@ -3181,10 +3181,10 @@ static void test_lid_phase4(pthread_t th, const char *test) {
     CHECK(!sim_assertions && !ftst());
     return;
   }
-  if (!strcmp(test, "regime")) {
+  if (!strcmp(test, "regime") || !strcmp(test, "darkwake-fans")) {
     CHECK(!strcmp(ask("profile ac apple"), "ok\n"));
     CHECK(!strcmp(ask("manual 60 0"), "ok\n"));
-    CHECK(!strcmp(ask("quiet 120"), "ok\n"));
+    CHECK(!strcmp(ask("quiet 600"), "ok\n"));
   }
   phase4_lid(1);
   CHECK(lid_assertion && lid_state.regime && !lid_state.level);
@@ -3215,6 +3215,26 @@ static void test_lid_phase4(pthread_t th, const char *test) {
     CHECK(dark_wake && lid_state.regime && lid_assertion);
     term(th);
     CHECK(!sim_assertions && !ftst());
+    return;
+  }
+  // Closed on AC the Mac goes to DarkWake without sleeping, and the fans go back to Apple. From the resume on the regime
+  // drives them: the Apple profile on Aggressive (3500 rpm at 72 °C, Moderate 2500), over manual (3946) and quiet.
+  if (!strcmp(test, "darkwake-fans")) {
+    sim_pss = 1; sim_caps = 9;
+    on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+    capability(0, 0x19);
+    CHECK(asleep && !ftst() && !sim_fan_manual(0) && !sim_fan_manual(1));
+    wait_s(11.1);
+    CHECK(logged("resuming in DarkWake after 10") == 1 && !asleep && lid_assertion && !sim_sleeps);
+    sim_temp = 69; wait_s(55);  // the hottest sensor reads 3 °C more
+    for (int i = 0; i < 2; i++) {  // the same after the app renews its lease from DarkWake
+      CHECK(dark_wake && lid_state.regime && !lid_state.level && manual.active && quiet.active);
+      CHECK(cur_act == ACT_CURVE && ctl.c == &AGGRESSIVE && ftst() == 1 && MD(0) == 1 && MD(1) == 1);
+      CHECK(tg(0) == 3500 && tg(1) == fan1_level(3500));
+      if (!i) { CHECK(!strcmp(ask("lid-awake renew 90 0"), "ok\n")); wait_s(6); }
+    }
+    term(th);
+    CHECK(!sim_assertions && !ftst() && !sim_fan_manual(0) && !sim_fan_manual(1) && !sim_order_bad);
     return;
   }
   const char *reason = NULL;

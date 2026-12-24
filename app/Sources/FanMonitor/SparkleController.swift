@@ -45,8 +45,9 @@ final class SparkleController {
         return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
     }
 
+    /// Without Sparkle (scripts/run.sh leaves it out) nothing starts, also in a local build signed with that identity.
     func start() {
-        guard controller == nil, Self.isDistribution() else { return }
+        guard controller == nil, Self.isDistribution(), NSClassFromString("SPUStandardUpdaterController") != nil else { return }
         let controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: log, userDriverDelegate: nil)
         self.controller = controller
         let updater = controller.updater

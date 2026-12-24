@@ -586,7 +586,7 @@ the interrupted disarm. If both files are unwritable, the daemon still prioritiz
 ### The dev build
 
 `scripts/dev-daemon.sh build` compiles `build/dev/fancurve-dev` with `-DDEV_PROBES`, for the owner tests R6 and R7;
-`sudo scripts/dev-daemon.sh start` runs it in the foreground from a copy only root can change. It runs next to the
+`sudo scripts/dev-daemon.sh start` runs it in the foreground from a copy only root can change, and shows its log. It runs next to the
 installed service and never drives the fans: `smc_write` refuses every write at compile time, and the cycle reads no
 `Ftst`, moves no fan and gives none back, at sleep included. It writes no power mode. It holds the same lid assertion and asks for sleep for real. Its own paths:
 `/var/run/fancurve-dev/` (socket, status, lock), `/var/db/fancurve-dev/`, `/Library/Application Support/fancurve-dev/`

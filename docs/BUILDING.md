@@ -101,9 +101,11 @@ swift test                # unit tests
 ```
 
 The build shares the bundle id of the installed app: if that one is running, the new copy opens its panel and quits,
-so quit the installed one first. A local build has no updater and cannot register the service: macOS registers a
-launch daemon only from a notarized app, so it works with a source install of `fancurve`. Without `fancurve` the app
-still shows the fans and the sensors.
+so quit the installed one first. No Apple account is needed: the signature is ad-hoc. A local build has no updater,
+and Sparkle is not in its bundle: `fancurve` takes commands only from an app under the hardened runtime, where an
+ad-hoc signed app cannot load a framework. It cannot register the service either: macOS registers a launch daemon only
+from a notarized app, so it works with a source install of `fancurve`, and changes its settings once `--trust-app`
+names it ([above](#install-the-service-from-source)). Without `fancurve` the app still shows the fans and the sensors.
 
 `app/scripts/release.sh --adhoc` builds the bundle with `fancurve` inside and its disk image without Apple, for the
 Mac that built them: see [Releasing](RELEASE.md).

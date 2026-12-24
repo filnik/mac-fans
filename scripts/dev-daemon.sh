@@ -49,10 +49,15 @@ case "${1:-}" in
     ! running || { echo "a fancurve-dev is already running" >&2; exit 1; }
     # It runs as root from a copy only root can change, never from the build folder.
     OWN=$(mktemp -d /var/tmp/fancurve-dev.XXXXXX)
-    trap 'rm -rf "$OWN"' EXIT INT TERM
+    TAIL=
+    stop_tail() { [ -z "$TAIL" ] || { sleep 1; kill "$TAIL" 2>/dev/null || true; TAIL=; }; }  # after the last lines
+    trap 'stop_tail; rm -rf "$OWN"' EXIT INT TERM
     install -o root -g wheel -m 755 "$BIN" "$OWN/fancurve-dev"
     echo "fancurve-dev running (Ctrl-C stops it); log: $LOG, stderr: $ERR"
-    "$OWN/fancurve-dev" 2>>"$ERR" || true
+    # The daemon keeps its log under 50 MB, with one .old; tail -F shows it here too, across that change of file.
+    : >> "$LOG"
+    tail -n 0 -F "$LOG" & TAIL=$!
+    "$OWN/fancurve-dev" --log "$LOG" 2>>"$ERR" || true
     ;;
   trust-app)
     [ "$#" = 2 ] && [ -n "$2" ] || usage

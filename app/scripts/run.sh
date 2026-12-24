@@ -7,14 +7,18 @@ set -euo pipefail
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 source "$PROJECT_DIR/scripts/bundle.sh"
 APP="$PROJECT_DIR/dist/Fan Monitor.app"
-swift build -c release --package-path "$PROJECT_DIR"
+# No Sparkle in a local build, which has no updater. fancurve takes commands only from an app under the hardened runtime,
+# and that runtime loads a framework only from the app's own team: an ad-hoc signature has none, and dyld would stop the
+# app at launch. The link is weak, so the app starts without the framework.
+swift build -c release --package-path "$PROJECT_DIR" -Xlinker -weak_framework -Xlinker Sparkle
 BINARY_DIR="$(swift build -c release --package-path "$PROJECT_DIR" --show-bin-path)"
 
 make_bundle "$APP" "$BINARY_DIR/FanMonitor"
-SIGN=(--sign -)
-sign_sparkle "$APP"
+rm -rf "$APP/Contents/Frameworks"
+otool -l "$APP/Contents/MacOS/FanMonitor" | grep -A2 LC_LOAD_WEAK_DYLIB | grep Sparkle >/dev/null ||
+  { echo "run.sh: Sparkle is not linked weakly: this build would not start" >&2; exit 1; }
 codesign --force --options runtime --sign - "$APP"
-verify_update_bundle "$APP"
+codesign --verify --strict "$APP"
 echo "Built $APP"
 
 if [[ "${1:-}" == "--open" ]]; then

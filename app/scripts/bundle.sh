@@ -62,7 +62,7 @@ PY
   done
 }
 
-# The signing order is shared with the development bundle. SIGN selects Developer ID or ad-hoc.
+# For release.sh: run.sh leaves Sparkle out. SIGN selects Developer ID or ad-hoc.
 sign_sparkle() {
   local framework="$1/Contents/Frameworks/Sparkle.framework" nested
   for nested in "$framework/Autoupdate" "$framework/Updater.app" "$framework"; do
