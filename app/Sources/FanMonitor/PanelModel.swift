@@ -199,6 +199,11 @@ struct SettingsModel: Sendable, Equatable {
     var keepAwakeBatteryLow = false
     /// "Notify when the charger isn’t enough", kept by the app.
     var chargerNotice = true
+    var hasBattery = true
+
+    /// A Mac without a battery has one power source, and no charger to tell about.
+    var profileSources: [StatusV2.PowerSource] { hasBattery ? [.ac, .battery] : [.ac] }
+    func shows(_ section: SettingsSection) -> Bool { hasBattery || section != .notifications }
 }
 
 /// Why the fans hold or come down, in a few words, when fancurve names the process behind the heat. Never its pid.
@@ -363,9 +368,7 @@ struct PanelModel: Sendable, Equatable {
         return awake.hasBattery ? rows : rows.filter { $0.source == .ac }
     }
 
-    var recentLidSleep: Double? {
-        lidAwake?.sleptAt.flatMap { (0..<900).contains(now.timeIntervalSince1970 - $0) ? $0 : nil }
-    }
+    var recentLidSleep: Double? { lidAwake?.recentSleep(at: now) }
     /// The charger and the Mac's power, for the Power card at the top of the Battery tab.
     var charger = Charger.Snapshot()
     /// Under the card, in keep-awake's place, when a fan fancurve drives isn't turning: which one and what it is asked for.
@@ -858,7 +861,7 @@ struct PanelModel: Sendable, Equatable {
                 link: link, energyError: v2?.energyMode?.error.map(EnergyModeError.message), calls: calls,
                 energy: v2.map { v2 in [.ac, .battery].map { EnergyRow.make($0, v2) } } ?? [],
                 energyAvailable: v2?.energyOverride != nil, keepAwakeBatteryLow: batteryLow,
-                chargerNotice: chargerNotice),
+                chargerNotice: chargerNotice, hasBattery: awake.hasBattery),
             link: link, keepingAwake: v2?.keepAwake.active == true,
             awakeBlocked: batteryLow && (status?.average ?? 0) >= StatusV2.KeepAwake.hotAt,
             awake: awake, lid: v2?.lid, lidAwake: v2?.lidAwake, charger: charger, notTurning: status == nil ? nil : notTurning(fans, smc.fans), source: v2?.powerSource, call: call)

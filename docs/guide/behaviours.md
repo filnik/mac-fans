@@ -101,7 +101,7 @@ additional permissions.
 | **Charging paused at 80% (Optimized Battery Charging). The charger covers the Mac.** | the battery is not charging on purpose, for example held at 80%. Not a warning. At another charge it says **Charging paused at 70%.** |
 | **Charged. The charger covers the Mac.** | the battery is full |
 | **The charger is near its maximum.** | for 60 seconds the charger has given at least 90% of what it and the cable agreed on, and the battery is not draining |
-| **Not enough: the battery drains while plugged in.** | plugged in, and the battery gives more than 1 W on average over 60 seconds. It clears after 60 seconds without draining |
+| **Not enough: the battery drains while plugged in.** | plugged in, and the battery gives more than 1 W, averaged over the last 60 seconds; the average needs at least 20 seconds of readings. It clears after 60 seconds without draining |
 | **On battery: the Mac uses 12 W.** | not plugged in |
 | **Power reading unavailable.** | the Mac gave no usable numbers |
 
@@ -128,11 +128,11 @@ serial number, maker, model or name.
 
 **Battery › Power history** compares charger delivery (solid blue) with Mac draw (dashed grey) in watts. The second
 trace shows battery charge. **Battery** makes the charge trace larger and **Power** makes the watts trace larger.
-Amber stripes mark when the battery supplied power while the Mac was plugged in. Green marks charging.
+Amber stripes mark when the battery supplied more than 1 W while the Mac was plugged in. Green marks charging.
 
 Point at the chart to see the time, the charger's watts, the Mac's watts, battery charge and signed battery watts.
-Positive battery watts mean charging and negative watts mean the battery supplied power. The charger line reads
-0 W on battery. **Now** shows the latest recorded sample when the pointer leaves the chart. Missing readings leave
+Positive battery watts mean charging and negative watts mean the battery supplied power. While plugged in, a loss of
+1 W or less shows as 0 W. The charger line reads 0 W on battery. **Now** shows the latest recorded sample when the pointer leaves the chart. Missing readings leave
 gaps, including while the Mac sleeps. Drain and recovery calculations use contiguous readings. The change from
 first to last compares the endpoints, and **pp** means percentage points.
 

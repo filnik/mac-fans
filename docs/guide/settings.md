@@ -42,7 +42,7 @@ power** ready, the Mac stays awake on power even with the lid open. The display 
   never what it hears.
 - **Notify when the charger isn't enough**: one notification, once each time you plug in, after 2 minutes in which
   the battery drains although the Mac is plugged in. See [the charger](behaviours.md#the-charger). The menu bar plug
-  and the line on Overview show either way.
+  and the line on Overview show either way. A Mac without a battery has no **Notifications** section.
 
 ## Fans
 
@@ -58,9 +58,11 @@ power** ready, the Mac stays awake on power even with the lid open. The display 
 - `fancurve` switches profile when you plug in or unplug. The screenshot shows Apple chosen for the battery.
   [Profiles and the curve](fans.md) explains each profile. A profile sets the temperatures, the same on every Mac;
   its speeds follow each fan's limits ([each fan's speeds](fans.md#each-fans-speeds)).
+- A Mac without a battery shows only the **Power adapter** row.
 
-**Power**, **Keep awake**, **Keep the Mac awake while it's hot** and **Energy mode** are in the panel's **Energy** tab, not in
-Settings: see [the Energy tab](menu-bar-and-panel.md#energy), [Keep the Mac awake](behaviours.md#keep-the-mac-awake),
+**Keep awake**, **Keep the Mac awake while it's hot** and **Energy mode** are in the panel's **Energy** tab, and **Power** is
+in its **Battery** tab, not in Settings: see [the Energy tab](menu-bar-and-panel.md#energy),
+[the Battery tab](menu-bar-and-panel.md#battery), [Keep the Mac awake](behaviours.md#keep-the-mac-awake),
 [the hot rule](behaviours.md#keep-the-mac-awake-while-its-hot) and [energy mode](behaviours.md#energy-mode).
 The hot rule requires more than 20% charge when a Mac with a battery runs on battery. **Energy mode**
 shows only **Power adapter** on a desktop.

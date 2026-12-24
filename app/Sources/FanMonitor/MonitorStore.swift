@@ -399,11 +399,10 @@ final class MonitorStore {
                     lidNoticeAt = trip.time
                     LidNotice.lowPower()
                 }
-                if let slept = lid.sleptAt, slept > lidNoticeAt, lid.sleptForHeat == true,
-                   (0..<900).contains(Date.now.timeIntervalSince1970 - slept) {
-                    lidNoticeAt = slept
-                    LidNotice.slept()
-                }
+            }
+            if let slept = LidNotice.sleepToTell(v2, told: lidNoticeAt, now: .now) {
+                lidNoticeAt = slept
+                LidNotice.slept(at: slept)
             }
             if LidNotice.markShutdownSeen(v2.lastShutdown, launchedAt: launchedAt, defaults: defaults) {
                 LidNotice.shutdown()

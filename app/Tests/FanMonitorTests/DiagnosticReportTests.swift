@@ -392,6 +392,18 @@ struct DiagnosticReportTests {
         #expect(full.contains(#""energy_high_power":{}"#) && !full.contains("alice"))
     }
 
+    @Test func `the times of a lid sleep reach the report as numbers only`() async throws {
+        var object = try #require(try JSONSerialization.jsonObject(with: Data(statusJSON.utf8)) as? [String: Any])
+        object["lid_awake"] = ["slept_at": 100, "woke_at": 200]
+        var status = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        var full = DiagnosticReport.text(await DiagnosticReport.gather(sources(status: status), selectedCrash: nil), description: "")
+        #expect(full.contains(#""lid_awake":{"slept_at":100,"woke_at":200}"#))
+        object["lid_awake"] = ["woke_at": "alice"]
+        status = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        full = DiagnosticReport.text(await DiagnosticReport.gather(sources(status: status), selectedCrash: nil), description: "")
+        #expect(full.contains(#""lid_awake":{}"#) && !full.contains("alice"))
+    }
+
     @Test func `the battery temperature and the lid reach the report as a number and flags only`() async throws {
         var object = try #require(try JSONSerialization.jsonObject(with: Data(statusJSON.utf8)) as? [String: Any])
         object["battery_temp"] = 31.5

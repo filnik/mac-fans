@@ -46,6 +46,51 @@ extension LidWatchdogTests {
         #expect(backend.held.system)
     }
 
+    /// What fancurve publishes after an L2 sleep for heat.
+    private func slept(at sleptAt: Double, wokeAt: Double?, closed: Bool = false) -> FancurveStatus? {
+        var lid: [String: Any] = ["enabled": true, "armed": false, "regime": closed, "level": closed ? 2 : 0,
+                                  "latched": closed, "threshold": 90, "slept_at": sleptAt, "slept_for_heat": true]
+        if let wokeAt { lid["woke_at"] = wokeAt }
+        return Samples.status(Samples.v2(["lid": ["closed": closed, "causes_sleep": true, "sleep_disabled": false],
+                                          "lid_awake": lid]))
+    }
+
+    @Test func `a night asleep for heat is told once when the lid is no longer closed`() throws {
+        let now = Samples.now, woke = now.timeIntervalSince1970 - 5, start = woke - 9 * 3600
+        let closed = try #require(slept(at: start, wokeAt: woke, closed: true)?.v2)
+        #expect(LidNotice.sleepToTell(closed, told: 0, now: now) == nil)
+        let open = try #require(slept(at: start, wokeAt: woke)?.v2)
+        #expect(LidNotice.sleepToTell(open, told: 0, now: now) == start)
+        #expect(LidNotice.sleepToTell(open, told: start, now: now) == nil)
+        #expect(LidNotice.sleepToTell(open, told: 0, now: Date(timeIntervalSince1970: woke + 899)) == start)
+        #expect(LidNotice.sleepToTell(open, told: 0, now: Date(timeIntervalSince1970: woke + 900)) == nil)
+    }
+
+    @Test func `the sleep notice says when the Mac slept and not to open a lid already open`() {
+        let time = Samples.now.timeIntervalSince1970
+        #expect(LidNotice.sleptTitle == "Put to sleep: the closed Mac got too hot")
+        #expect(LidNotice.sleptBody(at: time) == "Slept with the lid closed at \(Format.time(Samples.now)).")
+    }
+
+    @Test func `the sleep row lasts 15 minutes from the wake and shows when the sleep began`() {
+        let now = Samples.now, woke = now.timeIntervalSince1970 - 5, start = woke - 9 * 3600
+        let status = slept(at: start, wokeAt: woke)
+        var model = PanelModel.make(status: status, smc: Samples.smc(manual: false), fallbackCurve: .standard, now: now)
+        #expect(model.recentLidSleep == start && model.statusLine == .lidSlept(start))
+        model.now = Date(timeIntervalSince1970: woke + 900)
+        #expect(model.recentLidSleep == nil)
+    }
+
+    @Test func `without the wake time from an older fan service the 15 minutes count from the sleep`() throws {
+        let now = Samples.now, recent = now.timeIntervalSince1970 - 15
+        let status = try #require(slept(at: recent, wokeAt: nil)?.v2)
+        #expect(LidNotice.sleepToTell(status, told: 0, now: now) == recent)
+        #expect(status.lidAwake?.recentSleep(at: now) == recent)
+        let old = try #require(slept(at: now.timeIntervalSince1970 - 9 * 3600, wokeAt: nil)?.v2)
+        #expect(LidNotice.sleepToTell(old, told: 0, now: now) == nil)
+        #expect(old.lidAwake?.recentSleep(at: now) == nil)
+    }
+
     @Test func recoveredShutdownRequestIsNotifiedOnceAtNextLaunch() throws {
         let suite = "lid-shutdown-" + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

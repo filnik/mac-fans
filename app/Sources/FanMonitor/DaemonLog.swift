@@ -208,7 +208,7 @@ enum DaemonLog {
         ("lid awake: could not release assertion, retrying", []),
         ("lid awake: closed-lid cooling on", []),
         ("lid awake: closed-lid cooling off", []),
-        ("lid awake: L%d (%s)", ["[a-z_]{1,24}"]),
+        ("lid awake: L%d (%s)", ["[a-z0-9_]{1,24}"]),
         ("lid awake: sleep asked%s: %s", [maybe(" (Dark Wake Thermal Emergency)"), "accepted|NOT permitted|refused"]),
         ("lid awake: the sleep path failed", []),
         ("L3: /sbin/shutdown failed%s", [more]),
@@ -241,7 +241,7 @@ enum DaemonLog {
             out += NSRegularExpression.escapedPattern(for: String(rest[..<percent]))
             rest = rest[rest.index(after: percent)...]
             let conversions: [(String, String?)] = [
-                ("%", "%"), ("s", fields.first.map { "(?:\($0))" }), ("d", #"-?\d{1,7}"#), ("u", #"\d{1,7}"#), ("lld", #"-?\d{1,19}"#),
+                ("%", "%"), ("s", fields.first.map { "(?:\($0))" }), ("d", #"-?\d{1,10}"#), ("u", #"\d{1,7}"#), ("lld", #"-?\d{1,19}"#),
                 // nan and inf: a fan's limits as the SMC gives them, when they are not numbers (fancurve.c, limits_check);
                 // up to 39 digits, the largest float (3.4e38), which a wrong limit can be (10 Dec 2026)
                 (".0f", #"(?:-?\d{1,39}|-?nan|-?inf)"#),

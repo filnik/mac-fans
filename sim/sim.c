@@ -2927,6 +2927,159 @@ static void lid_shutdown_restart_fixture(int malformed) {
   }
 }
 
+static void lid_sensors(int state, int msld) { sim_clamshell = state; key_named("MSLD")->b[0] = (uint8_t)msld; }
+// Stops right after a lid_poll: the next one is almost BATT_EVERY s away.
+static void after_poll(void) { do wait_s(1); while (mono() - lid_polled > 1.5); }
+static void next_sleep_try(void) { int n = sim_sleeps; for (int i = 0; i < 40 && sim_sleeps == n; i++) wait_s(1); }
+// The CPU goes off, for slept seconds, and is back in DarkWake.
+static void cpu_off_for(double slept) { capability(40, 0); sim_slept += slept; capability(0, 0x19); }
+static void lid_arm_and_close(void) {
+  sim_temp = 60; key_named("TB1T")->value = 31.5; sim_sleep_result = kIOReturnSuccess;
+  on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+  phase4_lid(0); wait_s(5);  // the poll follows the cycles: up to 15 s after the last one
+  CHECK(!strcmp(ask("lid-awake ac 180 1"), "ok\n"));
+  wait_s(30);
+  CHECK(lid_assertion && lid_state.armed && !lid_state.level);
+  phase4_lid(1); wait_s(5);
+  CHECK(lid_assertion && lid_state.regime && !lid_state.level);
+}
+
+// The ladder across sleeps, short and aborted ones, and across a lid that opens between two polls. It starts closed in
+// the regime, enabled less than 25 s before with a lease of 180 s. 1 if test is one of these.
+static int test_lid_transitions(const char *test) {
+  if (!strcmp(test, "lease-sleep")) {
+    // the lease counts awake time: Apple menu > Sleep for an hour is not a dead app
+    on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+    sim_slept += 3600;
+    on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+    wait_s(20);
+    CHECK(!lid_state.level && lid_state.regime && lid_assertion && !sim_sleeps && lid_external());
+    // with the app gone it still ends 180 s awake after the last renewal
+    wait_s(130);
+    CHECK(!lid_state.level && lid_assertion);
+    wait_s(35);
+    CHECK(lid_state.level == LID_L2 && !strcmp(lid_state.reason, "lease_expired") && !lid_assertion && sim_sleeps > 0 && !lid_external());
+  } else if (!strcmp(test, "heat-sleep")) {
+    // Max cooling before and after a sleep is not Max cooling for 180 s
+    sim_temp = 107; wait_s(16);
+    CHECK(lid_state.level == LID_L2 && ctl.emergency && sim_sleeps > 0);
+    on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+    sim_slept += 240; sim_sleep_result = kIOReturnError;
+    on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+    wait_s(60);
+    CHECK(lid_state.level == LID_L2 && lid_state.latched && cur_act == ACT_MAX && sleep_l3_ready(&lid_sleep) && !sim_shutdowns);
+    wait_s(100);
+    CHECK(lid_state.level == LID_L2 && !sim_shutdowns);
+    wait_s(30);
+    CHECK(lid_state.level == LID_L3 && !strcmp(lid_state.reason, "max_cooling") && sim_shutdowns == 1);
+  } else if (!strcmp(test, "l1-sleep")) {
+    // ten minutes at L1 are ten minutes awake
+    key_named("TB1T")->value = 40; wait_s(25);
+    CHECK(lid_state.level == LID_L1);
+    pthread_mutex_lock(&smc_lock); lid_lease.until = 1e9; pthread_mutex_unlock(&smc_lock);  // the app stays
+    on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+    sim_slept += 900;
+    on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+    wait_s(30);
+    CHECK(lid_state.level == LID_L1 && lid_assertion && !sim_sleeps);
+    wait_s(520);
+    CHECK(lid_state.level == LID_L1);
+    wait_s(55);
+    CHECK(lid_state.level == LID_L2 && !strcmp(lid_state.reason, "l1_too_long"));
+  } else if (!strcmp(test, "bounce")) {
+    // two refusals, then the CPU really goes off: whatever the length, they no longer count
+    const double real[] = {0.328, 0.7, 5}, back[] = {0, 0.328, 0.7};
+    for (int i = 0; i < 3; i++) {
+      int before = sim_shutdowns;
+      if (i) lid_arm_and_close();
+      sim_sleep_result = kIOReturnError;
+      key_named("TB1T")->value = 46; wait_s(60);
+      CHECK(lid_state.level == LID_L2 && sleep_l3_ready(&lid_sleep) && sim_shutdowns == before);
+      next_sleep_try();
+      sim_sleep_result = kIOReturnSuccess; key_named("TB1T")->value = 56;
+      cpu_off_for(real[i]);
+      CHECK(!asleep && !sleep_l3_ready(&lid_sleep));
+      wait_s(24);  // the first new request is still being verified
+      CHECK(lid_state.level == LID_L2 && sim_shutdowns == before);
+      wait_s(20);  // and it failed too
+      CHECK(lid_state.level == LID_L3 && sim_shutdowns == before + 1);
+    }
+    // every request ends back awake in under a second, or with no sleep at all: L3 after two
+    for (int i = 0; i < 3; i++) {
+      int before = sim_shutdowns;
+      lid_arm_and_close();
+      key_named("TB1T")->value = 56;
+      next_sleep_try();
+      CHECK(lid_state.level == LID_L2);
+      cpu_off_for(back[i]); wait_s(6);
+      CHECK(lid_state.level == LID_L2 && sim_shutdowns == before);
+      for (int n = 0; n < 5 && lid_state.level == LID_L2; n++) { next_sleep_try(); cpu_off_for(back[i]); wait_s(6); }
+      CHECK(lid_state.level == LID_L3 && sim_shutdowns == before + 1);
+    }
+    // no CPU-on notice either: the 60 s timeout ends each wait, and counts the same
+    int before = sim_shutdowns;
+    lid_arm_and_close();
+    key_named("TB1T")->value = 56;
+    next_sleep_try();
+    capability(40, 0); wait_s(67);
+    CHECK(!asleep && lid_state.level == LID_L2 && sim_shutdowns == before);
+    capability(40, 0); wait_s(67);
+    CHECK(!asleep && lid_state.level == LID_L3 && sim_shutdowns == before + 1);
+  } else if (!strcmp(test, "shutdown-open")) {
+    sim_sleep_result = kIOReturnNotPermitted; key_named("TB1T")->value = 56; wait_s(35);
+    CHECK(lid_state.level == LID_L3 && sim_shutdowns == 1 && !shutdown_pid);
+    // a lid that cannot be read, or whose sources stay apart, does not stop the retries
+    lid_sensors(-1, 7); wait_s(40);
+    CHECK(lid_state.level == LID_L3 && sim_shutdowns >= 2);
+    lid_sensors(1, 1); wait_s(20);
+    int before = sim_shutdowns;
+    lid_sensors(0, 1); wait_s(70);
+    CHECK(lid_state.level == LID_L3 && sim_shutdowns > before);
+    lid_sensors(1, 1); wait_s(12);
+    // the CPU goes off, the lid opens and the wake notice is late: no helper while asleep
+    before = sim_shutdowns;
+    capability(41, 0); lid_sensors(0, 0); wait_s(40);
+    CHECK(asleep && !shutdown_pid && sim_shutdowns == before);
+    on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL); wait_s(7);
+    CHECK(!asleep && !lid_state.level && sim_shutdowns == before);
+    // awake, the lid opened after the last poll and the retry is due
+    lid_arm_and_close();
+    sim_sleep_result = kIOReturnNotPermitted; key_named("TB1T")->value = 56; wait_s(35);
+    CHECK(lid_state.level == LID_L3 && sim_shutdowns == before + 1);
+    after_poll();
+    pthread_mutex_lock(&smc_lock); lid_sensors(0, 0); shutdown_retry.next = 0; pthread_mutex_unlock(&smc_lock);
+    wait_s(3);
+    CHECK(sim_shutdowns == before + 1);
+    wait_s(10);
+    CHECK(!lid_state.level && sim_shutdowns == before + 1);
+    // the same just before L3 itself: no record, no helper, the setting stays on
+    lid_arm_and_close();
+    sim_sleep_result = kIOReturnError; sim_temp = 107; wait_s(45);
+    CHECK(lid_state.level == LID_L2 && sleep_l3_ready(&lid_sleep));
+    long long record = shutdown_time;
+    after_poll();
+    pthread_mutex_lock(&smc_lock); lid_sensors(0, 0); lid_state.maxc_since = mono() - LID_L3_MAX_S; pthread_mutex_unlock(&smc_lock);
+    wait_s(6);
+    CHECK(sim_shutdowns == before + 1 && settings.lid_awake && shutdown_time == record);
+    wait_s(8);
+    CHECK(!lid_state.level && !lid_state.latched && sim_shutdowns == before + 1);
+  } else if (!strcmp(test, "woke")) {
+    // a night at L2: a DarkWake with the lid still closed, then the morning. Both times are the latest sleep's
+    key_named("TB1T")->value = 46; wait_s(25);
+    CHECK(lid_state.level == LID_L2 && sim_sleeps == 1 && !has("\"slept_at\"") && !has("\"woke_at\""));
+    on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+    double slept = wall(); capability(42, 0); sim_slept += 3 * 3600; capability(0, 0x19);
+    double woke = wall(); wait_s(8);
+    CHECK(fabs(st_num("\"slept_at\":") - slept) < 1 && fabs(st_num("\"woke_at\":") - woke) < 1 && has("\"slept_for_heat\":true"));
+    CHECK(sim_sleeps >= 2 && dark_wake);
+    slept = wall(); capability(43, 0); sim_slept += 5 * 3600; lid_sensors(0, 0);
+    on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+    woke = wall(); wait_s(12);
+    CHECK(!lid_state.level && fabs(st_num("\"slept_at\":") - slept) < 1 && fabs(st_num("\"woke_at\":") - woke) < 1);
+  } else return 0;
+  return 1;
+}
+
 // M4 hardware for every path: the fake SMC checks Ftst invariants on each write.
 static void test_lid_phase4(pthread_t th, const char *test) {
   int previous_sleeps;
@@ -2986,10 +3139,36 @@ static void test_lid_phase4(pthread_t th, const char *test) {
     CHECK(!strcmp(ask("lid-awake ac 90 1"), "error sleep disabled\n"));
     sim_sleep_off = 0; wait_s(12);
     CHECK(lid_assertion && lid_state.armed);
+    // a stranger, then another user's Fan Monitor: neither renews nor turns it off
+    for (int i = 0; i < 2; i++) {
+      if (i) sim_peer = 502; else set_unsigned(1);
+      CHECK(!strcmp(ask("lid-awake renew 90 0"), "error permission denied\n"));
+      CHECK(!strcmp(ask("lid-awake off"), "error permission denied\n"));
+      CHECK(settings.lid_awake && lid_lease.external && lid_assertion);
+      if (i) sim_peer = 501; else set_unsigned(0);
+    }
     CHECK(!strcmp(ask("lid-awake off"), "ok\n"));
     wait_s(6);
     CHECK(!lid_assertion && !settings.lid_awake);
     term(th);
+    return;
+  }
+  if (!strcmp(test, "arm-closed")) {
+    // the lid closes, or starts to, right after a poll that read it open: nothing arms on that reading
+    for (int i = 0; i < 2; i++) {
+      after_poll(); lid_sensors(!i, 1);
+      CHECK(!strcmp(ask("lid-awake ac 90 1"), "ok\n"));
+      wait_s(4);
+      CHECK(lid_now == LID_OPEN && !lid_assertion && !sim_assertions && !lid_state.armed);
+      wait_s(20);
+      CHECK(!lid_assertion && !lid_state.armed && !lid_state.regime && !logged("assertion held"));
+      CHECK(!strcmp(ask("lid-awake off"), "ok\n"));
+      phase4_lid(0); wait_s(5);
+    }
+    CHECK(!strcmp(ask("lid-awake ac 90 1"), "ok\n")); wait_s(6);
+    CHECK(lid_assertion && lid_state.armed);
+    term(th);
+    CHECK(!sim_assertions && !ftst());
     return;
   }
   CHECK(!strcmp(ask(!strcmp(test, "lease") ? "lid-awake ac 90 1" : "lid-awake ac 180 1"), "ok\n"));
@@ -3009,12 +3188,17 @@ static void test_lid_phase4(pthread_t th, const char *test) {
   }
   phase4_lid(1);
   CHECK(lid_assertion && lid_state.regime && !lid_state.level);
+  if (test_lid_transitions(test)) {
+    term(th);
+    CHECK(!ftst() && !sim_assertions && !sim_fan_manual(0) && !sim_fan_manual(1) && !sim_order_bad);
+    return;
+  }
   if (!strcmp(test, "regime")) {
     sim_temp = 73; wait_s(55);
     CHECK(lid_assertion && ctl.c == &AGGRESSIVE && cur_act == ACT_CURVE && manual.active && quiet.active);
-    CHECK(awake_held && lid_external(mono()));
+    CHECK(awake_held && lid_external());
     CHECK(!strcmp(ask("lid-awake renew 90"), "ok\n")); wait_s(6);
-    CHECK(!awake_held && !lid_external(mono()) && lid_assertion);
+    CHECK(!awake_held && !lid_external() && lid_assertion);
     CHECK(!strcmp(ask("lid-awake renew 90 1"), "ok\n")); wait_s(6);
     CHECK(awake_held && lid_assertion);
     phase4_lid(0);
@@ -3054,9 +3238,9 @@ static void test_lid_phase4(pthread_t th, const char *test) {
     sim_battery = 1; wait_s(7); reason = "unplugged";
   } else if (!strcmp(test, "lease")) {
     sim_temp = 73; wait_s(55);
-    CHECK(awake_held && lid_external(mono()));
+    CHECK(awake_held && lid_external());
     wait_s(30); reason = "lease_expired";
-    CHECK(!lid_external(mono()) && !awake_held);
+    CHECK(!lid_external() && !awake_held);
   } else if (!strcmp(test, "console")) {
     sim_console = 502;
     CHECK(!strcmp(ask("lid-awake renew 90 1"), "error permission denied\n"));
@@ -3160,7 +3344,12 @@ static void test_dev(pthread_t th) {
   CHECK(has("\"keep_awake\":{\"enabled\":false") && !strcmp(ask("dev thresholds test"), "ok\n") && logged("dev: thresholds test") == 1);
   set_unsigned(1);
   CHECK(!strcmp(ask("dev l3 real"), "error permission denied\n") && !logged("dev: L3 runs"));
+  const char *others[] = {"dev lid ac 600", "dev sleep", "dev thresholds test", "dev sleep-refused on"};
+  for (int i = 0; i < 4; i++) CHECK(!strcmp(ask(others[i]), "error permission denied\n"));
+  CHECK(!logged("dev: lid lease") && !logged("dev: sleep asked") && logged("dev: thresholds test") == 1 && !logged("refused on purpose"));
   set_unsigned(0);
+  CHECK(!strcmp(ask("dev l3 real"), "ok\n") && logged("dev: L3 runs /sbin/shutdown for real") == 1);
+  CHECK(!strcmp(ask("dev l3 log"), "ok\n") && logged("dev: L3 only logs") == 1);
   CHECK(!strcmp(ask("dev lid ac 0"), "error bad value\n") && !strcmp(ask("dev x"), "error bad value\n"));
   sim_peer = 0; CHECK(!strcmp(ask("dev lid ac 600"), "ok\n")); sim_peer = getuid();
   wait_s(11);  // armed with the lid open: battery at 30.5 °C, under 38

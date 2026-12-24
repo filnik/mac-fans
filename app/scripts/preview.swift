@@ -878,6 +878,9 @@ enum Preview {
         shots.append(Shot(name: "lid-needs-service", model: noServiceLid, tab: .energy, preset: PanelPreset(lidDetails: true)))
         let desktop = model(desktopPower, sample, awake: KeepAwake.Snapshot(hasBattery: false))
         shots.append(Shot(name: "lid-desktop", model: desktop, tab: .energy))
+        for tab in [SettingsTab.general, .fans] {
+            shots.append(Shot(name: "settings-desktop-panel-\(tab.rawValue)", model: desktop, settings: true, settingsTab: tab))
+        }
         shots.append(Shot(name: "energy-hot-info-desktop", model: desktop, tab: .energy, preset: PanelPreset(energyInfo: true)))
         let noFans = SMCSample()
         var air = model(["fans": [], "lid": lidOpen], noFans)
@@ -1023,6 +1026,8 @@ enum Preview {
             write(render(donations, scheme), to: folder.appendingPathComponent("settings-donations-\(suffix).png"))
             for (name, runaway) in guards { whole("settings-runaway-\(name)", .processes, runaway: runaway) }
             for (name, language) in languages { whole("settings-language-\(name)", .general, language: language) }
+            // Settings on a Mac without a battery: no charger notification, and only the power adapter's profile.
+            for tab in [SettingsTab.general, .fans] { whole("settings-desktop-\(tab.rawValue)", tab, model: desktop) }
             for (name, status) in loginStates { whole("settings-login-\(name)", .general, loginItem: status) }
             // Remove at work, stopped with its reason, and done with a note: the whole About tab.
             for (name, model, service) in removalStates { whole("settings-whole-service-\(name)", .about, model: model, service: service) }

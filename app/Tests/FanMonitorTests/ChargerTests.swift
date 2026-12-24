@@ -111,6 +111,13 @@ struct ChargerParseTests {
         #expect(Charger.parse(fixture(["ExternalConnected": NSNull()])) == .unavailable)
     }
 
+    @Test func `unplugged the power in is always 0 so a leftover one does not add to the load`() {
+        let telemetry: [String: Any] = ["SystemPowerIn": 22000, "BatteryPower": -12000]
+        let read = Charger.parse(fixture(["ExternalConnected": false, "PowerTelemetryData": telemetry]))
+        guard case .reading(let value) = read else { Issue.record("no reading"); return }
+        #expect(value.powerIn == 0 && value.load == 12 && value.battery == -12)
+    }
+
     @Test func `a draining battery is negative whether it comes signed or as an unsigned word`() {
         for raw: Any in [-15000, Int64(-15000), NSNumber(value: UInt32(bitPattern: -15000)), NSNumber(value: UInt64(bitPattern: -15000))] {
             let telemetry: [String: Any] = ["SystemPowerIn": 30000, "SystemLoad": 45000, "BatteryPower": raw]
@@ -305,15 +312,19 @@ struct ChargerTrackerTests {
             _ = tracker.add(reading(load: Double(index % 50)), at: start.addingTimeInterval(Double(index) * 0.1))
         }
         #expect(tracker.peaks.count == Charger.Tracker.peakCap)
-        #expect(tracker.samples.count <= Charger.Tracker.sampleCap)
+        #expect(tracker.samples.count == Charger.Tracker.sampleCap)
         // The oldest were dropped, the newest kept.
         let last = Double(Charger.Tracker.peakCap * 3 - 1) * 0.1
         #expect(tracker.peaks.last?.time == start.addingTimeInterval(last))
+        #expect(tracker.samples.last?.time == start.addingTimeInterval(last))
+        let oldestSample = Double(Charger.Tracker.peakCap * 3 - Charger.Tracker.sampleCap) * 0.1
+        #expect(tracker.samples.first?.time == start.addingTimeInterval(oldestSample))
         #expect(tracker.peaks.first.map { $0.time > start.addingTimeInterval(last - Double(Charger.Tracker.peakCap) * 0.1 - 0.01) } == true)
         // And by time: a day of 30 s readings keeps 10 minutes.
         let day = TrackerBox()
         for index in 0..<2880 { _ = day.add(reading(), at: start.addingTimeInterval(Double(index) * 30)) }
-        #expect(day.peaks.count == 20 && day.samples.count <= 2)
+        #expect(day.peaks.count == 20)
+        #expect(day.samples.map(\.time) == [2878, 2879].map { start.addingTimeInterval(Double($0) * 30) })
     }
 }
 

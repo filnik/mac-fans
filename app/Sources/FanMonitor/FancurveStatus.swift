@@ -420,7 +420,14 @@ struct StatusV2: Decodable, Sendable, Equatable {
         var trip: LidTrip?
         var blocked: String?
         var sleptAt: Double?
+        /// When the wake that ended that sleep came; an older fancurve sends none.
+        var wokeAt: Double?
         var sleptForHeat: Bool?
+
+        /// `sleptAt`, the time to show, while the Mac woke from that sleep less than 15 minutes ago.
+        func recentSleep(at now: Date) -> Double? {
+            sleptAt.flatMap { (0..<900).contains(now.timeIntervalSince1970 - (wokeAt ?? $0)) ? $0 : nil }
+        }
     }
 
     struct LidTrip: Decodable, Sendable, Equatable {

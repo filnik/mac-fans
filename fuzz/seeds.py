@@ -36,6 +36,10 @@ def exchange(who, clients, line): return ask(who, clients, line) + answer(who) +
 SEEDS = {
     # before the challenge existed (5 Dec): the app ones now answer it
     "app-purge-power": connect(APP) + exchange(0, 1, "purge-power-history\n"),
+    "app-lid-renew": connect(APP) + exchange(0, 1, "lid-awake renew 90 1\n"),
+    "app-dev-sleep": connect(APP) + exchange(0, 1, "dev sleep\n"),
+    "app-dev-thresholds": connect(APP) + exchange(0, 1, "dev thresholds test\n"),
+    "app-dev-sleep-refused": connect(APP) + exchange(0, 1, "dev sleep-refused on\n"),
     "stranger-purge-power": connect(STRANGER) + exchange(0, 1, "purge-power-history\n"),
     "root-auto": connect(ROOT) + send(0, "auto\n") + run() + run() + reads(0, 1) + run(),
     "stranger-auto": connect(STRANGER) + send(0, "auto\n") + run() + reads(0, 1) + run(),

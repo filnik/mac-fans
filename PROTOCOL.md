@@ -537,11 +537,13 @@ used to count as the power adapter, and a Mac at 10 % was kept awake): `power_so
 an open lid, SleepDisabled clear and valid readings below 80 °C for the chip and its moving average and 38 °C for
 the battery. Then fancurve holds a root-owned `PreventSystemSleep` assertion called
 "fancurve: awake with the lid closed". Once armed, it prevents idle sleep on AC even with the lid open.
-The display can still turn off. The lease and assertion ID are process-local. macOS releases the assertion
+The display can still turn off. The lease counts seconds awake: time asleep does not use it up, since an app that
+slept with the Mac could not renew it. The lease and assertion ID are process-local. macOS releases the assertion
 on daemon exit or death. The daemon drops it on stop after handing back the fans, at L2, or whenever arming becomes
 invalid with the lid open. After startup, a fresh lease and an open lid are required to arm again.
 
-The lid, SleepDisabled, console UID and battery temperature are sampled every 10 s. The console name and UID are
+The lid, SleepDisabled, console UID and battery temperature are sampled every 10 s. The lid is also read right before
+the assertion is taken: unless it is certainly open, nothing is armed. The console name and UID are
 never logged. The app supplies the external display bit on each lease renewal, using its online screens and each
 screen's built-in status. Missing, expired or non-console information counts as no display. The provisional
 registry reading is diagnostic only. At closed-lid operation manual and Quiet Fans are suspended, Apple and
@@ -556,16 +558,23 @@ Moderate run the Aggressive curve, and the hot rule is released when the live le
   with the chip average at or above 85 °C for 300 s, or ten minutes at L1. A lost reading, unplugging power,
   lease expiry, console change, turning the setting off or SleepDisabled appearing also trips it.
   It asks for sleep with `IOPMSleepSystem`, retries after 15 s if the sleep was unconfirmed, and requests
-  `Dark Wake Thermal Emergency` after 90 s for thermal trips. A measured sleep clears the attempt. A wake with
-  the lid still closed starts a new attempt. The latch clears when the lid opens. Fan handback uses the normal
+  `Dark Wake Thermal Emergency` after 90 s for thermal trips. A sleep of 1 s or more clears the attempt. A wake with
+  the lid still closed starts a new attempt. When the CPU is back sooner, or the announced sleep never came, the
+  attempt goes on: failures from before it no longer count, and it counts as one itself, so a Mac that keeps
+  coming back at once still reaches L3. The latch clears when the lid opens. Fan handback uses the normal
   sleep notices, with the same Ftst retry budget and fallback.
 - L3 needs two failed sleep attempts in 90 s or a NotPermitted result, and battery ≥ 55 °C, battery ≥ 50 °C and
   rising, or 180 s of Max cooling. Each battery temperature threshold uses two readings, 10 s apart.
+  L3 waits while a fresh lid reading says open, or while the two sources differ on a lid last read closed.
   Before starting `/sbin/shutdown -h now` the daemon clears the lease, saves `lid_awake=0` and replaces
   `/var/db/fancurve/last-shutdown`. While L3 still holds and the Mac is awake, the daemon starts another
-  helper no sooner than 30 s after the previous attempt, with at most one child at a time. It
+  helper no sooner than 30 s after the previous attempt, with at most one child at a time. No helper starts while
+  the Mac is asleep or waiting for an announced sleep, and the same fresh lid reading comes before each one. It
   rate-limits repeated log lines to one per hour per outcome. The app shows the shutdown request once after login.
   Only an explicit enable turns the setting back on.
+- The durations that trip a level are time awake. After a sleep of 1 s or more those conditions start over (average,
+  fan speed, spikes, battery readings and Max cooling), and L1's ten minutes go on from where they were. Level and
+  latch stay.
 - The watchdog releases the app's own Keep awake assertions while the fan service is stale or unreachable, a lease
   is refused, or L2/L3 has tripped. It preserves the user's Keep awake choice.
 
@@ -591,7 +600,7 @@ It adds `dev` commands, from root or the trusted app only, answered `ok` or `err
 
 | Command | Effect |
 |---------|--------|
-| `dev lid ac <seconds>` | the lid lease, as the app will ask for it (1 to 86400). It counts while someone is at the console and the sender is root or that user |
+| `dev lid ac <seconds>` | the lid lease in seconds awake, as the app will ask for it (1 to 86400). It counts while someone is at the console and the sender is root or that user |
 | `dev lid ac off` | ends the lease |
 | `dev sleep` / `dev sleep emergency` | the verified sleep now, plain or at once with the thermal reason |
 | `dev thresholds test` / `normal` | R6's low limits (L1 battery 30 °C; L2 battery 31 °C or average 60 °C; L3 battery 32 °C), or the normal limits and the configured L2 threshold |
@@ -644,7 +653,7 @@ release or install script passes `DEV_PROBES`. The release daemon answers a well
 | `keep-awake on` / `keep-awake off` | the setting (saved) | `ok`, or `error cannot save settings` (nothing changes) |
 | `quiet <seconds>` / `quiet off` | starts or renews quiet for 30–600 seconds / ends it (see Quiet during calls); not saved | `ok`, also when there was nothing to end; `error bad value` outside 30–600 |
 | `energy-mode ac <n>` / `energy-mode battery <n>` / `energy-mode all <n>` | queues a user choice, 0 Automatic, 1 Low Power, 2 High Power (not on a Mac without it) | `ok pending`, `error unknown power source`, `error bad value`, `error no powermode`, `error no high power` or `error cannot save settings` |
-| `lid-awake ac <30..180> [0\|1]` | enables and saves **Stay awake on power**, and supplies a lease in seconds. The optional fourth word reports an online external display (1) or none (0, also the default) | `ok`, `error sleep disabled`, `error lid latched`, or `error cannot save settings` |
+| `lid-awake ac <30..180> [0\|1]` | enables and saves **Stay awake on power**, and supplies a lease in seconds awake. The optional fourth word reports an online external display (1) or none (0, also the default) | `ok`, `error sleep disabled`, `error lid latched`, or `error cannot save settings` |
 | `lid-awake renew <30..180> [0\|1]` | renews the console user's lease and display observation without changing the saved setting. Fan Monitor sends it every 30 s for 90 s while the setting can arm or is armed | `ok` or `error lid off` |
 | `lid-awake off` | disables the setting, saves it and ends the lease | `ok` or `error cannot save settings` |
 | `lid-trip 80\|85\|90` | sets and saves the L2 chip-average threshold in °C | `ok` or `error cannot save settings` |
@@ -864,8 +873,10 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
 
 - `lid_awake` (optional, fan-equipped notebooks): `enabled`, `armed`, `regime`, `level` (0–3), `latched`,
   `threshold` (°C), `trip` (`{ "reason": "<code>", "time": <unix seconds> }` or null) and `blocked` (`sleep_disabled`,
-  `battery_reading`, `assertion_failed` or null). Optional `slept_at` and `slept_for_heat` describe the latest
-  confirmed L2 sleep in this daemon run. Overview shows that time for 15 minutes.
+  `battery_reading`, `assertion_failed` or null). Optional `slept_at`, `woke_at` and `slept_for_heat` describe the
+  latest confirmed L2 sleep in this daemon run: when it began, when the wake that ended it came (Unix seconds, a
+  DarkWake included) and whether it was for heat. An older daemon sends no `woke_at`. Overview and the notification
+  count 15 minutes from `woke_at` (from `slept_at` when an older daemon doesn't send it).
 - `last_shutdown` (optional): `{ "time": <unix seconds>, "reason": "<code>" }` from the last durable L3 record.
   It records the request, regardless of whether macOS completed the shutdown.
 - Fan control's `reason: "lid"` is the maximum requested by the closed-lid ladder, separate from Max cooling.

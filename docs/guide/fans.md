@@ -27,7 +27,7 @@ speed only under heavy, sustained load.
 
 There is one profile for the power adapter and one for the battery, and the active one follows the power source.
 The **Profile** menu on **Overview** changes the one for the power source in use; **Settings › Fans › Profile by
-power source** sets both. A profile changes the fans only: the [energy mode](behaviours.md#energy-mode) is set apart.
+power source** sets both (a Mac without a battery has only the power adapter's). A profile changes the fans only: the [energy mode](behaviours.md#energy-mode) is set apart.
 
 With **Apple**, `fancurve` leaves the fans to macOS while the Mac is awake, with two exceptions that hold with every
 profile: **Max cooling** and sensors that stop answering (below). In Power Nap the fans follow Moderate with all its

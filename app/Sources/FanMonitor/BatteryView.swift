@@ -113,7 +113,7 @@ struct BatteryView: View {
 
     private func batteryReading(_ point: PowerHistorySeries.Point?) -> some View {
         let level = point?.record.percent.map(percent) ?? "—"
-        let watts = point?.record.battery.map(Charger.Words.signed) ?? "—"
+        let watts = point?.battery.map(Charger.Words.signed) ?? "—"
         return reading(String(localized: "Battery"), value: level + " · " + watts, line: batteryFocus ? t.fg2 : nil)
     }
 

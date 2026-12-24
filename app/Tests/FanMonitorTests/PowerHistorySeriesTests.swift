@@ -28,6 +28,16 @@ struct PowerHistorySeriesTests {
         #expect(chart.latestIndex == 1)
     }
 
+    @Test func `plugged in only a loss past the drain threshold drains and a smaller one counts as 0 W`() {
+        #expect(Charger.Tracker.drain == -1)
+        let chart = series([
+            sample(0, 50, battery: -0.2), sample(1, 50, battery: -1.5), sample(2, 50, battery: Charger.Tracker.drain),
+            sample(3, 100, battery: -0.2), sample(4, 50, battery: -0.2, pluggedIn: false)
+        ])
+        #expect(chart.points.map(\.source) == [.paused, .draining, .paused, .pluggedIn, .battery])
+        #expect(chart.points.map(\.battery) == [0, -1.5, 0, 0, -0.2])
+    }
+
     @Test func `the aligned readout breaks during sleep and for unreadable minutes`() {
         let before = sample(0, 86), after = sample(4, 80)
         let chart = series(

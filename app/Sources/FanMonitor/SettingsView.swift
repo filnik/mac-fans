@@ -17,7 +17,7 @@ struct SettingsView: View, SettingsRows {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            ForEach(tab.sections, id: \.self) { item in
+            ForEach(tab.sections.filter(model.shows), id: \.self) { item in
                 switch item {
                 case .openAtLogin: openAtLoginSection
                 case .language: languageSection
@@ -37,24 +37,23 @@ struct SettingsView: View, SettingsRows {
 
     private var profilesSection: some View {
         section("Profile by power source") {
-            row(height: 40) {
-                Image(systemName: "powerplug").font(.system(size: 12)).foregroundStyle(t.fg2).frame(width: 16)
-                Text("Power adapter").font(.ui(13)).foregroundStyle(t.fg)
-                Spacer(minLength: 0)
-                ProfileMenu(selected: model.ac, t: t, disabled: disabled) { actions.setProfile(.ac, $0) }
+            ForEach(model.profileSources, id: \.self) { source in
+                let adapter = source == .ac
+                if !adapter { t.sep.frame(height: 0.5).padding(.leading, 38) }
+                row(height: 40) {
+                    Image(systemName: adapter ? "powerplug" : "battery.50percent").font(.system(size: 12)).foregroundStyle(t.fg2)
+                        .frame(width: 16)
+                    Text(adapter ? "Power adapter" : "Battery").font(.ui(13)).foregroundStyle(t.fg)
+                    Spacer(minLength: 0)
+                    ProfileMenu(selected: adapter ? model.ac : model.battery, t: t, disabled: disabled) {
+                        actions.setProfile(source, $0)
+                    }
+                }
+                .padding(.trailing, -2)
             }
-            .padding(.trailing, -2)
-            t.sep.frame(height: 0.5).padding(.leading, 38)
-            row(height: 40) {
-                Image(systemName: "battery.50percent").font(.system(size: 12)).foregroundStyle(t.fg2).frame(width: 16)
-                Text("Battery").font(.ui(13)).foregroundStyle(t.fg)
-                Spacer(minLength: 0)
-                ProfileMenu(selected: model.battery, t: t, disabled: disabled) { actions.setProfile(.battery, $0) }
-            }
-            .padding(.trailing, -2)
         } note: {
             model.link.reason
-                ?? String(localized: "fancurve switches profile when you plug in or unplug. The Profile menu in Overview changes the one for the power source in use.")
+                ?? (model.hasBattery ? String(localized: "fancurve switches profile when you plug in or unplug. The Profile menu in Overview changes the one for the power source in use.") : "")
         }
     }
 

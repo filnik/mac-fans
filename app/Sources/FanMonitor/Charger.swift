@@ -225,7 +225,7 @@ enum Charger {
         var load = watts(number(telemetry["SystemLoad"]))
         var battery = watts(number(telemetry["BatteryPower"]))
         // The charger gives what the Mac uses and what the battery takes.
-        if !pluggedIn, powerIn == nil { powerIn = 0 }
+        if !pluggedIn { powerIn = 0 }
         if powerIn == nil, let load, let battery { powerIn = load + battery }
         if load == nil, let powerIn, let battery { load = powerIn - battery }
         if battery == nil, let powerIn, let load { battery = powerIn - load }

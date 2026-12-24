@@ -212,10 +212,17 @@ enum LidNotice {
                               body: String(localized: "Open the lid to help the Mac cool."))
     }
 
-    static func slept() {
-        MaxCoolingNotice.post(title: String(localized: "Put to sleep: the closed Mac got too hot"),
-                              body: LidWords.reopen)
+    /// The sleep to tell about now. It waits for the lid to be no longer closed: one notification after a night of DarkWakes.
+    static func sleepToTell(_ v2: StatusV2, told: Double, now: Date) -> Double? {
+        guard v2.lid?.closed != true, let lid = v2.lidAwake, lid.sleptForHeat == true,
+              let slept = lid.recentSleep(at: now), slept > told else { return nil }
+        return slept
     }
+
+    static var sleptTitle: String { String(localized: "Put to sleep: the closed Mac got too hot") }
+
+    static func sleptBody(at time: Double) -> String { LidWords.slept(at: time) }
+    static func slept(at time: Double) { MaxCoolingNotice.post(title: sleptTitle, body: sleptBody(at: time)) }
 
     static func markShutdownSeen(_ request: StatusV2.LidTrip?, launchedAt: Double, defaults: UserDefaults) -> Bool {
         guard let request, request.time < launchedAt, request.time > defaults.double(forKey: shutdownKey) else { return false }

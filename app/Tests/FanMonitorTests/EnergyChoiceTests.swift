@@ -37,6 +37,18 @@ struct EnergyChoiceTests {
         #expect(laptop.energyRows.map(\.source) == [.ac, .battery])
     }
 
+    @Test func `settings on a desktop have no charger notification and only the power adapter profile`() {
+        let smc = Samples.smc(manual: false)
+        let desktop = PanelModel.make(status: Samples.status(Samples.v2()), smc: smc, fallbackCurve: .standard, now: Samples.now,
+                                      awake: KeepAwake.Snapshot(hasBattery: false)).settings
+        #expect(desktop.profileSources == [.ac])
+        #expect(SettingsTab.general.sections.filter(desktop.shows) == [.openAtLogin, .language, .calls])
+        #expect(SettingsTab.fans.sections.filter(desktop.shows) == [.profiles])
+        let laptop = PanelModel.make(status: nil, smc: smc, fallbackCurve: .standard, now: Samples.now).settings
+        #expect(laptop.profileSources == [.ac, .battery])
+        #expect(SettingsTab.general.sections.filter(laptop.shows) == SettingsTab.general.sections)
+    }
+
     @Test func `the desktop notes omit the battery clause and the low battery warning`() {
         #expect(EnergyWords.hotNote(hasBattery: false, paused: true) == "At 68 °C or more, so the fans can cool it.")
         let details = EnergyWords.hotDetails(hasBattery: false)

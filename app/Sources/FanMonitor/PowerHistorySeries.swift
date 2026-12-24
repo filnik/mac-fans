@@ -13,11 +13,15 @@ struct PowerHistorySeries: Sendable {
         var delivery: Double? { record.pluggedIn == false ? 0 : record.powerIn.map { max(0, $0) } }
         var draw: Double? { record.load.map { max(0, $0) } }
         var charge: Double? { record.percent.map(Double.init) }
+        /// Plugged in, a loss that the Power card doesn't call a drain counts as 0 W.
+        var battery: Double? {
+            record.battery.map { record.pluggedIn == true && $0 < 0 && $0 >= Charger.Tracker.drain ? 0 : $0 }
+        }
 
         var source: Source? {
             guard let pluggedIn = record.pluggedIn else { return nil }
             guard pluggedIn else { return .battery }
-            switch record.battery {
+            switch battery {
             case let watts? where watts < 0: return .draining
             case let watts? where watts > 0: return .charging
             case 0? where record.percent != 100: return .paused
