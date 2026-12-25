@@ -6,6 +6,32 @@ What changed in each release of Fan Monitor, newest first. Downloads and the ful
 Versions are 0.x while the app is young: the second number is for new behaviour, the third for fixes. The build number
 in each heading only goes up, and it is what Sparkle compares to offer an update.
 
+## 0.1.9 (build 10), 25 Dec 2026
+
+- **Keep awake**, in the new **Energy** tab: the Mac doesn't go to idle sleep for 15 minutes, 1 hour, 2 hours or
+  **Until I turn it off**. It needs no fan service, and a cup shows in the menu bar.
+- **Stay awake on power**, in **Energy › Lid closed and safeguards**, off by default: a MacBook with fans stays awake
+  on power with the lid closed, with the fans on a stronger curve. If it gets hot, Fan Monitor turns on Low Power, then
+  puts it to sleep; if it is dangerously hot and can't sleep, it shuts it down.
+- **Step in when a closed Mac gets hot** is **on by default** on MacBooks, for when another app keeps a closed Mac
+  awake with no external display. Fan Monitor asks first and, with no answer in 20 seconds, turns on Low Power; at the
+  sleep limits it puts the Mac to sleep; it shuts it down only if sleep fails and the Mac is dangerously hot. Turn it
+  off in **Energy › Lid closed and safeguards › Other apps**.
+- New **Battery** tab on Macs with a battery: **Power** shows what the Mac uses and what the charger gives, and **Power
+  history** shows up to 7 days of it.
+- When the battery drains while plugged in, a plug shows in the menu bar and, after 2 minutes, a notification says
+  **The charger isn't enough**.
+- **Keep the Mac awake while it's hot** and **Energy mode** move from Settings to the **Energy** tab, **Settings ›
+  Energy** is now **Settings › Fans**, and the **Sensors** tab is gone.
+- The fan service takes the fans back sooner: after about 10 seconds instead of 60 when a closed Mac on power is kept
+  awake in Power Nap, and right away after a very short sleep or one that never completed.
+- **Stop runaway commands** works again on macOS 27.3, where it took `git`, Node and Python for apps and stopped
+  nothing. It now also stops Python from Homebrew, python.org, Xcode and the Command Line Tools, which was protected as
+  an app.
+- **Processes** no longer opens the files of an app kept in Documents, Desktop, Downloads, a cloud folder or another
+  disk, so macOS doesn't ask for access to them. Such an app shows a letter in place of its icon.
+- On macOS 27, a second click on the menu bar item closes the panel again.
+
 ## 0.1.8 (build 9), 10 Dec 2026
 
 - Fan Monitor opens at login. Before, only the fan service started with the Mac, so after a restart nothing quieted
