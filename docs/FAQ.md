@@ -314,7 +314,8 @@ still turn off.
 ## My Mac went to sleep with the lid closed
 
 **Solution:** Open **Energy › Lid closed and safeguards**. Check **Stay awake on power**, connect power and open
-the lid until the Mac is ready to stay awake. Fan Monitor can ask for sleep if the Mac gets hot or loses a reading.
+the lid until the Mac is ready to stay awake. Fan Monitor can ask for sleep if the Mac stays hot for ten minutes in
+Low Power, gets too hot or loses a reading. Give it room to cool: a Mac that cools in Low Power stays awake.
 Sleep can also follow unplugging, Fast User Switching or the app or fan service stopping.
 
 ## Fan Monitor shut down my Mac

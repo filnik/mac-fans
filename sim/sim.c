@@ -3055,6 +3055,24 @@ static int test_lid_transitions(const char *test) {
     CHECK(lid_state.level == LID_L1);
     wait_s(55);
     CHECK(lid_state.level == LID_L2 && !strcmp(lid_state.reason, "l1_too_long"));
+  } else if (!strcmp(test, "l1-cooled")) {
+    // Low Power cooled the Mac: past the ten minutes it is still awake, at L1 and in Low Power, also across a sleep
+    pthread_mutex_lock(&smc_lock); lid_lease.until = 1e9; pthread_mutex_unlock(&smc_lock);  // the app stays
+    sim_temp = 84; wait_s(100);
+    CHECK(lid_state.level == LID_L1 && !strcmp(lid_state.reason, "average") && pm_is('1', '0') && !logged("lid awake: L1: temperatures"));
+    sim_temp = 60; wait_s(700);
+    CHECK(lid_state.level == LID_L1 && lid_state.regime && lid_assertion && !sim_sleeps && pm_is('1', '0') && has("\"level\":1,"));
+    CHECK(logged("lid awake: L1: temperatures back to normal") == 1 && lid_state.l1_hot == 0);
+    on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+    sim_slept += 900;
+    on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+    wait_s(30);
+    CHECK(lid_state.level == LID_L1 && lid_assertion && !sim_sleeps && lid_state.l1_hot < 15);
+    // the battery warms up with the chip still cool: ten minutes from there
+    key_named("TB1T")->value = 38.5; wait_s(560);
+    CHECK(lid_state.level == LID_L1 && !sim_sleeps);
+    wait_s(60);
+    CHECK(lid_state.level == LID_L2 && !strcmp(lid_state.reason, "l1_too_long") && !lid_assertion && sim_sleeps > 0);
   } else if (!strcmp(test, "bounce")) {
     // two refusals, then the CPU really goes off: whatever the length, they no longer count
     const double real[] = {0.328, 0.7, 5}, back[] = {0, 0.328, 0.7};
@@ -3241,6 +3259,32 @@ static void test_lid_phase4(pthread_t th, const char *test) {
     }
     CHECK(!strcmp(ask("lid-awake ac 90 1"), "ok\n")); wait_s(6);
     CHECK(lid_assertion && lid_state.armed);
+    term(th);
+    CHECK(!sim_assertions && !ftst());
+    return;
+  }
+  if (!strcmp(test, "arm-peak")) {
+    // armed with the lid open: readings over 80 °C do not drop the assertion, an average at 85 °C for 30 s does
+    CHECK(!strcmp(ask("lid-awake ac 180 1"), "ok\n")); wait_s(6);
+    pthread_mutex_lock(&smc_lock); lid_lease.until = 1e9; pthread_mutex_unlock(&smc_lock);  // the app stays
+    CHECK(lid_assertion && lid_state.armed);
+    for (int i = 0; i < 6; i++) { sim_temp = i % 2 ? 70 : 88; wait_s(10); CHECK(lid_assertion && lid_state.armed); }
+    sim_temp = 80; wait_s(120);
+    CHECK(cur_t > 80 && ctl.avg > 80 && ctl.avg < 85 && lid_state.armed && logged("lid awake: assertion released") == 0);
+    // closed there it stays awake, as a closed Mac that gets to that temperature by itself does
+    phase4_lid(1); wait_s(30);
+    CHECK(lid_state.regime && !lid_state.level && lid_assertion && !sim_sleeps);
+    phase4_lid(0); wait_s(5);
+    CHECK(!lid_state.regime && lid_state.armed && lid_assertion);
+    sim_temp = 90; wait_s(80);
+    CHECK(ctl.avg >= 85 && !lid_state.armed && !lid_assertion && logged("lid awake: assertion released") == 1);
+    CHECK(sim_assertions == 1 && awake_id);  // the hot rule's own
+    phase4_lid(1);
+    CHECK(!lid_state.regime && !lid_assertion);  // really hot: macOS decides
+    phase4_lid(0); sim_temp = 80; wait_s(60);
+    CHECK(ctl.avg < 85 && !lid_state.armed);
+    sim_temp = 60; wait_s(60);
+    CHECK(lid_state.armed && lid_assertion && logged("lid awake: assertion held") == 2);
     term(th);
     CHECK(!sim_assertions && !ftst());
     return;

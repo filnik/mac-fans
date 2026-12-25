@@ -187,16 +187,19 @@ a restart, choose a time, or **Turn Off** before you shut the Mac down.
 
 Open **Energy › Lid closed and safeguards**. **Sleep** follows macOS. **Stay awake on power** is available on
 MacBooks with fans and the fan service. Plug in power, open the lid and let the Mac cool before closing it.
-Once the option is ready, the Mac stays awake on power even with the lid open. The display can still
-turn off. A power bank counts as power. The Mac can sleep when the power is unplugged, your session leaves the screen, or
-Fan Monitor or its service stops. Keep the Mac on a desk where it can cool.
+Once the option is ready, the Mac stays awake on power even with the lid open, also through short peaks of heat.
+If the chip's average stays at 85 °C or more for 30 seconds (80 °C with **Sleep above** at 80 °C), the option waits
+until the Mac cools. The display can still turn off. A power bank counts as power. The Mac can sleep when the power
+is unplugged, your session leaves the screen, or Fan Monitor or its service stops. Keep the Mac on a desk where it can
+cool.
 
 While closed, the fans follow a stronger curve and Quiet Fans pauses. **By hand** stays in effect when it asks
 for more cooling than the closed-lid curve and gives way when the curve asks for more. For sustained heat,
-Fan Monitor requests Low Power. It puts the Mac to sleep if the chip reaches **Sleep above** (90 °C by default,
-or 80 or 85 °C) for a minute, or if other safeguards trip, including high battery temperature or a missing
-temperature reading. Open the lid to clear that stop. Low Power returns to its previous setting once the lid
-is open and the Mac has cooled.
+Fan Monitor requests Low Power. If that cools the Mac, it stays awake in Low Power. If the Mac stays hot for ten
+minutes, Fan Monitor puts it to sleep, and shorter spells of heat close together add up. It also puts the Mac to
+sleep if the chip reaches **Sleep above** (90 °C by default, or 80 or 85 °C) for a minute, or if other safeguards
+trip, including high battery temperature or a missing temperature reading. Open the lid to clear that stop. Low
+Power returns to its previous setting once the lid is open and the Mac has cooled.
 
 If the Mac gets dangerously hot and cannot sleep, Fan Monitor can shut it down. Save your work before leaving
 the Mac running closed. The service retries the shutdown request every 30 seconds if the Mac remains awake

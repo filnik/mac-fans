@@ -5032,30 +5032,30 @@
         }
       }
     },
-    "With Stay awake on power, Fan Monitor turns on Low Power when the closed Mac gets hot, then asks it to sleep. If it gets dangerously hot and sleep fails, it shuts down. The Mac can also sleep if the fan service or Fan Monitor stops." : {
+    "With Stay awake on power, Fan Monitor turns on Low Power when the closed Mac gets hot, then asks it to sleep if it stays hot. If it gets dangerously hot and sleep fails, it shuts down. The Mac can also sleep if the fan service or Fan Monitor stops." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mit „Wach bleiben am Netz“ aktiviert Fan Monitor „Leistung reduzieren“, wenn der zugeklappte Mac heiß wird, und fordert dann den Ruhezustand an. Wird er gefährlich heiß und der Ruhezustand schlägt fehl, schaltet er sich aus. Auch wenn der Lüfterdienst oder Fan Monitor beendet wird, kann der Mac in den Ruhezustand wechseln."
+            "value" : "Mit „Wach bleiben am Netz“ aktiviert Fan Monitor „Leistung reduzieren“, wenn der zugeklappte Mac heiß wird, und fordert den Ruhezustand an, wenn er heiß bleibt. Wird er gefährlich heiß und der Ruhezustand schlägt fehl, schaltet er sich aus. Auch wenn der Lüfterdienst oder Fan Monitor beendet wird, kann der Mac in den Ruhezustand wechseln."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "With Stay awake on power, Fan Monitor turns on Low Power when the closed Mac gets hot, then asks it to sleep. If it gets dangerously hot and sleep fails, it shuts down. The Mac can also sleep if the fan service or Fan Monitor stops."
+            "value" : "With Stay awake on power, Fan Monitor turns on Low Power when the closed Mac gets hot, then asks it to sleep if it stays hot. If it gets dangerously hot and sleep fails, it shuts down. The Mac can also sleep if the fan service or Fan Monitor stops."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Avec « Rester éveillé sur secteur », Fan Monitor active Économie d’énergie si le Mac fermé chauffe, puis demande la mise en veille. En cas de surchauffe dangereuse et d’échec de la mise en veille, le Mac s’éteint. Il peut aussi se mettre en veille si le service de ventilation ou Fan Monitor s’arrête."
+            "value" : "Avec « Rester éveillé sur secteur », Fan Monitor active Économie d’énergie si le Mac fermé chauffe, puis demande la mise en veille s’il reste chaud. En cas de surchauffe dangereuse et d’échec de la mise en veille, le Mac s’éteint. Il peut aussi se mettre en veille si le service de ventilation ou Fan Monitor s’arrête."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Con «Resta sveglio con l’alimentatore», Fan Monitor attiva il risparmio energetico se il Mac chiuso si scalda, poi chiede lo stop. Se il calore diventa pericoloso e lo stop non riesce, il Mac si spegne. Il Mac può entrare in stop anche se il servizio ventole o Fan Monitor si arresta."
+            "value" : "Con «Resta sveglio con alimentatore», Fan Monitor attiva il risparmio energetico se il Mac chiuso si scalda, poi chiede lo stop se resta caldo. Se il calore diventa pericoloso e lo stop non riesce, il Mac si spegne. Il Mac può entrare in stop anche se il servizio ventole o Fan Monitor si arresta."
           }
         }
       }
@@ -6186,7 +6186,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Stromsparmodus aktiv: Der geschlossene Mac ist heiß"
+            "value" : "„Leistung reduzieren“ aktiv: Der geschlossene Mac ist heiß"
           }
         },
         "en" : {
@@ -6198,7 +6198,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mode économie d’énergie activé : le Mac fermé chauffe"
+            "value" : "Économie d’énergie activée : le Mac fermé chauffe"
           }
         },
         "it" : {
@@ -10520,6 +10520,34 @@
         }
       }
     },
+    "The closed Mac got hot. Fan Monitor requested Low Power." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der geschlossene Mac wurde heiß. Fan Monitor hat „Leistung reduzieren“ angefordert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The closed Mac got hot. Fan Monitor requested Low Power."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le Mac fermé a chauffé. Fan Monitor a demandé Économie d’énergie."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il Mac chiuso si è scaldato. Fan Monitor ha richiesto il risparmio energetico."
+          }
+        }
+      }
+    },
     "The closed Mac got too hot and could not sleep." : {
       "localizations" : {
         "de" : {
@@ -10600,34 +10628,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Il Mac chiuso si sta scaldando"
-          }
-        }
-      }
-    },
-    "The closed Mac is hot. Fan Monitor requested Low Power." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Der geschlossene Mac ist heiß. Fan Monitor hat den Stromsparmodus angefordert."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The closed Mac is hot. Fan Monitor requested Low Power."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le Mac fermé chauffe. Fan Monitor a demandé le mode économie d’énergie."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Il Mac chiuso è caldo. Fan Monitor ha richiesto il risparmio energetico."
           }
         }
       }

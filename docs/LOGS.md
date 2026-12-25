@@ -168,6 +168,8 @@ for the menu bar app.
 - `lid awake: assertion held` and `assertion released` mark the life of the closed-lid assertion.
 - `lid awake: closed-lid cooling on` marks the effective cooling profile and suspended manual or quiet control.
 - `lid awake: L1 (average)`, `L2 (lease_expired)` and `L3 (battery)` identify each intervention and its reason.
+  `lid awake: L1: temperatures back to normal` says that the temperatures have been normal for a minute: from there
+  L1's count of hot time goes back, and the Mac stays awake.
   `lid awake: sleep asked` gives the result of the request. `sleep asked (Dark Wake Thermal Emergency)` is a request
   that macOS honors even while another app prevents sleep: the ladder uses it from the second request when the Mac is
   hot. When macOS refuses that reason, a second line without it gives the result of the plain request made right after.

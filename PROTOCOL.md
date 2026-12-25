@@ -542,6 +542,12 @@ slept with the Mac could not renew it. The lease and assertion ID are process-lo
 on daemon exit or death. The daemon drops it on stop after handing back the fans, at L2, or whenever arming becomes
 invalid with the lid open. After startup, a fresh lease and an open lid are required to arm again.
 
+Once armed, a short peak of heat with the lid open does not disarm (since 25 Dec 2026; before, any reading or average
+at 80 °C did). The chip disarms when its moving average stays at 85 °C, or at the L2 threshold when that is 80 °C,
+for 30 s in a row, and at once on two readings in a row of 100 °C or more, Max cooling, a lost reading or an average
+that is not ready. The 30 s count with the lid closed too. The battery at 38 °C and every other condition disarm at
+once. After that, and after a lid that opens at L1 or above, arming asks again for both chip values below 80 °C.
+
 The lid, SleepDisabled, console UID and battery temperature are sampled every 10 s. The lid is also read right before
 the assertion is taken: unless it is certainly open, nothing is armed. The console name and UID are
 never logged. The app supplies the external display bit on each lease renewal, using its online screens and each
@@ -556,9 +562,13 @@ and the hot rule is released when the live lease reports no external display.
   80 °C for 120 s. The prior mode is saved before a write. It returns with the lid open, the chip average below
   80 °C and battery below 38 °C, or during an orderly stop. After five minutes without a usable battery reading,
   the chip average can authorize restoration on its own.
+  L1 counts its hot time, from 0 when it begins: the seconds with the chip average at 80 °C or more or not ready, or
+  the battery at 38 °C or more. Below both, the count stands still for the first 60 s in a row and then goes back at
+  the same pace, down to 0. Ten minutes on the count trip L2 (`l1_too_long`). A Mac that has cooled stays awake at
+  L1, in Low Power, until the lid opens.
 - L2 holds maximum cooling and releases the lid assertion. It trips at the chosen chip-average threshold for
   60 s, two chip readings of 100 °C or more, Max cooling, battery temperature of 45 °C, maximum fan speed
-  with the chip average at or above 85 °C for 300 s, or ten minutes at L1. A lost reading, unplugging power,
+  with the chip average at or above 85 °C for 300 s, or ten hot minutes at L1. A lost reading, unplugging power,
   lease expiry, console change, turning the setting off or SleepDisabled appearing also trips it.
   It asks for sleep with a plain `IOPMSleepSystem` and asks again every 15 s while the sleep is unconfirmed. After a
   thermal trip every request from the second on carries the sleep reason `Dark Wake Thermal Emergency`. After any other
@@ -584,8 +594,8 @@ and the hot rule is released when the live lease reports no external display.
   rate-limits repeated log lines to one per hour per outcome. The app shows the shutdown request once after login.
   Only an explicit enable turns the setting back on.
 - The durations that trip a level are time awake. After a sleep of 1 s or more those conditions start over (average,
-  fan speed, spikes, battery readings and Max cooling), and L1's ten minutes go on from where they were. Level and
-  latch stay.
+  fan speed, spikes, battery readings, Max cooling and L1's 60 s of normal temperatures), and so do the 30 s that
+  disarm with the lid open. L1's count of hot time goes on from where it was. Level and latch stay.
 - The watchdog releases the app's own Keep awake assertions while the fan service is stale or unreachable, a lease
   is refused, or L2/L3 has tripped. It preserves the user's Keep awake choice.
 
@@ -660,7 +670,7 @@ It adds `dev` commands, from root or the trusted app only, answered `ok` or `err
 | `dev lid ac <seconds>` | the lid lease in seconds awake, as the app will ask for it (1 to 86400). It counts while someone is at the console and the sender is root or that user |
 | `dev lid ac off` | ends the lease |
 | `dev sleep` / `dev sleep emergency` | the verified sleep now, plain or at once with the thermal reason |
-| `dev thresholds test` / `normal` | Test battery limits of 30, 31 and 32 °C for both paths. Ladder L2 uses an average of 60 °C. The guard asks at 55 °C for 60 s and sleeps at 60 °C. `normal` restores the release limits and the configured ladder L2 threshold |
+| `dev thresholds test` / `normal` | Test battery limits of 30, 31 and 32 °C for both paths. Ladder L2 uses an average of 60 °C, and L1 counts as cooled below 60 and 30 °C. The guard asks at 55 °C for 60 s and sleeps at 60 °C. `normal` restores the release limits and the configured ladder L2 threshold |
 | `dev sleep-refused on` / `off` | the next three sleeps count as refused by macOS, enough to make L3 possible for the guard and for a thermal trip of the ladder, whose first request is plain and doesn't count |
 | `dev l3 log` / `real` | L3 logs `L3 would run /sbin/shutdown -h now (<reason>)` (the default) or runs it |
 

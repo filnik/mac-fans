@@ -134,18 +134,6 @@ struct EnergyView: View, SettingsRows {
         .padding(EdgeInsets(top: 8, leading: 12, bottom: 9, trailing: 8))
     }
 
-    private func menuLabel(_ text: String) -> some View {
-        HStack(spacing: 6) {
-            Text(text).font(.ui(12, .medium))
-            Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold)).opacity(0.7)
-        }
-        .foregroundStyle(t.fg)
-        .padding(.leading, 9).padding(.trailing, 6)
-        .frame(height: 24)
-        .background(t.control, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .contentShape(Rectangle())
-    }
-
     private func subRow(_ label: String, on: Bool, flip: @escaping () -> Void) -> some View {
         VStack(spacing: 0) {
             t.sep.frame(height: 0.5).padding(.leading, 28)

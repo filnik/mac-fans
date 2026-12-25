@@ -225,6 +225,7 @@ enum DaemonLog {
         ("lid awake: closed-lid cooling on", []),
         ("lid awake: closed-lid cooling off", []),
         ("lid awake: L%d (%s)", ["[a-z0-9_]{1,24}"]),
+        ("lid awake: L1: temperatures back to normal", []),
         ("lid awake: sleep asked%s: %s", [maybe(" (Dark Wake Thermal Emergency)"), "accepted|NOT permitted|refused"]),
         ("%s: sleep asked%s: %s", ["lid awake", maybe(" (Dark Wake Thermal Emergency)"), "accepted|NOT permitted|refused"]),
         ("lid awake: the sleep path failed", []),

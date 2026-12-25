@@ -657,17 +657,23 @@ enum { LID_L0, LID_L1, LID_L2, LID_L3 };
 enum { LID_ACT_NONE, LID_ACT_LOW_POWER, LID_ACT_SLEEP, LID_ACT_SHUTDOWN, LID_ACT_RESTORE };
 enum { BATT_EVERY = 10 };  // seconds between battery readings
 enum { LID_L1_AVG_S = 60, LID_L1_FAN_S = 120, LID_L2_TRIP_S = 60, LID_L2_FAN_S = 300, LID_L2_FROM_L1_S = 600, LID_L3_MAX_S = 180 };
+// How long the average at disarm_avg leaves the Mac armed; how long normal temperatures last before L1's count runs back.
+enum { LID_DISARM_S = 30, LID_L1_COOL_S = 60 };
 // °C. The battery limits are fixed, never settings; each counts on two readings BATT_EVERY s apart (BattPair).
+// disarm_avg: in the release limits, never above L1's or L2's average.
+// cool_*: under both, L1 is no longer hot (as in lid_temperatures_normal).
 typedef struct {
   float arm_chip, arm_batt, l1_avg, l1_batt, l1_fan_chip, l2_trip, l2_spike, l2_batt, l2_fan_chip, l3_batt, l3_rising;
   float guard_ask_avg, guard_sleep_avg;
+  float disarm_avg, cool_chip, cool_batt;
 } LidLimits;
 // trip: the threshold chosen for L2 (80, 85 or 90). test: owner test R6's limits ("dev thresholds test").
 LidLimits lid_limits(int trip, int test) {
-  LidLimits l = {80, 38, 85, 40, 80, (float)trip, 100, 45, 85, 55, 50, 85, 90};
+  LidLimits l = {80, 38, 85, 40, 80, (float)trip, 100, 45, 85, 55, 50, 85, 90, trip < 85 ? (float)trip : 85, 80, 38};
   if (test) {
     l.l1_batt = 30; l.l2_batt = 31; l.l2_trip = 60; l.l3_batt = 32; l.l3_rising = 32;
     l.guard_ask_avg = 55; l.guard_sleep_avg = 60;
+    l.cool_chip = 60; l.cool_batt = 30;
   }
   return l;
 }
@@ -708,10 +714,12 @@ typedef struct {
 // armed: with the lid open, everything is there to stay awake once it closes. regime: the lid closed while armed.
 // latched: L2 fired; nothing arms again until the lid opens. reason: why the last level came (an English code).
 // hot: a heat limit of L2 or Max cooling holds now, whatever tripped the ladder (sleep_heat).
+// over_since: since when the average has been at disarm_avg, the lid open or closed. l1_hot: L1's count, hot seconds up
+// and, once normal for LID_L1_COOL_S (cooled), normal seconds down; l1_last: when it was last moved.
 typedef struct {
-  int armed, regime, level, latched, spikes, hot;
+  int armed, regime, level, latched, spikes, hot, cooled;
   const char *reason;
-  double avg_since, trip_since, fans_since, fans_hot_since, maxc_since, l1_at;
+  double avg_since, trip_since, fans_since, fans_hot_since, maxc_since, over_since, normal_since, l1_hot, l1_last;
   BattPair b;
 } Lid;
 // The ladder, once per cycle: the action to take now (LID_ACT_*), only when the level changes. L1 Low Power, L2 sleep
@@ -719,14 +727,17 @@ typedef struct {
 int lid_step(Lid *s, const LidIn *in, const LidLimits *l) {
   double now = in->now;
   if (in->batt_new) batt_push(&s->b, in->batt == BATT_OK, in->batt_c);
+  double over_s = lasting(&s->over_since, in->avg_ok && in->avg >= l->disarm_avg, now);
+  s->spikes = in->chip_ok && in->chip >= l->l2_spike ? (s->spikes < 2 ? s->spikes + 1 : 2) : 0;
   if (in->lid == LID_OPEN) {
-    int was = s->level > LID_L0 || s->latched;
-    s->regime = s->latched = s->spikes = s->hot = 0; s->level = LID_L0; s->reason = NULL;
-    s->avg_since = s->trip_since = s->fans_since = s->fans_hot_since = s->maxc_since = s->l1_at = 0;
+    int was = s->level > LID_L0 || s->latched, armed = s->armed && !was;
+    s->regime = s->latched = s->hot = s->cooled = 0; s->level = LID_L0; s->reason = NULL;
+    s->avg_since = s->trip_since = s->fans_since = s->fans_hot_since = s->maxc_since = 0;
+    s->normal_since = s->l1_hot = s->l1_last = 0;
     s->armed = in->enabled && in->on_ac && in->lease && in->console && in->sleep_disabled == 0 && in->can_assert &&
                in->chip_ok && in->avg_ok && !in->sensors_failed && in->batt == BATT_OK && !in->max_cooling &&
-               in->chip < l->arm_chip && in->avg < l->arm_chip &&
-               in->batt_c < l->arm_batt;
+               in->batt_c < l->arm_batt &&
+               (armed ? s->spikes < 2 && over_s < LID_DISARM_S : in->chip < l->arm_chip && in->avg < l->arm_chip);
     return was ? LID_ACT_RESTORE : LID_ACT_NONE;
   }
   if (!s->regime && (!s->armed || in->lid == LID_UNKNOWN)) { s->armed = 0; return LID_ACT_NONE; }  // macOS decides
@@ -737,7 +748,13 @@ int lid_step(Lid *s, const LidIn *in, const LidLimits *l) {
   double fans_s = lasting(&s->fans_since, in->fans_max && in->avg_ok && in->avg >= l->l1_fan_chip, now);
   double fans_hot_s = lasting(&s->fans_hot_since, in->fans_max && in->avg_ok && in->avg >= l->l2_fan_chip, now);
   double maxc_s = lasting(&s->maxc_since, in->max_cooling, now);
-  s->spikes = in->chip_ok && in->chip >= l->l2_spike ? (s->spikes < 2 ? s->spikes + 1 : 2) : 0;
+  if (s->level == LID_L1) {
+    int normal = in->avg_ok && in->avg < l->cool_chip && in->batt == BATT_OK && in->batt_c < l->cool_batt;
+    double normal_s = lasting(&s->normal_since, normal, now), dt = now - s->l1_last;
+    s->cooled = normal_s >= LID_L1_COOL_S;
+    s->l1_hot = fmax(0, s->l1_hot + (!normal ? dt : s->cooled ? -dt : 0));
+    s->l1_last = now;
+  }
   const char *heat = in->max_cooling ? "max_cooling" : s->spikes >= 2 ? "spike" : trip_s >= LID_L2_TRIP_S ? "trip"
                      : batt_over(&s->b, l->l2_batt) ? "battery" : fans_hot_s >= LID_L2_FAN_S ? "fans_at_max" : NULL;
   s->hot = heat != NULL;
@@ -752,20 +769,20 @@ int lid_step(Lid *s, const LidIn *in, const LidLimits *l) {
   const char *r = in->lid == LID_UNKNOWN ? "lid_unknown" : lost ? "reading_lost" : !in->enabled ? "turned_off"
                   : !in->on_ac ? "unplugged" : !in->lease ? "lease_expired" : !in->console ? "console_left"
                   : in->sleep_disabled ? "sleep_disabled" : heat ? heat
-                  : s->level == LID_L1 && now - s->l1_at >= LID_L2_FROM_L1_S ? "l1_too_long" : NULL;
+                  : s->level == LID_L1 && s->l1_hot >= LID_L2_FROM_L1_S ? "l1_too_long" : NULL;
   if (r) { s->level = LID_L2; s->armed = 0; s->latched = 1; s->reason = r; return LID_ACT_SLEEP; }
   if (s->level == LID_L1) return LID_ACT_NONE;
   r = avg_s >= LID_L1_AVG_S ? "average" : batt_over(&s->b, l->l1_batt) ? "battery"
       : fans_s >= LID_L1_FAN_S ? "fans_at_max" : NULL;
   if (!r) return LID_ACT_NONE;
-  s->level = LID_L1; s->l1_at = now; s->reason = r;
+  s->level = LID_L1; s->l1_hot = 0; s->l1_last = now; s->reason = r;
   return LID_ACT_LOW_POWER;
 }
-// After slept s of sleep: nothing was observed meanwhile, so every condition starts over, and L1 counts awake time.
+// After slept s of sleep: nothing was observed meanwhile, so every condition starts over; L1's count keeps its value.
 void lid_slept(Lid *s, double slept) {
-  s->avg_since = s->trip_since = s->fans_since = s->fans_hot_since = s->maxc_since = 0;
-  s->spikes = 0; s->b = (BattPair){0};
-  if (s->l1_at > 0) s->l1_at += slept;
+  s->avg_since = s->trip_since = s->fans_since = s->fans_hot_since = s->maxc_since = s->over_since = s->normal_since = 0;
+  s->spikes = s->cooled = 0; s->b = (BattPair){0};
+  if (s->l1_last > 0) s->l1_last += slept;
 }
 // From L2 until the Mac sleeps, with the lid not known open: the fans at their maximum.
 int lid_hold_max(const Lid *s, int lid) { return s->level >= LID_L2 && lid != LID_OPEN; }
@@ -2358,6 +2375,156 @@ static int lid_run(Lid *s, LidIn *in, const LidLimits *l, double until) {
   return act;
 }
 
+// At L1 because of the average, at 75 s, with a count of 0.
+static void lid_at_l1(Lid *s, LidIn *in, const LidLimits *l) {
+  lid_closed(s, in, l); in->avg = 85;
+  assert(lid_run(s, in, l, 75) == LID_ACT_LOW_POWER && s->level == LID_L1 && s->l1_hot == 0);
+}
+// Rounds of hot s at avg and normal s at 60 °C, from L1: the time until it sleeps, or -1 when it is awake after 6 hours.
+static double lid_rounds(const LidLimits *l, float avg, double hot, double normal) {
+  Lid s; LidIn in;
+  lid_at_l1(&s, &in, l);
+  for (double from = in.now; in.now < from + 6 * 3600;) {
+    in.avg = avg; if (lid_run(&s, &in, l, in.now + hot) == LID_ACT_SLEEP) return in.now - from;
+    in.avg = 60; if (lid_run(&s, &in, l, in.now + normal) == LID_ACT_SLEEP) return in.now - from;
+  }
+  assert(s.level == LID_L1 && s.armed && !s.latched);
+  return -1;
+}
+
+// L1 leads to sleep only for the time it was hot.
+static void test_lid_cooled(void) {
+  LidLimits l = lid_limits(90, 0), t = lid_limits(90, 1);
+  Lid s; LidIn in;
+  assert(l.cool_chip == 80 && l.cool_batt == 38 && t.cool_chip <= t.l2_trip && t.cool_batt <= t.l1_batt);
+  // cooled by Low Power: awake for hours, at L1. When the heat is back, 80 °C is enough, ten minutes from there
+  lid_at_l1(&s, &in, &l); in.avg = 79.9f; in.batt_c = 37.9f;
+  assert(lid_run(&s, &in, &l, 75 + 60) == LID_ACT_NONE && !s.cooled && lid_run(&s, &in, &l, 75 + 65) == LID_ACT_NONE && s.cooled);
+  assert(lid_run(&s, &in, &l, 75 + 4 * 3600) == LID_ACT_NONE && s.level == LID_L1 && s.armed && !s.latched && s.l1_hot == 0);
+  double from = in.now;
+  in.avg = 80;
+  assert(lid_run(&s, &in, &l, from + 595) == LID_ACT_NONE && !s.cooled && lid_run(&s, &in, &l, from + 600) == LID_ACT_SLEEP);
+  assert(s.level == LID_L2 && s.latched && !strcmp(s.reason, "l1_too_long"));
+  // cooled just before the ten minutes: awake, the count still for 60 s and then back at the same pace
+  lid_at_l1(&s, &in, &l); in.avg = 84;
+  assert(lid_run(&s, &in, &l, 75 + 595) == LID_ACT_NONE && s.l1_hot == 595);
+  in.avg = 60; from = in.now;
+  assert(lid_run(&s, &in, &l, from + 60) == LID_ACT_NONE && s.l1_hot == 595);
+  assert(lid_run(&s, &in, &l, from + 160) == LID_ACT_NONE && s.l1_hot == 495);
+  assert(lid_run(&s, &in, &l, from + 700) == LID_ACT_NONE && s.l1_hot == 0);
+  // the battery alone keeps it hot, with the chip at 60 °C: at 38 °C from the start, or getting there slowly
+  lid_closed(&s, &in, &l); in.batt_c = 40;
+  assert(lid_run(&s, &in, &l, 30) == LID_ACT_LOW_POWER);
+  in.batt_c = 38;
+  assert(lid_run(&s, &in, &l, 30 + 595) == LID_ACT_NONE && lid_run(&s, &in, &l, 30 + 600) == LID_ACT_SLEEP);
+  lid_at_l1(&s, &in, &l); in.avg = 60; in.batt_c = 35; from = in.now;
+  while (in.batt_c < 38) { assert(lid_run(&s, &in, &l, in.now + 60) == LID_ACT_NONE); in.batt_c += 0.05f; }
+  assert(in.now > from + 3000 && s.l1_hot == 0);
+  from = in.now;
+  assert(lid_run(&s, &in, &l, from + 595) == LID_ACT_NONE && lid_run(&s, &in, &l, from + 600) == LID_ACT_SLEEP);
+  // dips under 80 °C too short to count as cooled never take the count back: it sleeps on the sum of the hot time
+  assert(lid_rounds(&l, 84, 30, 30) == 19 * 60 + 30 && lid_rounds(&l, 84, 60, 60) == 19 * 60);
+  // hot for most of the time: it sleeps, however long the rounds; hot for less than half: awake
+  assert(lid_rounds(&l, 84, 300, 120) == 2 * 420 + 120 && lid_rounds(&l, 84, 300, 300) == 5 * 600 + 300);
+  assert(lid_rounds(&l, 84, 540, 65) > 0 && lid_rounds(&l, 84, 120, 300) == -1);
+  // an average that is not ready is not normal: the count goes on, and the 60 s start over
+  lid_at_l1(&s, &in, &l); in.avg = 60;
+  assert(lid_run(&s, &in, &l, in.now + 100) == LID_ACT_NONE && s.cooled);
+  in.avg_ok = 0; assert(lid_run(&s, &in, &l, in.now + 10) == LID_ACT_NONE && !s.cooled && s.l1_hot == 10);
+  in.avg_ok = 1; assert(lid_run(&s, &in, &l, in.now + 60) == LID_ACT_NONE && !s.cooled && s.l1_hot == 10);
+  // cooled or not, every other trip is there: a lost reading at once, the chosen threshold in 60 s
+  Lid cooled = s; LidIn was = in;
+  in.batt = BATT_ODD; assert(lid_run(&s, &in, &l, in.now + 5) == LID_ACT_SLEEP && !strcmp(s.reason, "reading_lost") && !s.cooled);
+  s = cooled; in = was; in.avg = 90;
+  assert(lid_run(&s, &in, &l, was.now + 60) == LID_ACT_NONE && lid_run(&s, &in, &l, was.now + 65) == LID_ACT_SLEEP && !strcmp(s.reason, "trip"));
+  // a sleep in the middle: not counted, and the 60 s start over
+  lid_at_l1(&s, &in, &l); in.avg = 84; lid_run(&s, &in, &l, in.now + 300);
+  in.avg = 60; lid_run(&s, &in, &l, in.now + 100);
+  double hot = s.l1_hot;
+  assert(s.cooled && hot == 260);
+  lid_slept(&s, 3600); in.now += 3600; assert(!s.cooled);
+  assert(lid_run(&s, &in, &l, in.now + 60) == LID_ACT_NONE && s.l1_hot == hot && lid_run(&s, &in, &l, in.now + 65) == LID_ACT_NONE && s.l1_hot < hot);
+}
+
+// Armed with the lid open: only lasting heat disarms.
+static void test_lid_armed(void) {
+  LidLimits l = lid_limits(90, 0), l80 = lid_limits(80, 0);
+  Lid s; LidIn in;
+  // never above what the ladder takes for heat, and never under what arms
+  for (int trip = 80; trip <= 90; trip += 5) {
+    LidLimits x = lid_limits(trip, 0);
+    assert(x.disarm_avg <= x.l1_avg && x.disarm_avg <= x.l2_trip && x.disarm_avg >= x.arm_chip && LID_DISARM_S < LID_L1_AVG_S);
+  }
+  // 24 Dec 2026, 18:16:52 to 18:18:32: the average every 5 s, with a reading over 80 °C each time it had disarmed
+  static const float avg[] = {68.1f, 73.8f, 74.5f, 78.4f, 81.7f, 82.8f, 83.9f, 81.5f, 79.1f, 80.8f, 80.5f,
+                              82.0f, 77.7f, 74.9f, 73.1f, 74.3f, 77.5f, 77.8f, 79.7f, 79.0f, 76.7f};
+  memset(&s, 0, sizeof s); in = lid_ready(0);
+  for (size_t i = 0; i < sizeof avg / sizeof *avg; i++) {
+    in.now = 5 * (double)i; in.avg = avg[i]; in.chip = i ? avg[i] + 10 : 70;
+    assert(lid_step(&s, &in, &l) == LID_ACT_NONE && s.armed);
+  }
+  // 85 °C for 30 s disarms, not 25; then it arms again only with both under 80 °C. With Sleep above at 80, from 80
+  for (int c = 0; c < 2; c++) {
+    const LidLimits *x = c ? &l80 : &l;
+    memset(&s, 0, sizeof s); in = lid_ready(0); lid_step(&s, &in, x);
+    in.avg = c ? 79.9f : 84.9f; in.chip = 95; assert(lid_run(&s, &in, x, 3600) == LID_ACT_NONE && s.armed);
+    in.avg = c ? 80 : 85; assert(lid_run(&s, &in, x, 3600 + 30) == LID_ACT_NONE && s.armed);
+    in.avg = 79; lid_run(&s, &in, x, 3600 + 35); in.avg = 85;  // a break: the 30 s start over
+    assert(lid_run(&s, &in, x, 3600 + 65) == LID_ACT_NONE && s.armed && lid_run(&s, &in, x, 3600 + 70) == LID_ACT_NONE && !s.armed);
+    in.avg = 80; in.chip = 70; lid_run(&s, &in, x, in.now + 60); assert(!s.armed);
+    in.avg = 79; in.chip = 80; lid_run(&s, &in, x, in.now + 60); assert(!s.armed);
+    in.chip = 79; lid_run(&s, &in, x, in.now + 5); assert(s.armed);
+  }
+  // at once: everything that is not the chip's average or a single reading
+  for (int c = 0; c < 14; c++) {
+    memset(&s, 0, sizeof s); in = lid_ready(0); lid_step(&s, &in, &l);
+    assert(s.armed);
+    switch (c) {
+    case 0: in.enabled = 0; break;
+    case 1: in.on_ac = 0; break;
+    case 2: in.lease = 0; break;
+    case 3: in.console = 0; break;
+    case 4: in.sleep_disabled = 1; break;
+    case 5: in.sleep_disabled = -1; break;
+    case 6: in.can_assert = 0; break;
+    case 7: in.chip_ok = 0; break;
+    case 8: in.avg_ok = 0; break;
+    case 9: in.batt = BATT_ODD; break;
+    case 10: in.batt_c = 38; break;
+    case 11: in.max_cooling = 1; break;
+    case 12: in.sensors_failed = 1; break;
+    case 13: in.chip = 100; in.now = 5; assert(lid_step(&s, &in, &l) == LID_ACT_NONE && s.armed); break;  // the second one
+    }
+    in.now += 5; assert(lid_step(&s, &in, &l) == LID_ACT_NONE && !s.armed);
+  }
+  // one reading at 100 °C with the lid open and one with it closed are two in a row
+  memset(&s, 0, sizeof s); in = lid_ready(0); lid_step(&s, &in, &l);
+  in.chip = 100; in.now = 5; assert(lid_step(&s, &in, &l) == LID_ACT_NONE && s.armed);
+  in.lid = LID_CLOSED; in.now = 10; assert(lid_step(&s, &in, &l) == LID_ACT_SLEEP && !strcmp(s.reason, "spike"));
+  // closed after 25 s at 85 °C: L0, and the ladder's own times start at the closing
+  memset(&s, 0, sizeof s); in = lid_ready(0); lid_step(&s, &in, &l);
+  in.avg = 85; lid_run(&s, &in, &l, 25); assert(s.armed);
+  in.lid = LID_CLOSED; assert(lid_run(&s, &in, &l, 85) == LID_ACT_NONE && s.level == LID_L0 && lid_run(&s, &in, &l, 90) == LID_ACT_LOW_POWER);
+  // a lid that flaps at 85 °C cannot start the 30 s over
+  memset(&s, 0, sizeof s); in = lid_ready(0); lid_step(&s, &in, &l);
+  in.avg = 85;
+  for (int i = 0; i < 4; i++) { in.lid = i % 2 ? LID_OPEN : LID_CLOSED; lid_run(&s, &in, &l, in.now + 10); }
+  assert(in.lid == LID_OPEN && !s.armed && s.level == LID_L0);
+  // a sleep starts the 30 s over, with the average ready and at 85 °C on both sides of it
+  memset(&s, 0, sizeof s); in = lid_ready(0); lid_step(&s, &in, &l);
+  in.avg = 85; lid_run(&s, &in, &l, 25); assert(s.armed && s.over_since > 0);
+  lid_slept(&s, 3600); in.now += 3600;
+  double woke = in.now;
+  assert(lid_run(&s, &in, &l, woke + 30) == LID_ACT_NONE && s.armed && lid_run(&s, &in, &l, woke + 35) == LID_ACT_NONE && !s.armed);
+  // from L0 the lid opens at 82 °C and stays armed; from L1 not until it is cool, or a short opening would clear L1's count
+  lid_closed(&s, &in, &l); in.avg = 82; lid_run(&s, &in, &l, 60);
+  in.lid = LID_OPEN; lid_run(&s, &in, &l, 65); assert(s.armed && !s.regime);
+  lid_at_l1(&s, &in, &l); in.avg = 82; lid_run(&s, &in, &l, in.now + 300);
+  in.lid = LID_OPEN; in.now += 5; assert(lid_step(&s, &in, &l) == LID_ACT_RESTORE && !s.armed && !s.l1_hot);
+  lid_run(&s, &in, &l, in.now + 60); assert(!s.armed);
+  in.avg = 79; lid_run(&s, &in, &l, in.now + 5); assert(s.armed);
+}
+
 static void test_lid(void) {
   LidLimits l = lid_limits(90, 0), t = lid_limits(90, 1);
   Lid s; LidIn in;
@@ -2397,7 +2564,7 @@ static void test_lid(void) {
   lid_closed(&s, &in, &l); in.avg = 85;
   assert(lid_run(&s, &in, &l, 70) == LID_ACT_NONE && lid_run(&s, &in, &l, 75) == LID_ACT_LOW_POWER);
   assert(s.level == LID_L1 && !strcmp(s.reason, "average") && !lid_hold_max(&s, LID_CLOSED));
-  // L1 for ten minutes: L2, latched
+  // L1 hot for ten minutes (80 °C or more): L2, latched
   in.avg = 84;
   assert(lid_run(&s, &in, &l, 75 + 595) == LID_ACT_NONE && lid_run(&s, &in, &l, 75 + 600) == LID_ACT_SLEEP);
   assert(s.level == LID_L2 && s.latched && !strcmp(s.reason, "l1_too_long") && lid_hold_max(&s, LID_CLOSED));
@@ -2513,19 +2680,21 @@ static void test_lid(void) {
   in.sleep_asking = 0; in.lid = LID_UNKNOWN; assert(lid_run(&s, &in, &l, 300) == LID_ACT_NONE && s.level == LID_L2);
   in.lid = LID_CLOSED; assert(lid_run(&s, &in, &l, 305) == LID_ACT_SLEEP);
   in.sleep_asking = in.sleep_l3 = 0;
-  // a sleep: the timers start over and L1 keeps its awake time; level, latch, regime and reason stay
+  // a sleep: the timers start over and L1 keeps its count; level, latch, regime and reason stay. The Mac stays at 84 °C:
+  // since 25 Dec 2026 only hot time counts, and at the 60 °C it had here it would stay awake
   lid_closed(&s, &in, &l); in.avg = 85;
   assert(lid_run(&s, &in, &l, 90) == LID_ACT_LOW_POWER && s.level == LID_L1);
-  in.avg = 60; lid_run(&s, &in, &l, in.now + 100);
-  double l1_at = s.l1_at;
+  in.avg = 84; lid_run(&s, &in, &l, in.now + 100);
+  assert(s.l1_hot == 100);
   lid_slept(&s, 3600); in.now += 3600;
-  assert(s.l1_at == l1_at + 3600 && s.level == LID_L1 && s.regime && !s.latched && !strcmp(s.reason, "average"));
-  assert(lid_run(&s, &in, &l, s.l1_at + 595) == LID_ACT_NONE && lid_run(&s, &in, &l, s.l1_at + 600) == LID_ACT_SLEEP);
+  assert(s.l1_hot == 100 && s.level == LID_L1 && s.regime && !s.latched && !strcmp(s.reason, "average"));
+  double l1_woke = in.now;
+  assert(lid_run(&s, &in, &l, l1_woke + 495) == LID_ACT_NONE && lid_run(&s, &in, &l, l1_woke + 500) == LID_ACT_SLEEP);
   assert(!strcmp(s.reason, "l1_too_long"));
   lid_closed(&s, &in, &l); in.avg = 95; in.fans_max = 1;
   assert(lid_run(&s, &in, &l, in.now + 50) == LID_ACT_NONE && s.avg_since && s.trip_since && s.fans_since && s.fans_hot_since);
   lid_slept(&s, 2); in.now += 2;
-  assert(!s.avg_since && !s.trip_since && !s.fans_since && !s.fans_hot_since && !s.l1_at);
+  assert(!s.avg_since && !s.trip_since && !s.fans_since && !s.fans_hot_since && !s.over_since && !s.l1_last);
   assert(lid_run(&s, &in, &l, in.now + 60) == LID_ACT_NONE && lid_run(&s, &in, &l, in.now + 10) != LID_ACT_NONE);
   lid_closed(&s, &in, &l); in.max_cooling = 1;
   assert(lid_run(&s, &in, &l, 20) == LID_ACT_SLEEP);
@@ -4056,6 +4225,8 @@ int main(void) {
   test_quiet();
   test_awake();
   test_lid();
+  test_lid_cooled();
+  test_lid_armed();
   test_sleep_clocks();
   test_sleep_path();
   test_guard();
@@ -6000,7 +6171,7 @@ static int lid_evaluate(double now, int polled, int source, float t) {
     return LID_ACT_NONE;
 #endif
   }
-  int old_level = lid_state.level, was_regime = lid_state.regime, was_armed = lid_state.armed;
+  int old_level = lid_state.level, was_regime = lid_state.regime, was_armed = lid_state.armed, was_cooled = lid_state.cooled;
   LidIn in = {.now = now, .lid = lid_now, .enabled = enabled, .on_ac = source == 0, .lease = lease,
               .console = console_uid >= 0 && uid == console_uid && (lid_now == LID_OPEN || lid_owner == uid),
               .sleep_disabled = sleep_off, .can_assert = lid_has && nfans > 0 && !dark_wake,
@@ -6039,6 +6210,7 @@ static int lid_evaluate(double now, int polled, int source, float t) {
     lid_trip_time = wall();
     if (lid_state.level) logf_("lid awake: L%d (%s)", lid_state.level, lid_state.reason);
   }
+  if (lid_state.cooled && !was_cooled) logf_("lid awake: L1: temperatures back to normal");
   lid_blocked = blocked;
   if (action == LID_ACT_LOW_POWER) {
 #ifndef DEV_PROBES

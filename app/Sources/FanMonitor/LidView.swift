@@ -115,7 +115,7 @@ struct LidView: View, SettingsRows {
                 if let slept = model.recentLidSleep { note(LidWords.slept(at: slept), warning: true) }
                 note(String(localized: "Don’t close it in a bag or sleeve: it can’t cool there."), warning: true)
                 if !blocked {
-                    note(String(localized: "With Stay awake on power, Fan Monitor turns on Low Power when the closed Mac gets hot, then asks it to sleep. If it gets dangerously hot and sleep fails, it shuts down. The Mac can also sleep if the fan service or Fan Monitor stops."))
+                    note(String(localized: "With Stay awake on power, Fan Monitor turns on Low Power when the closed Mac gets hot, then asks it to sleep if it stays hot. If it gets dangerously hot and sleep fails, it shuts down. The Mac can also sleep if the fan service or Fan Monitor stops."))
                 }
             }
         }
@@ -148,7 +148,7 @@ struct LidView: View, SettingsRows {
         switch state?.level {
         case 3: return String(localized: "Fan Monitor asked the Mac to shut down.")
         case 2: return String(localized: "Fan Monitor asked the Mac to sleep.") + " " + LidWords.reopen
-        case 1: return String(localized: "The closed Mac is hot. Fan Monitor requested Low Power.")
+        case 1: return String(localized: "The closed Mac got hot. Fan Monitor requested Low Power.")
         default: break
         }
         if enabled && !blocked {
@@ -173,12 +173,11 @@ struct LidView: View, SettingsRows {
                 ForEach([80, 85, 90], id: \.self) { degrees in
                     Toggle("\(degrees) °C", isOn: Binding(get: { degrees == temperature }, set: { _ in actions.setLidTrip(degrees) }))
                 }
-            } label: {
-                Label("\(temperature) °C", systemImage: "chevron.up.chevron.down")
-                    .font(.ui(12, .medium)).foregroundStyle(t.fg)
-            }
-            .menuStyle(.button).menuIndicator(.hidden).fixedSize()
+            } label: { menuLabel("\(temperature) °C") }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel(Text(verbatim: "\(String(localized: "Sleep above")): \(temperature) °C"))
         }
+        .padding(.trailing, -2)
         .disabled(!canSend || !enabled || blocked)
         .opacity(canSend && enabled && !blocked ? 1 : 0.5)
     }

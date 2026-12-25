@@ -351,7 +351,8 @@ struct DaemonLogTests {
                      "sleep disabled (pmset disablesleep): not readable", "console user: present", "battery temperature: TB1T",
                      "battery temperature: NOT readable (no plausible value)", "boot session id: readable",
                      "external display with the lid closed: yes (provisional reading)",
-                     "lid awake: L2 (l1_too_long)", "lid awake: L1 (fans_at_max)", "lid awake: assertion refused (-536870212)"] {
+                     "lid awake: L2 (l1_too_long)", "lid awake: L1 (fans_at_max)", "lid awake: L1: temperatures back to normal",
+                     "lid awake: assertion refused (-536870212)"] {
             #expect(DaemonLog.isKnown("13/12 09:00:01 " + line), "\(line)")
         }
         #expect(!DaemonLog.isKnown("13/12 09:00:01 console user: alice"))
