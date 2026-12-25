@@ -146,7 +146,7 @@ struct ReportDialog: View {
                         .font(.ui(11)).foregroundStyle(t.fg2).multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                TextField(text: $description, prompt: Text("Describe what happened (optional)").foregroundStyle(t.fg3), axis: .vertical) { EmptyView() }
+                TextField(text: $description, prompt: Text("Describe what happened (optional)").foregroundStyle(t.ladderGray), axis: .vertical) { EmptyView() }
                     .textFieldStyle(.plain).font(.ui(12)).lineLimit(3...3)
                     .padding(.horizontal, 9).padding(.vertical, 7)
                     .background(t.group, in: RoundedRectangle(cornerRadius: 8, style: .continuous))

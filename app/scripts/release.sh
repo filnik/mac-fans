@@ -144,7 +144,7 @@ trap 'detach_image || true; rm -rf "$WORK"' EXIT
 # An ad-hoc signature has no team, so the hardened runtime refuses Sparkle.framework: only a weak link lets it start.
 LINK=()
 [[ $ADHOC == 0 ]] || LINK=(-Xlinker -weak_framework -Xlinker Sparkle)
-swift build -c release --arch arm64 --package-path "$PROJECT_DIR" ${LINK[@]+"${LINK[@]}"}
+swift build -c release --arch arm64 --package-path "$PROJECT_DIR" "${SWIFT_SDK[@]}" ${LINK[@]+"${LINK[@]}"}
 BINARY_DIR="$(swift build -c release --arch arm64 --package-path "$PROJECT_DIR" --show-bin-path)"
 SPARKLE_TOOLS="$PROJECT_DIR/.build/artifacts/sparkle/Sparkle/bin"
 if [[ $ADHOC == 0 ]]; then
@@ -168,6 +168,8 @@ install -m 755 "$WORK/fancurve" "$APP/Contents/MacOS/fancurve"
 mkdir -p "$APP/Contents/Library/LaunchDaemons"
 install -m 644 "$PROJECT_DIR/LaunchDaemons/$LABEL.plist" "$APP/Contents/Library/LaunchDaemons/$LABEL.plist"
 plutil -lint "$APP/Contents/Info.plist" "$APP/Contents/Library/LaunchDaemons/$LABEL.plist" >/dev/null
+
+verify_sdk "$APP/Contents/MacOS/FanMonitor" || fail "the app was not linked against the macOS $SDK_VERSION SDK"
 
 # --- Sign nested executables and bundles before the outer app --------------------------------------------------------
 sign_sparkle "$APP"

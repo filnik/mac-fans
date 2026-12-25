@@ -60,7 +60,9 @@ The release is tagged `v<version>` and its disk image is `Fan-Monitor-<version>.
 2. Builds the app (release, arm64), runs `fancurve`'s unit tests and compiles it with `install.sh`'s flags plus
    `-arch arm64 -mmacosx-version-min=14.0`.
 3. Puts `fancurve` in `Contents/MacOS` and `app/LaunchDaemons/dev.neednerd.fancurve.plist` in
-   `Contents/Library/LaunchDaemons`, where `SMAppService` looks for it.
+   `Contents/Library/LaunchDaemons`, where `SMAppService` looks for it. Before signing, it stops if the app does not
+   declare macOS 14.0 as its oldest and the build's SDK as its SDK (`verify_sdk` in `app/scripts/bundle.sh`): macOS
+   picks AppKit's and SwiftUI's behaviour by that SDK.
 4. Signs Sparkle’s Autoupdate and Updater.app, the framework, `fancurve` and the outer app with the hardened
    runtime and a secure timestamp. Checks the nested signatures and the daemon’s spawn constraint.
 5. Sends the app to Apple's notary service (`notarytool submit --wait`) and staples the ticket to it.

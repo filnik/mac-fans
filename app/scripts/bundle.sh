@@ -6,6 +6,19 @@ UPDATE_FEED=https://updates.neednerd.dev/fan-monitor/appcast.xml
 UPDATE_PUBLIC_KEY="GmHV6BlcejAzeoDD6gID7fcDywLWj4iargkbT+f3fvo="
 UPDATE_INTERVAL=21600 # SUScheduledCheckInterval, 6 h: a release reaches users the same day; Sparkle's default is 1 day
 
+# Xcode 27.2's swift build links without -isysroot, and the binary then declares MIN_MACOS as its SDK: this gives it back.
+SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
+SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+SWIFT_SDK=(-Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc "$SDK_PATH")
+
+# verify_sdk BINARY: it declares MIN_MACOS as its oldest macOS and SDK_VERSION as its SDK.
+verify_sdk() {
+  local found
+  found="$(xcrun vtool -show-build "$1" | awk '$1 == "minos" || $1 == "sdk" { print $1, $2 }')"
+  [[ "$found" == "minos $MIN_MACOS"$'\n'"sdk $SDK_VERSION" ]] ||
+    { echo "bundle.sh: $1 declares '${found//$'\n'/, }', not 'minos $MIN_MACOS, sdk $SDK_VERSION'" >&2; return 1; }
+}
+
 # The languages of the UI: the catalog's, English first (the source and the fallback).
 LANGUAGES=(en it fr de)
 CATALOG="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/Sources/FanMonitor/Localizable.xcstrings"
