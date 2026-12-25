@@ -11,7 +11,7 @@ A menu bar fan control for Apple Silicon Macs: the fans start earlier than macOS
 
 > [!NOTE]
 > Early days: tested on two Macs, 16-inch MacBook Pros with M5 Pro and M1 Pro. [Reports](#support) from other Macs
-> are welcome.
+> are welcome. Provided as is, at your own risk: see the [disclaimer](#disclaimer).
 
 ## Installation
 
@@ -120,6 +120,18 @@ after **Remove**. The service makes no network connections. Temperatures, fan sp
 history stay on your Mac.
 For calls, Fan Monitor only checks whether the microphone is in use. It never opens the microphone.
 [Details](docs/FAQ.md#what-does-fan-monitor-send-over-the-network).
+
+## Disclaimer
+
+Fan Monitor is provided "as is", without warranty of any kind, express or implied. It controls your Mac's fans and,
+depending on your settings, its energy mode, sleep and shutdown: you install and use it at your own risk and under your
+sole responsibility.
+
+To the fullest extent permitted by applicable law, the authors and contributors accept no liability for any damage
+arising from the use of the software or the inability to use it, including hardware failure, loss of data and loss of
+warranty coverage. The [MIT license](LICENSE) sets out the full terms.
+
+Fan Monitor is an independent project, neither affiliated with nor endorsed by Apple Inc.
 
 ## Support
 

@@ -357,8 +357,8 @@ turns off.
 ## macOS says Fan Monitor is damaged or can't be checked
 
 The release is signed with a Developer ID and notarized by Apple, so macOS opens it without asking. A warning means
-another copy: a test build (`Fan-Monitor-<version>-adhoc-UNSIGNED.dmg`), which opens only on the Mac that built it,
-or a broken download.
+another copy: a test build (`Fan-Monitor-<version>-adhoc-UNSIGNED.dmg`), which opens only on the Mac that built it
+and has no updater, or a broken download.
 
 **Solution:** delete that copy and download `Fan-Monitor-<version>.dmg` again from
 [GitHub Releases](https://github.com/filnik/mac-fans/releases/latest).
@@ -500,7 +500,8 @@ Report a Problem…** helps.
 What the code does to stay safe: it only ever runs the fans between their own minimum and maximum speeds; when in
 doubt it runs them faster, not slower; it gives them back to Apple before sleep, when it stops and when something
 fails, and sets them to maximum if the SMC refuses. macOS's own thermal protection keeps working regardless. It is
-free software under the MIT license, provided as is: see the [license](../LICENSE). For your warranty, ask Apple.
+free software under the MIT license, provided as is: see the [disclaimer](../README.md#disclaimer) and the
+[license](../LICENSE). For your warranty, ask Apple.
 
 **Solution:** if the fans ever look wrong, restart the Mac: macOS takes them back at boot.
 

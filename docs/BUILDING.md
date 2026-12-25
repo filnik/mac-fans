@@ -108,7 +108,7 @@ from a notarized app, so it works with a source install of `fancurve`, and chang
 names it ([above](#install-the-service-from-source)). Without `fancurve` the app still shows the fans and the sensors.
 
 `app/scripts/release.sh --adhoc` builds the bundle with `fancurve` inside and its disk image without Apple, for the
-Mac that built them: see [Releasing](RELEASE.md).
+Mac that built them; that build has no updater either: see [Releasing](RELEASE.md#a-test-build-without-apple).
 
 ## More
 

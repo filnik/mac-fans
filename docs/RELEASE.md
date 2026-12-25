@@ -101,8 +101,10 @@ repository are the documentation's, in `docs/img`, drawn by `app/scripts/readme-
 
 `scripts/release.sh --adhoc` does the same with ad-hoc signatures and without Apple, to try the bundle and the disk
 image on the Mac that built them; its image is `Fan-Monitor-<version>-adhoc-UNSIGNED.dmg`, never the release name.
-Gatekeeper rejects them anywhere else, and macOS registers a launch daemon only from a notarized app
-(`SMAppService.h`), so **Install…** needs the real build.
+This build has no updater: `Sparkle.framework` is in its bundle, but an ad-hoc signed app under the hardened runtime
+cannot load it, so the app links it weakly and starts without it. Gatekeeper rejects the app and the image anywhere
+else, and macOS registers a launch daemon only from a notarized app (`SMAppService.h`), so **Install…** needs the real
+build.
 
 ## Not on the Mac App Store
 

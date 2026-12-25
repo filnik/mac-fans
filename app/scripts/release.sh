@@ -3,8 +3,9 @@
 # signed with Developer ID, notarized and stapled. Apple Silicon only. The dmg gets that name only once Apple has
 # accepted it: a file called Fan-Monitor-<version>.dmg is always the one to publish.
 #   scripts/release.sh [--adhoc]
-#   --adhoc         ad-hoc signatures and no notarization: to try the bundle and the dmg on this Mac (macOS registers
-#                   the fan service only from the notarized app). The dmg is Fan-Monitor-<version>-adhoc-UNSIGNED.dmg
+#   --adhoc         ad-hoc signatures and no notarization: to try the bundle and the dmg on this Mac (no updater, and
+#                   macOS registers the fan service only from the notarized app). The dmg is
+#                   Fan-Monitor-<version>-adhoc-UNSIGNED.dmg
 #   SIGN_IDENTITY   which "Developer ID Application" identity of that team, if the keychain has more than one
 #   NOTARY_PROFILE  the notarytool keychain profile (default fan-monitor-notary)
 set -euo pipefail
@@ -140,7 +141,10 @@ APPLESCRIPT
 # --- Build: the app, and fancurve as install.sh builds it ------------------------------------------------------------
 WORK="$(mktemp -d)"
 trap 'detach_image || true; rm -rf "$WORK"' EXIT
-swift build -c release --arch arm64 --package-path "$PROJECT_DIR"
+# An ad-hoc signature has no team, so the hardened runtime refuses Sparkle.framework: only a weak link lets it start.
+LINK=()
+[[ $ADHOC == 0 ]] || LINK=(-Xlinker -weak_framework -Xlinker Sparkle)
+swift build -c release --arch arm64 --package-path "$PROJECT_DIR" ${LINK[@]+"${LINK[@]}"}
 BINARY_DIR="$(swift build -c release --arch arm64 --package-path "$PROJECT_DIR" --show-bin-path)"
 SPARKLE_TOOLS="$PROJECT_DIR/.build/artifacts/sparkle/Sparkle/bin"
 if [[ $ADHOC == 0 ]]; then
@@ -156,6 +160,10 @@ cc -O2 -Wall -framework IOKit -arch arm64 -mmacosx-version-min="$MIN_MACOS" -DFA
 rm -rf "$APP"
 mkdir -p "$OUT"
 make_bundle "$APP" "$BINARY_DIR/FanMonitor"
+if [[ $ADHOC == 1 ]]; then
+  otool -l "$APP/Contents/MacOS/FanMonitor" | grep -A2 LC_LOAD_WEAK_DYLIB | grep Sparkle >/dev/null ||
+    fail "Sparkle is not linked weakly: this build would not start"
+fi
 install -m 755 "$WORK/fancurve" "$APP/Contents/MacOS/fancurve"
 mkdir -p "$APP/Contents/Library/LaunchDaemons"
 install -m 644 "$PROJECT_DIR/LaunchDaemons/$LABEL.plist" "$APP/Contents/Library/LaunchDaemons/$LABEL.plist"
