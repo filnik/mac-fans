@@ -6,6 +6,15 @@ What changed in each release of Fan Monitor, newest first. Downloads and the ful
 Versions are 0.x while the app is young: the second number is for new behaviour, the third for fixes. The build number
 in each heading only goes up, and it is what Sparkle compares to offer an update.
 
+## 0.1.10 (build 11), 25 Dec 2026
+
+- An empty Settings window no longer opens when Fan Monitor starts, as it could in 0.1.9.
+- **⌘,** opens Settings while the panel is open, and **⌘H** closes the panel.
+- The names in the tab bar and in the other segmented controls keep their margins in every language. Some filled their
+  segment, such as "Panoramica" in Italian.
+- A fan at full speed no longer shows a few rpm more than its maximum: less than 1% over is the sensor's noise and shows
+  as the maximum. **Report a Problem** keeps the reading.
+
 ## 0.1.9 (build 10), 25 Dec 2026
 
 - **Keep awake**, in the new **Energy** tab: the Mac doesn't go to idle sleep for 15 minutes, 1 hour, 2 hours or
