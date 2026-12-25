@@ -53,7 +53,9 @@ jobs:
             failed=0; nomac=0
             for id in $(jq -r '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | .id' <<<"$jobs"); do
               conclusion="$(jq -r --argjson id "$id" '.jobs[] | select(.id == $id) | .conclusion' <<<"$jobs")"
-              if gh api "repos/$GH_REPO/check-runs/$id/annotations" --jq '.[].message' | grep -q "not acquired by Runner"; then
+              # Not piped into grep -q: with pipefail, gh stopped by the closed pipe would count as "no match".
+              notes="$(gh api "repos/$GH_REPO/check-runs/$id/annotations" --jq '.[].message')" || notes=""
+              if grep -q "not acquired by Runner" <<<"$notes"; then
                 nomac=$((nomac + 1))
               elif [ "$conclusion" != cancelled ]; then
                 failed=$((failed + 1))
