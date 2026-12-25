@@ -168,7 +168,10 @@ for the menu bar app.
 - `lid awake: assertion held` and `assertion released` mark the life of the closed-lid assertion.
 - `lid awake: closed-lid cooling on` marks the effective cooling profile and suspended manual or quiet control.
 - `lid awake: L1 (average)`, `L2 (lease_expired)` and `L3 (battery)` identify each intervention and its reason.
-  `lid awake: sleep asked` gives the result of the request. The thermal retry also prints its sleep reason.
+  `lid awake: sleep asked` gives the result of the request. `sleep asked (Dark Wake Thermal Emergency)` is a request
+  that macOS honors even while another app prevents sleep: the ladder uses it from the second request when the Mac is
+  hot. When macOS refuses that reason, a second line without it gives the result of the plain request made right after.
+  `accepted` means that macOS took the request, not that the Mac slept: a plain one can still be dropped.
 - `L3 runs /sbin/shutdown -h now (battery)` marks the shutdown request. A failed record, settings write or
   shutdown helper has its own line. Retries run at least 30 seconds apart while L3 holds. Repeated lines for
   attempts, spawn errors and failed exits are summarized at most once an hour. The shutdown request record is described in
@@ -177,7 +180,8 @@ for the menu bar app.
   logs the question even without the app or notification permission. `lid guard: Keep Awake selected` marks
   an accepted hold. Fixed battery limits still apply.
 - `lid guard: Low Power requested (battery)`, `sleep requested (answer)` and `shutdown requested (battery_rising)`
-  give the action and its reason. `lid guard: sleep asked` gives the result of each attempt. The guard shares
+  give the action and its reason. `lid guard: sleep asked (Dark Wake Thermal Emergency)` gives the result of each
+  attempt. The guard shares
   the L3 helper and its hourly log limit with the ladder.
 - `lid guard: power mode (ac) back to Automatic` marks restoration of the saved mode. `lid guard: closed-lid
   cooling on` and `off` show when the guard takes and releases fan control. These lines contain no peer identity.

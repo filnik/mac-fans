@@ -560,14 +560,22 @@ and the hot rule is released when the live lease reports no external display.
   60 s, two chip readings of 100 °C or more, Max cooling, battery temperature of 45 °C, maximum fan speed
   with the chip average at or above 85 °C for 300 s, or ten minutes at L1. A lost reading, unplugging power,
   lease expiry, console change, turning the setting off or SleepDisabled appearing also trips it.
-  It asks for sleep with `IOPMSleepSystem`, retries after 15 s if the sleep was unconfirmed, and requests
-  `Dark Wake Thermal Emergency` after 90 s for thermal trips. A sleep of 1 s or more clears the attempt. A wake with
+  It asks for sleep with a plain `IOPMSleepSystem` and asks again every 15 s while the sleep is unconfirmed. After a
+  thermal trip every request from the second on carries the sleep reason `Dark Wake Thermal Emergency`. After any other
+  trip the requests stay plain until a thermal limit of L2 or Max cooling is reached, and the next one carries it.
+  While another process holds `PreventSystemSleep`, macOS accepts a plain request and then drops it; one with that
+  reason goes through (macOS 27.3). When macOS refuses the reason with any error but NotPermitted, a plain request
+  follows at once and its result is used, but the two still count as one request with the thermal reason.
+  A sleep of 1 s or more clears the attempt. A wake with
   the lid still closed starts a new attempt. When the CPU is back sooner, or the announced sleep never came, the
   attempt goes on: failures from before it no longer count, and it counts as one itself, so a Mac that keeps
   coming back at once still reaches L3. The latch clears when the lid opens. Fan handback uses the normal
   sleep notices, with the same Ftst retry budget and fallback.
-- L3 needs two failed sleep attempts in 90 s or a NotPermitted result, and battery ≥ 55 °C, battery ≥ 50 °C and
-  rising, or 180 s of Max cooling. Each battery temperature threshold uses two readings, 10 s apart.
+- L3 needs two failures in 90 s of requests with the thermal reason, or a NotPermitted result of any request (sleep
+  is off for the whole Mac), and battery ≥ 55 °C, battery ≥ 50 °C and rising, or 180 s of Max cooling. A request fails
+  when macOS refuses it or the Mac is still awake 15 s later. The failure of a plain request doesn't count, while a
+  sleep that ends within a second counts whatever its request. When no request works, L3 is possible about 45 s after
+  a thermal trip, or 30 s after the guard's first request. Each battery temperature threshold uses two readings, 10 s apart.
   L3 waits while a fresh lid reading says open, or while the two sources differ on a lid last read closed.
   Before starting `/sbin/shutdown -h now` the daemon clears the lease, saves `lid_awake=0` and replaces
   `/var/db/fancurve/last-shutdown`. While L3 still holds and the Mac is awake, the daemon starts another
@@ -607,7 +615,8 @@ still uses the lid lease for its own decision.
 - The guard asks at a chip average of 85 °C for 60 s or two battery readings of at least 40 °C. With no answer,
   Low Power is requested after 20 s awake, including with notifications off or with the app closed.
 - A chip average of 90 °C, two battery readings at 45 °C, or **Let It Sleep** starts the ladder's verified sleep
-  and retry path. **Keep Awake** suppresses chip trips until the lid opens. The fixed battery limits still apply
+  and retry path. All the guard's requests, the first and the answer's included, carry the thermal reason: the guard only acts
+  when another app keeps the Mac awake, and a plain request would be dropped. **Keep Awake** suppresses chip trips until the lid opens. The fixed battery limits still apply
   at each step. An unanswered question can still be answered after Low Power. An answer closes it.
 - If sleep fails, the guard uses the ladder's L3 conditions and shutdown helper. Battery ≥ 55 °C, battery ≥ 50 °C
   and rising, or 180 s of Max cooling can qualify. Keep Awake still suppresses the Max cooling trip. SleepDisabled
@@ -652,7 +661,7 @@ It adds `dev` commands, from root or the trusted app only, answered `ok` or `err
 | `dev lid ac off` | ends the lease |
 | `dev sleep` / `dev sleep emergency` | the verified sleep now, plain or at once with the thermal reason |
 | `dev thresholds test` / `normal` | Test battery limits of 30, 31 and 32 °C for both paths. Ladder L2 uses an average of 60 °C. The guard asks at 55 °C for 60 s and sleeps at 60 °C. `normal` restores the release limits and the configured ladder L2 threshold |
-| `dev sleep-refused on` / `off` | the next two sleeps count as refused by macOS, enough to make L3 possible |
+| `dev sleep-refused on` / `off` | the next three sleeps count as refused by macOS, enough to make L3 possible for the guard and for a thermal trip of the ladder, whose first request is plain and doesn't count |
 | `dev l3 log` / `real` | L3 logs `L3 would run /sbin/shutdown -h now (<reason>)` (the default) or runs it |
 
 The ladder and guard log Low Power without writing it, request verified sleep, and write the L3 record. They run
@@ -927,7 +936,8 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
   `threshold` (°C), `trip` (`{ "reason": "<code>", "time": <unix seconds> }` or null) and `blocked` (`sleep_disabled`,
   `battery_reading`, `assertion_failed` or null). Optional `slept_at`, `woke_at` and `slept_for_heat` describe the
   latest confirmed L2 sleep in this daemon run: when it began, when the wake that ended it came (Unix seconds, a
-  DarkWake included) and whether it was for heat. An older daemon sends no `woke_at`. Overview and the notification
+  DarkWake included) and whether it was for heat, also when the Mac got hot after another trip had already asked for
+  sleep. An older daemon sends no `woke_at`. Overview and the notification
   count 15 minutes from `woke_at` (from `slept_at` when an older daemon doesn't send it).
 - `last_shutdown` (optional): `{ "time": <unix seconds>, "reason": "<code>" }` from the last durable L3 record.
   It records the request, regardless of whether macOS completed the shutdown.

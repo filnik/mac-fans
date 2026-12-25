@@ -134,8 +134,15 @@ static CFTypeRef sim_capabilities(void) { int v = sim_caps; return v < 0 ? NULL 
 // sim_sleep_off: -2 no settings, -1 not named, 0/1, 2 odd. sim_console: -1 nobody, -2 the login window, else a uid.
 // sim_ext: 0 no framebuffer, 1 an external one with a display, 2 an external port without one.
 static volatile int sim_clamshell = -1, sim_causes = -1, sim_sleep_off = -1, sim_console = 501, sim_boot_ok = 1, sim_ext;
-static volatile int sim_fb_next, sim_sleeps, sim_sleep_result = kIOReturnSuccess, sim_pm_none;
+static volatile int sim_fb_next, sim_sleeps, sim_sleep_result = kIOReturnSuccess, sim_thermal_result = kIOReturnSuccess, sim_pm_none;
 static char sim_sleep_reason[64];
+// Another app's PreventSystemSleep, as measured on macOS 27.3 (25 Dec 2026): 1, a plain request is accepted and dropped, a
+// thermal one goes through; 2, no request goes through. sim_honoured: the requests that do put the Mac to sleep (sleeps_in).
+// sim_thermal_result: an error only the thermal requests get. sim_asked, sim_asked_at: the first 63 requests, 'p' plain or 't' thermal, and when.
+static volatile int sim_prevent, sim_honoured;
+static char sim_asked[64];
+static double sim_asked_at[64];
+static double mono(void);
 static CFTypeRef sim_flag(int v) { return v < 0 ? NULL : v > 1 ? CFStringCreateWithCString(NULL, "odd", kCFStringEncodingUTF8) : CFRetain(v ? kCFBooleanTrue : kCFBooleanFalse); }
 static int sim_power_history;
 static volatile int sim_charge = 80;
@@ -205,8 +212,11 @@ static int sim_sysctlbyname(const char *name, void *out, size_t *len, void *in, 
 static IOReturn sim_sleep_system(CFDictionaryRef opt) {
   CFStringRef r = opt ? CFDictionaryGetValue(opt, CFSTR("Sleep Reason")) : NULL;
   if (!r || !CFStringGetCString(r, sim_sleep_reason, sizeof sim_sleep_reason, kCFStringEncodingUTF8)) strcpy(sim_sleep_reason, "-");
-  sim_sleeps++;
-  return sim_sleep_result;
+  int n = sim_sleeps++, thermal = !strcmp(sim_sleep_reason, "Dark Wake Thermal Emergency");
+  if (n < 63) { sim_asked[n] = thermal ? 't' : 'p'; sim_asked_at[n] = mono(); }
+  int result = thermal && sim_thermal_result != kIOReturnSuccess ? sim_thermal_result : sim_sleep_result;
+  if (result == kIOReturnSuccess && sim_prevent < (thermal ? 2 : 1)) sim_honoured++;
+  return result;
 }
 static int sim_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *at,
                      char *const argv[], char *const envp[]);
@@ -2895,11 +2905,18 @@ static void test_lid(pthread_t th) {
   CHECK(logged("sleep disabled (pmset disablesleep): yes") == 1 && has("\"sleep_disabled\":true}") && console_uid == 502 &&
         logged("battery temperature: NOT readable (no plausible value)") == 1 && !has("battery_temp"));
   // the verified sleep: plain, then with the thermal reason; refused and not permitted are told apart
-  CHECK(sleep_call(SLEEP_NORMAL) == SLEEP_ACCEPTED && sim_sleeps == 1 && !strcmp(sim_sleep_reason, "-"));
-  CHECK(sleep_call(SLEEP_THERMAL) == SLEEP_ACCEPTED && sim_sleeps == 2 && !strcmp(sim_sleep_reason, "Dark Wake Thermal Emergency"));
-  sim_sleep_result = kIOReturnNotPermitted; CHECK(sleep_call(SLEEP_NORMAL) == SLEEP_NOT_PERMITTED);
-  sim_sleep_result = kIOReturnError; CHECK(sleep_call(SLEEP_NORMAL) == SLEEP_REFUSED);
-  sim_pm_none = 1; CHECK(sleep_call(SLEEP_NORMAL) == SLEEP_REFUSED && sim_sleeps == 4);
+  int plain;
+  CHECK(sleep_call(SLEEP_NORMAL, &plain) == SLEEP_ACCEPTED && !plain && sim_sleeps == 1 && !strcmp(sim_sleep_reason, "-"));
+  CHECK(sleep_call(SLEEP_THERMAL, &plain) == SLEEP_ACCEPTED && !plain && sim_sleeps == 2 && !strcmp(sim_sleep_reason, "Dark Wake Thermal Emergency"));
+  sim_sleep_result = kIOReturnNotPermitted; CHECK(sleep_call(SLEEP_NORMAL, &plain) == SLEEP_NOT_PERMITTED);
+  sim_sleep_result = kIOReturnError; CHECK(sleep_call(SLEEP_NORMAL, &plain) == SLEEP_REFUSED);
+  sim_pm_none = 1; CHECK(sleep_call(SLEEP_NORMAL, &plain) == SLEEP_REFUSED && !plain && sim_sleeps == 4);
+  // the thermal reason refused: a plain request in the same call, and its result; not permitted, no second request
+  sim_pm_none = 0; CHECK(sleep_call(SLEEP_THERMAL, &plain) == SLEEP_REFUSED && plain && !strcmp(sim_asked, "ptpptp"));
+  sim_sleep_result = kIOReturnSuccess; sim_thermal_result = kIOReturnUnsupported;
+  CHECK(sleep_call(SLEEP_THERMAL, &plain) == SLEEP_ACCEPTED && plain && !strcmp(sim_asked, "ptpptptp"));
+  sim_thermal_result = kIOReturnNotPermitted;
+  CHECK(sleep_call(SLEEP_THERMAL, &plain) == SLEEP_NOT_PERMITTED && !plain && !strcmp(sim_asked, "ptpptptpt"));
   // L3's record: one record of L3_RECORD bytes, replaced whole, however long the reason
   char longer[400]; memset(longer, 'a', sizeof longer - 1); longer[sizeof longer - 1] = 0;
   struct stat sb;
@@ -2940,6 +2957,17 @@ static void after_poll(void) { do wait_s(1); while (mono() - lid_polled > 1.5); 
 static void next_sleep_try(void) { int n = sim_sleeps; for (int i = 0; i < 40 && sim_sleeps == n; i++) wait_s(1); }
 // The CPU goes off, for slept seconds, and is back in DarkWake.
 static void cpu_off_for(double slept) { capability(40, 0); sim_slept += slept; capability(0, 0x19); }
+// s seconds in which every request that goes through turns the CPU off, for 5 minutes: how many did.
+static int sleeps_in(int s) {
+  static int done;
+  int slept = 0;
+  for (int i = 0; i <= s; i++) {
+    if (i) wait_s(1);
+    if (sim_honoured != done) { done = sim_honoured; cpu_off_for(300); slept++; }
+  }
+  return slept;
+}
+static int within(double v, double from, double to) { return v >= from && v <= to; }
 static void lid_arm_and_close(void) {
   sim_temp = 60; key_named("TB1T")->value = 31.5; sim_sleep_result = kIOReturnSuccess;
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
@@ -2949,6 +2977,40 @@ static void lid_arm_and_close(void) {
   CHECK(lid_assertion && lid_state.armed && !lid_state.level);
   phase4_lid(1); wait_s(5);
   CHECK(lid_assertion && lid_state.regime && !lid_state.level);
+}
+
+// Another app keeps the closed Mac awake too, and the battery gets to 56 °C: tripped by it ("heat"), or by the lease long
+// before ("lease"). With "-l3" not even the thermal requests work, with "-l3-refused" macOS refuses them.
+static void test_lid_other(const char *test) {
+  int lease = !strncmp(test, "lease", 5), l3 = strstr(test, "-l3") != NULL, refused = strstr(test, "refused") != NULL;
+  sim_prevent = l3 ? 2 : 1;
+  if (refused) sim_sleep_result = kIOReturnNoMemory;
+  if (lease) {
+    pthread_mutex_lock(&smc_lock); lid_lease.until = 0; pthread_mutex_unlock(&smc_lock);
+    CHECK(!sleeps_in(100) && lid_state.level == LID_L2 && !strcmp(lid_state.reason, "lease_expired"));
+    // cool, only plain requests, and their failures do not make L3 possible
+    CHECK(sim_sleeps >= 5 && strlen(sim_asked) == strspn(sim_asked, "p") && !sleep_l3_ready(&lid_sleep));
+  }
+  int plain = lease ? sim_sleeps : 1;
+  double hot = mono();
+  key_named("TB1T")->value = 56;
+  if (l3) {
+    for (int i = 0; i < 160 && !sim_shutdowns; i++) wait_s(1);
+    plain = (int)strspn(sim_asked, "p");
+    double took = sim_shutdown_at[0] - sim_asked_at[plain];
+    CHECK(sim_shutdowns == 1 && lid_state.level == LID_L3 && !strcmp(lid_state.reason, "battery"));
+    // two thermal failures: 30 s after the first thermal request when they are dropped, 15 s when they are refused
+    CHECK(refused ? within(took, 15, 22) : within(took, 30, 37));
+    if (lease) CHECK(within(sim_asked_at[plain] - hot, 5, 40));
+    else CHECK(plain == 1 && within(sim_asked_at[1] - sim_asked_at[0], 15, 20));
+    return;
+  }
+  // it wakes with the lid closed and still hot: the new try goes the same way, and no shutdown ever
+  CHECK(sleeps_in(120) >= 2 && !sim_shutdowns && lid_state.level == LID_L2);
+  CHECK(strchr(sim_asked, 't') && sim_asked_at[strcspn(sim_asked, "t")] - hot <= 40);
+  if (!lease) CHECK(!strncmp(sim_asked, "ptpt", 4) && within(sim_asked_at[1] - sim_asked_at[0], 15, 20));
+  else CHECK((int)strcspn(sim_asked, "t") <= plain + 3 && !strcmp(lid_state.reason, "lease_expired"));
+  CHECK(lid_slept_time > 0 && has("\"slept_for_heat\":true"));
 }
 
 // The ladder across sleeps, short and aborted ones, and across a lid that opens between two polls. It starts closed in
@@ -3008,7 +3070,10 @@ static int test_lid_transitions(const char *test) {
       CHECK(!asleep && !sleep_l3_ready(&lid_sleep));
       wait_s(24);  // the first new request is still being verified
       CHECK(lid_state.level == LID_L2 && sim_shutdowns == before);
-      wait_s(20);  // and it failed too
+      // and it failed too. After a real sleep (5 s) the new try starts with a plain request, which does not count for L3
+      // (25 Dec 2026): two thermal ones must fail, 15 s more
+      wait_s(20);
+      if (real[i] >= SLEEP_BOUNCE) { CHECK(lid_state.level == LID_L2 && sim_shutdowns == before); wait_s(16); }
       CHECK(lid_state.level == LID_L3 && sim_shutdowns == before + 1);
     }
     // every request ends back awake in under a second, or with no sleep at all: L3 after two
@@ -3070,6 +3135,8 @@ static int test_lid_transitions(const char *test) {
     CHECK(sim_shutdowns == before + 1 && settings.lid_awake && shutdown_time == record);
     wait_s(8);
     CHECK(!lid_state.level && !lid_state.latched && sim_shutdowns == before + 1);
+  } else if (!strncmp(test, "other-", 6)) {
+    test_lid_other(test + 6);
   } else if (!strcmp(test, "woke")) {
     // a night at L2: a DarkWake with the lid still closed, then the morning. Both times are the latest sleep's
     key_named("TB1T")->value = 46; wait_s(25);
@@ -3394,7 +3461,7 @@ static void test_guard_fresh(const char *test) {
   lid_guard.state.acted = l3 ? GUARD_SHUTDOWN : GUARD_SLEEP;
   lid_guard.state.reason = "battery";
   lid_guard.sleeping = !retry;
-  sleep_start(&lid_sleep, 1, mono());
+  sleep_start(&lid_sleep, TRY_THERMAL, mono());
   if (retry) {
     shutdown_tick(mono());
     CHECK(sim_shutdowns == previous_shutdowns);
@@ -3450,13 +3517,50 @@ static void test_guard_other_owner(const char *test) {
   float avg = ctl.avg; ctl.avg = 95;
   if (!strcmp(test, "owner-latch")) lid_state.latched = 1;
   else if (!strcmp(test, "owner-level")) lid_state.level = LID_L1;
-  else sleep_start(&lid_sleep, 0, mono());
+  else sleep_start(&lid_sleep, TRY_PLAIN, mono());
   double first = lid_sleep.first;
   CHECK(lid_guard_evaluate(mono(), 0, 0, 95) == GUARD_NONE);
   CHECK(!lid_guard.state.acted && !lid_guard.sleeping && lid_sleep.first == first);
   lid_state.latched = 0; lid_state.level = LID_L0; sleep_went(&lid_sleep);
   ctl.avg = avg;
   pthread_mutex_unlock(&smc_lock);
+}
+
+// Another app holds PreventSystemSleep: only a thermal request puts the Mac to sleep, so the guard's first one is, at the
+// sleep average ("average"), on the answer ("answer") and at a battery of 56 °C ("battery"), where a plain one used to end
+// in a shutdown. When not even that works ("l3"), or macOS refuses every request ("l3-refused"), L3 still comes. Where only
+// the reason is refused, the plain request made right after it sleeps the Mac if nothing prevents it ("fallback"), and L3
+// comes if it is dropped ("l3-fallback").
+static void test_guard_other(const char *test) {
+  int l3 = !strncmp(test, "l3", 2), refused = !strcmp(test, "l3-refused"), fallback = strstr(test, "fallback") != NULL;
+  sim_prevent = l3 ? 2 : !fallback;
+  if (refused) sim_sleep_result = kIOReturnNoMemory;
+  if (fallback) sim_thermal_result = kIOReturnUnsupported;
+  phase4_lid(1);
+  if (!strcmp(test, "answer")) {
+    sim_temp = 84; until_guard(GUARD_ASK);
+    CHECK(!sim_sleeps && !strcmp(ask("lid-guard-answer sleep"), "ok\n"));
+  } else if (!strcmp(test, "average")) sim_temp = 91;
+  else key_named("TB1T")->value = 56;
+  until_guard(GUARD_SLEEP);
+  if (l3) {
+    until_guard(GUARD_SHUTDOWN); wait_s(1);
+    double took = sim_shutdown_at[0] - sim_asked_at[0];
+    CHECK(sim_shutdowns == 1 && !strcmp(shutdown_reason, "battery") && logged("lid guard: the sleep path failed") == 1);
+    CHECK(!strcmp(sim_asked, refused ? "tptp" : fallback ? "tptptp" : "ttt"));
+    CHECK(refused ? within(took, 15, 28) : within(took, 30, 43));  // the first cycle also waits for the Ftst unlock
+    return;
+  }
+  CHECK(sleeps_in(2) == 1 && sim_sleeps == 1 + fallback && lid_guard.last.action == GUARD_SLEEP && lid_guard.last.woke_at > 0);
+  CHECK(!strcmp(lid_guard.last.reason, fallback ? "battery" : test) && !lid_guard.state.acted);
+  if (fallback) {
+    CHECK(sleeps_in(120) >= 2 && !sim_shutdowns && !strncmp(sim_asked, "tptptp", 6) && !logged("the sleep path failed"));
+    CHECK(logged("lid guard: sleep asked (Dark Wake Thermal Emergency): refused") == sim_sleeps / 2 &&
+          logged("lid guard: sleep asked: accepted") == sim_sleeps / 2 && !logged("Emergency): accepted"));
+    return;
+  }
+  if (!strcmp(test, "battery")) CHECK(sleeps_in(120) >= 2);  // still closed and hot after each wake
+  CHECK(!sim_shutdowns && sim_asked[0] == 't' && strlen(sim_asked) == strspn(sim_asked, "t"));
 }
 
 static void test_guard_review(const char *test) {
@@ -3575,6 +3679,8 @@ static void test_lid_guard(pthread_t th, const char *test) {
   CHECK(settings.lid_guard && has("\"lid_guard\":{\"enabled\":true,\"state\":\"idle\""));
   if (!strncmp(test, "review-", 7)) {
     test_guard_review(test + 7);
+  } else if (!strncmp(test, "other-", 6)) {
+    test_guard_other(test + 6);
   } else if (!strcmp(test, "reboot")) {
     CHECK(settings.lid_awake && shutdown_time > 0 && !strcmp(shutdown_reason, "battery"));
     CHECK(settings.lid_guard_saved[0] == 0 && pm_is('1', '0') && !sim_sleeps && !sim_shutdowns && !lid_assertion);
@@ -3749,8 +3855,8 @@ static void test_lid_guard(pthread_t th, const char *test) {
 #ifdef DEV_PROBES
 // The dev build ("dev", built with -DDEV_PROBES): never an SMC write; the dev commands from root and the trusted app only;
 // the ladder on the readings with R6's limits: L1 logged, L2 asks for the sleep, which goes through; the Mac wakes with
-// the lid still closed and hot: a new try at once (none came before the fix), refused twice on purpose, so L3 writes its
-// line and record; later the thermal reason. In the regime the guard stays out; with no lease it takes over.
+// the lid still closed and hot: a new try at once (none came before the fix), refused on purpose, one plain and two
+// thermal requests (the plain one does not count for L3: 25 Dec 2026), so L3 writes its line and record. In the regime the guard stays out; with no lease it takes over.
 static void test_dev(pthread_t th) {
   wait_s(12);
   CHECK(has("\"keep_awake\":{\"enabled\":false") && !strcmp(ask("dev thresholds test"), "ok\n") && logged("dev: thresholds test") == 1);
@@ -3775,7 +3881,10 @@ static void test_dev(pthread_t th) {
   sim_slept += 600; wait_s(3);  // the daemon sees the wake on its clocks, before the notification
   CHECK(logged("dev: sleep confirmed") == 1 && logged("dev: lid ladder L2: sleep (battery)") == 2 && logged("dev: sleep asked: refused") == 1 && !logged("lid guard: closed-lid cooling on"));
   on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL); wait_s(25);
-  CHECK(logged("dev: sleep asked: refused") == 2 && logged("dev: the sleep path failed: L3 possible") == 1);
+  CHECK(logged("dev: sleep asked: refused") == 1 && !logged("L3 possible") &&
+        logged("dev: sleep asked (Dark Wake Thermal Emergency): refused") == 1);
+  wait_s(15);
+  CHECK(logged("dev: sleep asked (Dark Wake Thermal Emergency): refused") == 2 && logged("dev: the sleep path failed: L3 possible") == 1);
   key_named("TB1T")->value = 32.5; wait_s(21);
   char rec[L3_RECORD + 1] = "";
   FILE *f = fopen(DB_DIR "/last-shutdown", "r");

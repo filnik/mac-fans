@@ -707,8 +707,9 @@ typedef struct {
 } LidIn;
 // armed: with the lid open, everything is there to stay awake once it closes. regime: the lid closed while armed.
 // latched: L2 fired; nothing arms again until the lid opens. reason: why the last level came (an English code).
+// hot: a heat limit of L2 or Max cooling holds now, whatever tripped the ladder (sleep_heat).
 typedef struct {
-  int armed, regime, level, latched, spikes;
+  int armed, regime, level, latched, spikes, hot;
   const char *reason;
   double avg_since, trip_since, fans_since, fans_hot_since, maxc_since, l1_at;
   BattPair b;
@@ -720,7 +721,7 @@ int lid_step(Lid *s, const LidIn *in, const LidLimits *l) {
   if (in->batt_new) batt_push(&s->b, in->batt == BATT_OK, in->batt_c);
   if (in->lid == LID_OPEN) {
     int was = s->level > LID_L0 || s->latched;
-    s->regime = s->latched = s->spikes = 0; s->level = LID_L0; s->reason = NULL;
+    s->regime = s->latched = s->spikes = s->hot = 0; s->level = LID_L0; s->reason = NULL;
     s->avg_since = s->trip_since = s->fans_since = s->fans_hot_since = s->maxc_since = s->l1_at = 0;
     s->armed = in->enabled && in->on_ac && in->lease && in->console && in->sleep_disabled == 0 && in->can_assert &&
                in->chip_ok && in->avg_ok && !in->sensors_failed && in->batt == BATT_OK && !in->max_cooling &&
@@ -737,6 +738,9 @@ int lid_step(Lid *s, const LidIn *in, const LidLimits *l) {
   double fans_hot_s = lasting(&s->fans_hot_since, in->fans_max && in->avg_ok && in->avg >= l->l2_fan_chip, now);
   double maxc_s = lasting(&s->maxc_since, in->max_cooling, now);
   s->spikes = in->chip_ok && in->chip >= l->l2_spike ? (s->spikes < 2 ? s->spikes + 1 : 2) : 0;
+  const char *heat = in->max_cooling ? "max_cooling" : s->spikes >= 2 ? "spike" : trip_s >= LID_L2_TRIP_S ? "trip"
+                     : batt_over(&s->b, l->l2_batt) ? "battery" : fans_hot_s >= LID_L2_FAN_S ? "fans_at_max" : NULL;
+  s->hot = heat != NULL;
   if (s->level >= LID_L2) {
     if (s->level == LID_L2 && in->lid == LID_CLOSED && !in->sleep_asking) return LID_ACT_SLEEP;
     if (s->level > LID_L2 || !in->sleep_l3) return LID_ACT_NONE;
@@ -747,9 +751,7 @@ int lid_step(Lid *s, const LidIn *in, const LidLimits *l) {
   }
   const char *r = in->lid == LID_UNKNOWN ? "lid_unknown" : lost ? "reading_lost" : !in->enabled ? "turned_off"
                   : !in->on_ac ? "unplugged" : !in->lease ? "lease_expired" : !in->console ? "console_left"
-                  : in->sleep_disabled ? "sleep_disabled" : in->max_cooling ? "max_cooling" : s->spikes >= 2 ? "spike"
-                  : trip_s >= LID_L2_TRIP_S ? "trip" : batt_over(&s->b, l->l2_batt) ? "battery"
-                  : fans_hot_s >= LID_L2_FAN_S ? "fans_at_max"
+                  : in->sleep_disabled ? "sleep_disabled" : heat ? heat
                   : s->level == LID_L1 && now - s->l1_at >= LID_L2_FROM_L1_S ? "l1_too_long" : NULL;
   if (r) { s->level = LID_L2; s->armed = 0; s->latched = 1; s->reason = r; return LID_ACT_SLEEP; }
   if (s->level == LID_L1) return LID_ACT_NONE;
@@ -781,29 +783,39 @@ int lid_restore_due(int lid, int avg_ok, float avg, int batt, float batt_c) {
   return lid == LID_OPEN && lid_temperatures_normal(avg_ok, avg, batt, batt_c);
 }
 
-// The verified sleep path: IOPMSleepSystem, then the Mac must be asleep within SLEEP_VERIFY s, or it asks again. After
-// SLEEP_THERMAL_AFTER s a sleep for heat asks with the reason "Dark Wake Thermal Emergency". Two failures within
-// SLEEP_FAIL_WINDOW s, or one not permitted, make L3 possible (sleep_l3_ready). Back within SLEEP_BOUNCE s is a failure.
-enum { SLEEP_VERIFY = 15, SLEEP_THERMAL_AFTER = 90, SLEEP_FAIL_WINDOW = 90, SLEEP_BOUNCE = 1 };
+// The verified sleep path: after a request the Mac must be asleep within SLEEP_VERIFY s, or it asks again. While another
+// process holds PreventSystemSleep macOS accepts a plain request and drops it; one with the reason "Dark Wake Thermal
+// Emergency" goes through (macOS 27.3, 25 Dec 2026). So two failures within SLEEP_FAIL_WINDOW s make L3 possible
+// (sleep_l3_ready) only when they are of thermal requests or bounces (back within SLEEP_BOUNCE s); one request not
+// permitted (sleep off for the whole Mac) does at once, whatever its reason.
+enum { SLEEP_VERIFY = 15, SLEEP_FAIL_WINDOW = 90, SLEEP_BOUNCE = 1 };
 enum { SLEEP_NONE, SLEEP_NORMAL, SLEEP_THERMAL };
 enum { SLEEP_ACCEPTED, SLEEP_REFUSED, SLEEP_NOT_PERMITTED };
-typedef struct { double first, last, failed, bounced; int heat, pending, tries, fails, ready; } SleepTry;
+// How a try asks: always plain, thermal from the second request (the ladder's heat), thermal from the first (the guard).
+enum { TRY_PLAIN, TRY_HEAT, TRY_THERMAL };
+// how: the last request (SLEEP_*). failed: when the last failure that counts for L3 came.
+typedef struct { double first, last, failed, bounced; int heat, how, pending, tries, fails, ready; } SleepTry;
 void sleep_start(SleepTry *t, int heat, double now) { *t = (SleepTry){.first = now, .heat = heat}; }
-static void sleep_fail(SleepTry *t, double now) {
+// A plain try under way on a Mac that got hot: thermal from the next request.
+void sleep_heat(SleepTry *t) { if (t->first != 0 && t->heat == TRY_PLAIN) t->heat = TRY_HEAT; }
+static void sleep_fail(SleepTry *t, int counts, double now) {
+  t->fails++;
+  if (!counts) return;
   if (t->failed > 0 && now - t->failed <= SLEEP_FAIL_WINDOW) t->ready = 1;
-  t->failed = now; t->fails++;
+  t->failed = now;
 }
 // Whether to ask now, and how (SLEEP_*). first = 0: no sleep is wanted.
 int sleep_due(SleepTry *t, double now) {
   if (t->first == 0 || (t->last > 0 && now - t->last < SLEEP_VERIFY)) return SLEEP_NONE;
-  if (t->pending) { t->pending = 0; sleep_fail(t, now); }  // accepted, and still awake SLEEP_VERIFY s later
+  if (t->pending) { t->pending = 0; sleep_fail(t, t->how == SLEEP_THERMAL, now); }  // accepted, and still awake
+  t->how = t->heat == TRY_THERMAL || (t->heat == TRY_HEAT && t->tries) ? SLEEP_THERMAL : SLEEP_NORMAL;
   t->last = now; t->tries++;
-  return t->heat && now - t->first >= SLEEP_THERMAL_AFTER ? SLEEP_THERMAL : SLEEP_NORMAL;
+  return t->how;
 }
 void sleep_returned(SleepTry *t, int result, double now) {
   if (result == SLEEP_ACCEPTED) { t->pending = 1; return; }
   if (result == SLEEP_NOT_PERMITTED) t->ready = 1;
-  sleep_fail(t, now);
+  sleep_fail(t, t->how == SLEEP_THERMAL, now);
 }
 int sleep_l3_ready(const SleepTry *t) { return t->ready; }
 int sleep_asking(const SleepTry *t) { return t->first != 0; }
@@ -814,7 +826,7 @@ void sleep_went(SleepTry *t) { *t = (SleepTry){0}; }
 void sleep_bounced(SleepTry *t, double now) {
   if (!sleep_asking(t)) return;
   t->ready = t->pending = 0; t->failed = t->bounced;
-  sleep_fail(t, now);
+  sleep_fail(t, 1, now);
   t->bounced = now;
 }
 
@@ -2465,16 +2477,36 @@ static void test_lid(void) {
   SleepTry w = {0};
   lid_closed(&s, &in, &l); in.batt_c = 55;
   assert(lid_run(&s, &in, &l, 30) == LID_ACT_SLEEP && in.sleep_asking && lid_run(&s, &in, &l, 60) == LID_ACT_NONE);
-  sleep_start(&w, 1, in.now); assert(sleep_due(&w, in.now) == SLEEP_NORMAL); sleep_returned(&w, SLEEP_ACCEPTED, in.now);
+  sleep_start(&w, TRY_HEAT, in.now); assert(sleep_due(&w, in.now) == SLEEP_NORMAL); sleep_returned(&w, SLEEP_ACCEPTED, in.now);
   sleep_went(&w); in.sleep_asking = sleep_asking(&w); in.sleep_l3 = sleep_l3_ready(&w);
   assert(!in.sleep_asking && !in.sleep_l3 && s.level == LID_L2);
   in.now += 3600;
   assert(lid_run(&s, &in, &l, in.now + 5) == LID_ACT_SLEEP && s.level == LID_L2 && !strcmp(s.reason, "battery"));
-  sleep_start(&w, 1, in.now);
-  for (double at = in.now; !sleep_l3_ready(&w); at += 5) if (sleep_due(&w, at) != SLEEP_NONE) sleep_returned(&w, SLEEP_REFUSED, at);
+  sleep_start(&w, TRY_HEAT, in.now);
+  for (double at = in.now; !sleep_l3_ready(&w) && at < in.now + 60; at += 5)
+    if (sleep_due(&w, at) != SLEEP_NONE) sleep_returned(&w, SLEEP_REFUSED, at);
   in.sleep_asking = sleep_asking(&w); in.sleep_l3 = sleep_l3_ready(&w);
   assert(in.sleep_asking && lid_run(&s, &in, &l, in.now + 30) == LID_ACT_SHUTDOWN && s.level == LID_L3);
   assert(lid_run(&s, &in, &l, in.now + 600) == LID_ACT_NONE);  // L3 asks no more sleeps
+  // hot, for a sleep asked for another reason: every heat limit of L2 and Max cooling, not before each one's time; the
+  // reason stays the trip's. A sleep starts the times over; the lid open ends it
+  static const struct { int fans_max, max_cooling; float chip, avg, batt; double after; } hot[] = {
+    {0, 0, 60, 60, 45, 15}, {0, 0, 100, 60, 31, 10}, {0, 0, 60, 90, 31, 65}, {0, 1, 60, 60, 31, 5}, {1, 0, 60, 85, 31, 305}};
+  for (size_t i = 0; i < sizeof hot / sizeof *hot; i++) {
+    lid_closed(&s, &in, &l); in.lease = 0;
+    assert(lid_run(&s, &in, &l, in.now + 5) == LID_ACT_SLEEP && !strcmp(s.reason, "lease_expired") && !s.hot);
+    assert(lid_run(&s, &in, &l, in.now + 600) == LID_ACT_NONE && !s.hot);
+    in.fans_max = hot[i].fans_max; in.max_cooling = hot[i].max_cooling;
+    in.chip = hot[i].chip; in.avg = hot[i].avg; in.batt_c = hot[i].batt;
+    double from = in.now;
+    while (!s.hot && in.now < from + 1000) assert(lid_run(&s, &in, &l, in.now + 5) == LID_ACT_NONE);
+    assert(in.now - from <= hot[i].after && in.now - from >= hot[i].after - 10);
+    assert(s.level == LID_L2 && !strcmp(s.reason, "lease_expired"));
+    in.max_cooling = 0; in.chip = in.avg = 60; in.batt_c = 31;
+    lid_slept(&s, 60); lid_run(&s, &in, &l, in.now + 5); assert(!s.hot && s.level == LID_L2);
+    in.max_cooling = 1; lid_run(&s, &in, &l, in.now + 5); assert(s.hot);
+    in.lid = LID_OPEN; assert(lid_step(&s, &in, &l) == LID_ACT_RESTORE && !s.hot);
+  }
   // after the wake a lid that cannot be read is not closed: no new try; once it reads closed again, the try
   lid_closed(&s, &in, &l); in.batt_c = 55;
   assert(lid_run(&s, &in, &l, 30) == LID_ACT_SLEEP);
@@ -2555,44 +2587,75 @@ static void test_sleep_clocks(void) {
 static void test_sleep_path(void) {
   SleepTry t = {0};
   assert(sleep_due(&t, 100) == SLEEP_NONE);  // nothing wanted
-  // asked at once; accepted and asleep: no second try (the caller ends the try at sleep)
-  sleep_start(&t, 1, 100);
+  // the ladder's heat: plain at once; accepted and asleep: no second try (the caller ends the try at sleep)
+  sleep_start(&t, TRY_HEAT, 100);
   assert(sleep_due(&t, 100) == SLEEP_NORMAL && t.tries == 1);
   sleep_returned(&t, SLEEP_ACCEPTED, 100);
   assert(sleep_due(&t, 114) == SLEEP_NONE && !sleep_l3_ready(&t));
-  // still awake 15 s later: one failure, and it asks again; a second failure within 90 s makes L3 possible
-  assert(sleep_due(&t, 115) == SLEEP_NORMAL && t.fails == 1 && !sleep_l3_ready(&t));
+  // still awake 15 s later: thermal from here on. The plain failure does not count: L3 at 45 s, after two thermal ones
+  assert(sleep_due(&t, 115) == SLEEP_THERMAL && t.fails == 1 && !sleep_l3_ready(&t));
   sleep_returned(&t, SLEEP_ACCEPTED, 115);
-  assert(sleep_due(&t, 130) == SLEEP_NORMAL && t.fails == 2 && sleep_l3_ready(&t));
-  // for heat, after 90 s the thermal emergency reason; never for another reason
-  sleep_start(&t, 1, 1000);
-  for (double now = 1000; now < 1090; now += SLEEP_VERIFY) { assert(sleep_due(&t, now) == SLEEP_NORMAL); sleep_returned(&t, SLEEP_ACCEPTED, now); }
-  assert(sleep_due(&t, 1090) == SLEEP_THERMAL);
-  sleep_start(&t, 0, 1000);
-  for (double now = 1000; now <= 1300; now += SLEEP_VERIFY) { assert(sleep_due(&t, now) == SLEEP_NORMAL); sleep_returned(&t, SLEEP_ACCEPTED, now); }
-  // refused calls fail at once; two of them more than 90 s apart are not enough
-  sleep_start(&t, 1, 1000);
-  assert(sleep_due(&t, 1000) == SLEEP_NORMAL); sleep_returned(&t, SLEEP_REFUSED, 1000);
+  assert(sleep_due(&t, 130) == SLEEP_THERMAL && t.fails == 2 && !sleep_l3_ready(&t));
+  sleep_returned(&t, SLEEP_ACCEPTED, 130);
+  assert(sleep_due(&t, 145) == SLEEP_THERMAL && t.fails == 3 && sleep_l3_ready(&t));
+  // the guard: thermal from the first request, so L3 after 30 s of requests accepted and dropped
+  sleep_start(&t, TRY_THERMAL, 200);
+  assert(sleep_due(&t, 200) == SLEEP_THERMAL); sleep_returned(&t, SLEEP_ACCEPTED, 200);
+  assert(sleep_due(&t, 214) == SLEEP_NONE && sleep_due(&t, 215) == SLEEP_THERMAL && !sleep_l3_ready(&t));
+  sleep_returned(&t, SLEEP_ACCEPTED, 215);
+  assert(sleep_due(&t, 230) == SLEEP_THERMAL && sleep_l3_ready(&t));
+  // another reason than heat: plain for as long as it lasts, and its failures never make L3 possible
+  sleep_start(&t, TRY_PLAIN, 1000);
+  for (double now = 1000; now <= 1300; now += SLEEP_VERIFY) {
+    assert(sleep_due(&t, now) == SLEEP_NORMAL && !sleep_l3_ready(&t));
+    sleep_returned(&t, now < 1150 ? SLEEP_ACCEPTED : SLEEP_REFUSED, now);
+  }
+  // then the Mac gets hot: thermal at the next request, never sooner, and L3 after two of those failed
+  sleep_heat(&t);
+  assert(sleep_due(&t, 1314) == SLEEP_NONE && sleep_due(&t, 1315) == SLEEP_THERMAL); sleep_returned(&t, SLEEP_ACCEPTED, 1315);
+  assert(sleep_due(&t, 1330) == SLEEP_THERMAL && !sleep_l3_ready(&t)); sleep_returned(&t, SLEEP_REFUSED, 1330);
+  assert(sleep_l3_ready(&t));
+  // hot before the first request: that one is plain, as any heat try's; the guard's try stays as it is; no try, nothing
+  sleep_start(&t, TRY_PLAIN, 1000); sleep_heat(&t);
+  assert(sleep_due(&t, 1000) == SLEEP_NORMAL); sleep_returned(&t, SLEEP_ACCEPTED, 1000); assert(sleep_due(&t, 1015) == SLEEP_THERMAL);
+  sleep_start(&t, TRY_THERMAL, 1000); sleep_heat(&t); assert(sleep_due(&t, 1000) == SLEEP_THERMAL);
+  sleep_went(&t); sleep_heat(&t); assert(!sleep_asking(&t) && sleep_due(&t, 1000) == SLEEP_NONE);
+  // the wake drops the try and what it had failed; the new one starts over and still gets to L3
+  sleep_start(&t, TRY_PLAIN, 1000); assert(sleep_due(&t, 1000) == SLEEP_NORMAL); sleep_heat(&t);
+  assert(sleep_due(&t, 1015) == SLEEP_THERMAL); sleep_returned(&t, SLEEP_REFUSED, 1015);
+  sleep_went(&t); sleep_start(&t, TRY_PLAIN, 1020);
+  assert(sleep_due(&t, 1020) == SLEEP_NORMAL && !sleep_l3_ready(&t)); sleep_returned(&t, SLEEP_REFUSED, 1020); sleep_heat(&t);
+  assert(sleep_due(&t, 1035) == SLEEP_THERMAL); sleep_returned(&t, SLEEP_REFUSED, 1035); assert(!sleep_l3_ready(&t));
+  assert(sleep_due(&t, 1050) == SLEEP_THERMAL); sleep_returned(&t, SLEEP_REFUSED, 1050); assert(sleep_l3_ready(&t));
+  // refused thermal calls fail at once; two of them more than 90 s apart are not enough
+  sleep_start(&t, TRY_THERMAL, 1000);
+  assert(sleep_due(&t, 1000) == SLEEP_THERMAL); sleep_returned(&t, SLEEP_REFUSED, 1000);
   assert(sleep_due(&t, 1091) == SLEEP_THERMAL); sleep_returned(&t, SLEEP_REFUSED, 1091);
   assert(!sleep_l3_ready(&t) && t.fails == 2);
   assert(sleep_due(&t, 1106) == SLEEP_THERMAL); sleep_returned(&t, SLEEP_REFUSED, 1106);
   assert(sleep_l3_ready(&t));
-  // not permitted: L3 possible at the first answer
-  sleep_start(&t, 1, 1000);
-  assert(sleep_due(&t, 1000) == SLEEP_NORMAL); sleep_returned(&t, SLEEP_NOT_PERMITTED, 1000);
-  assert(sleep_l3_ready(&t));
+  // not permitted: L3 possible at the first answer, whatever the request's reason
+  for (int heat = TRY_THERMAL; heat >= TRY_PLAIN; heat--) {
+    sleep_start(&t, heat, 1000);
+    assert(sleep_due(&t, 1000) == (heat == TRY_THERMAL ? SLEEP_THERMAL : SLEEP_NORMAL) && !sleep_l3_ready(&t));
+    sleep_returned(&t, SLEEP_NOT_PERMITTED, 1000);
+    assert(sleep_l3_ready(&t));
+  }
   // a bounce drops what came before it, a sleep not permitted too, and counts as one failure
   sleep_bounced(&t, 1010);
   assert(!sleep_l3_ready(&t) && sleep_asking(&t) && !t.pending && t.first == 1000);
-  // then a refusal within 90 s, or another bounce, makes L3 possible again; more than 90 s apart they do not
-  assert(sleep_due(&t, 1015) == SLEEP_NORMAL); sleep_returned(&t, SLEEP_REFUSED, 1015); assert(sleep_l3_ready(&t));
+  // then a thermal refusal within 90 s (never a plain one), or another bounce, makes L3 possible again; more than 90 s
+  // apart they do not. A plain try's bounces count too: macOS did start that sleep
+  assert(sleep_due(&t, 1015) == SLEEP_NORMAL); sleep_returned(&t, SLEEP_REFUSED, 1015); assert(!sleep_l3_ready(&t));
+  sleep_heat(&t);
+  assert(sleep_due(&t, 1030) == SLEEP_THERMAL); sleep_returned(&t, SLEEP_REFUSED, 1030); assert(sleep_l3_ready(&t));
   sleep_bounced(&t, 1030); assert(sleep_l3_ready(&t));
   sleep_bounced(&t, 1121); assert(!sleep_l3_ready(&t));
   sleep_bounced(&t, 1200); assert(sleep_l3_ready(&t));
   // an accepted try that bounced is one failure, not two; with no try there is nothing to count
-  sleep_start(&t, 1, 1000);
-  assert(sleep_due(&t, 1000) == SLEEP_NORMAL); sleep_returned(&t, SLEEP_ACCEPTED, 1000); sleep_bounced(&t, 1002);
-  assert(sleep_due(&t, 1015) == SLEEP_NORMAL && t.fails == 1 && !sleep_l3_ready(&t));
+  sleep_start(&t, TRY_THERMAL, 1000);
+  assert(sleep_due(&t, 1000) == SLEEP_THERMAL); sleep_returned(&t, SLEEP_ACCEPTED, 1000); sleep_bounced(&t, 1002);
+  assert(sleep_due(&t, 1015) == SLEEP_THERMAL && t.fails == 1 && !sleep_l3_ready(&t));
   sleep_went(&t); sleep_bounced(&t, 1020);
   assert(!sleep_asking(&t) && !t.fails && !t.bounced);
   // the L3 record: always L3_RECORD bytes, one line, whatever the reason
@@ -5750,7 +5813,9 @@ static int lid_poll(double now) {
 }
 
 // The verified sleep path checks for sleep notifications or a measured sleep gap after requesting sleep.
-static int sleep_call(int how) {
+// *plain = 1: macOS refused the thermal reason, and the result is that of a plain request made right after it.
+static int sleep_call(int how, int *plain) {
+  *plain = 0;
   io_connect_t fb = IOPMFindPowerManagement(MACH_PORT_NULL);
   if (!fb) return SLEEP_REFUSED;
   IOReturn r = kIOReturnNoMemory;
@@ -5758,7 +5823,9 @@ static int sleep_call(int how) {
     const void *k[] = {CFSTR("Sleep Reason")}, *v[] = {CFSTR("Dark Wake Thermal Emergency")};
     CFDictionaryRef opt = CFDictionaryCreate(NULL, k, v, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     if (opt) { r = IOPMSleepSystemWithOptions(fb, opt); CFRelease(opt); }
-  } else r = IOPMSleepSystem(fb);
+    *plain = r != kIOReturnSuccess && r != kIOReturnNotPermitted;
+  }
+  if (how != SLEEP_THERMAL || *plain) r = IOPMSleepSystem(fb);
   IOServiceClose(fb);
   return r == kIOReturnSuccess ? SLEEP_ACCEPTED : r == kIOReturnNotPermitted ? SLEEP_NOT_PERMITTED : SLEEP_REFUSED;
 }
@@ -5983,11 +6050,12 @@ static int lid_evaluate(double now, int polled, int source, float t) {
   }
   if (action == LID_ACT_SLEEP) {
     lid_guard.sleeping = 0;
-    sleep_start(&lid_sleep, heat_reason(lid_state.reason), now);
+    sleep_start(&lid_sleep, heat_reason(lid_state.reason) ? TRY_HEAT : TRY_PLAIN, now);
 #ifdef DEV_PROBES
     dlog("dev: lid ladder L2: sleep (%s)", lid_state.reason);
 #endif
   }
+  if (lid_state.level == LID_L2 && lid_state.hot && !lid_guard.sleeping) sleep_heat(&lid_sleep);
   if (action == LID_ACT_RESTORE) {
     if (!lid_guard.sleeping) sleep_went(&lid_sleep);
 #ifdef DEV_PROBES
@@ -6085,7 +6153,7 @@ static int lid_guard_evaluate(double now, int polled, int source, float t) {
   }
   if (action == GUARD_SLEEP) {
     lid_guard.sleeping = 1;
-    sleep_start(&lid_sleep, strcmp(g->reason, "answer") != 0, now);
+    sleep_start(&lid_sleep, TRY_THERMAL, now);  // another app keeps the Mac awake: a plain request may do nothing
   }
   return action;
 }
@@ -6102,7 +6170,7 @@ static void lid_sleep_went(double slept) {
   } else if (lid_state.level == LID_L2 && sleep_asking(&lid_sleep)) {
     lid_woke_time = wall();
     lid_slept_time = fmax(lid_trip_time, lid_woke_time - slept);
-    lid_slept_heat = lid_sleep.heat;
+    lid_slept_heat = lid_sleep.heat != TRY_PLAIN;
   }
   lid_guard_idle(LID_UNKNOWN);
   lid_guard.display_until = 0;
@@ -6131,7 +6199,8 @@ static void lid_apply(double now, int action, int guard_action) {
     l3_shutdown(guard ? lid_guard.state.reason : lid_state.reason, guard);
     return;
   }
-  int how = sleep_due(&lid_sleep, now);
+  int ready = sleep_l3_ready(&lid_sleep);  // before sleep_due, which counts the request that was accepted and dropped
+  int how = sleep_due(&lid_sleep, now), result, plain = 0;
   if (how == SLEEP_NONE) return;
   if (guard && !lid_guard_closed(console_read())) {
     lid_guard_idle(LID_UNKNOWN);
@@ -6141,19 +6210,20 @@ static void lid_apply(double now, int action, int guard_action) {
     lid_guard_record(GUARD_SLEEP);
     logf_("lid guard: sleep requested (%s)", lid_guard.state.reason);
   }
-  int ready = sleep_l3_ready(&lid_sleep), result;
 #ifdef DEV_PROBES
-  if (dev.refuse && dev.refused < 2) { dev.refused++; result = SLEEP_REFUSED; }
+  if (dev.refuse && dev.refused < 3) { dev.refused++; result = SLEEP_REFUSED; }
   else
 #endif
-    result = sleep_call(how);
+    result = sleep_call(how, &plain);
   const char *outcome = result == SLEEP_ACCEPTED ? "accepted" : result == SLEEP_NOT_PERMITTED ? "NOT permitted" : "refused";
   const char *path = "lid awake";
 #ifdef DEV_PROBES
   path = "dev";
 #endif
   if (guard) path = "lid guard";
-  logf_("%s: sleep asked%s: %s", path, how == SLEEP_THERMAL ? " (Dark Wake Thermal Emergency)" : "", outcome);
+  const char *reason = how == SLEEP_THERMAL ? " (Dark Wake Thermal Emergency)" : "";
+  if (plain) { logf_("%s: sleep asked%s: %s", path, reason, "refused"); reason = ""; }  // then the plain one's line
+  logf_("%s: sleep asked%s: %s", path, reason, outcome);
   sleep_returned(&lid_sleep, result, now);
   if (!ready && sleep_l3_ready(&lid_sleep)) {
 #ifdef DEV_PROBES
@@ -6178,8 +6248,7 @@ static const char *dev_command(const Command *c) {
   }
   case DEV_SLEEP:
     lid_guard.sleeping = 0;
-    sleep_start(&lid_sleep, c->on, now);
-    if (c->on) lid_sleep.first = now - SLEEP_THERMAL_AFTER;
+    sleep_start(&lid_sleep, c->on ? TRY_THERMAL : TRY_PLAIN, now);
     dlog(c->on ? "dev: sleep asked by hand, for heat" : "dev: sleep asked by hand");
     break;
   case DEV_THRESHOLDS:
@@ -6188,7 +6257,7 @@ static const char *dev_command(const Command *c) {
     break;
   case DEV_REFUSED:
     dev.refuse = c->on; dev.refused = 0;
-    dlog(c->on ? "dev: the next two sleeps are refused on purpose" : "dev: sleeps are asked for real");
+    dlog(c->on ? "dev: the next three sleeps are refused on purpose" : "dev: sleeps are asked for real");
     break;
   case DEV_L3:
     dev.real = c->on;
