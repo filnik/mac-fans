@@ -1,6 +1,6 @@
 # Settings
 
-Click the gear at the bottom of the panel. Settings has four tabs, **General**, **Fans**, **Processes** and
+Click the gear at the bottom of the panel, or press ⌘, while the panel is open. Settings has four tabs, **General**, **Fans**, **Processes** and
 **About**; ⌘1 to ⌘4 switch between them and **Back** returns to the panel. The gear opens the tab you used last,
 **Set up…** in the footer opens **About**, and **Settings…** in the profile menu opens **Fans**.
 Back to the [guide](../README.md#user-guide).

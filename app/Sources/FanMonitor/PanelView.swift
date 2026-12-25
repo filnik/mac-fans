@@ -144,6 +144,7 @@ struct PanelView: View {
     var body: some View {
         let t = Theme.of(scheme)
         let asking = donation && !crashOffer && sheet == nil && report == nil && model.menu.tone != .red
+        let dialog = sheet != nil || crashOffer || asking || report != nil
         VStack(spacing: 0) {
             if settings {
                 settingsBar(t)
@@ -210,13 +211,14 @@ struct PanelView: View {
                             hover: preset.historyHover)
                     case .processes:
                         ProcessesView(
-                            model: model, data: data, t: t, actions: actions, preset: preset, dialog: sheet != nil || crashOffer || asking || report != nil)
+                            model: model, data: data, t: t, actions: actions, preset: preset, dialog: dialog)
                     }
                 }
             }
             .padding(EdgeInsets(top: 16, leading: 16, bottom: 0, trailing: 16))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            footer(t)
+            // Under a dialog ⌘, would open Settings behind it.
+            footer(t, settingsKey: !dialog)
         }
         // Under the panel's tabs, or under Settings' tab bar, which it would hide while the call waits for an answer.
         .overlay(alignment: .top) {
@@ -287,7 +289,7 @@ struct PanelView: View {
         .padding(EdgeInsets(top: 12, leading: 12, bottom: 0, trailing: 12))
     }
 
-    private func footer(_ t: Theme) -> some View {
+    private func footer(_ t: Theme, settingsKey: Bool) -> some View {
         VStack(spacing: 0) {
             t.sep.frame(height: 0.5)
             HStack(spacing: 12) {
@@ -326,6 +328,7 @@ struct PanelView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .keyboardShortcut(settingsKey ? KeyboardShortcut(",") : nil)
                     .accessibilityLabel("Settings")
                     .accessibilityAddTraits(settings ? .isSelected : [])
                     Button { NSApplication.shared.terminate(nil) } label: {
@@ -347,6 +350,7 @@ struct PanelView: View {
 }
 
 /// The segmented control the design draws by hand: the tabs, the ranges, Now / Over time.
+/// Every label keeps its padding whichever segment is selected; the segments fill the bar.
 struct SegmentedBar: View {
     let items: [String]
     let selected: Int
@@ -357,22 +361,25 @@ struct SegmentedBar: View {
     let pick: (Int) -> Void
 
     var body: some View {
-        HStack(spacing: 2) {
+        SegmentLayout {
             ForEach(items.indices, id: \.self) { index in
                 let on = index == selected
                 Button { pick(index) } label: {
-                    Text(items[index])
-                        .font(.ui(fontSize, on ? .semibold : .medium))
-                        .foregroundStyle(t.fg)
-                        .frame(maxWidth: .infinity, minHeight: height - 4, maxHeight: height - 4)
-                        .background {
-                            if on {
-                                RoundedRectangle(cornerRadius: radius - 2, style: .continuous)
-                                    .fill(t.segSel)
-                                    .shadow(color: t.segShadow, radius: 1, y: 1)
-                            }
+                    ZStack {
+                        // The wider weight always takes its room, so selecting a segment moves nothing.
+                        Text(items[index]).font(.ui(fontSize, .semibold)).hidden()
+                        Text(items[index]).font(.ui(fontSize, on ? .semibold : .medium)).foregroundStyle(t.fg)
+                    }
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, minHeight: height - 4, maxHeight: height - 4)
+                    .background {
+                        if on {
+                            RoundedRectangle(cornerRadius: radius - 2, style: .continuous)
+                                .fill(t.segSel)
+                                .shadow(color: t.segShadow, radius: 1, y: 1)
                         }
-                        .contentShape(Rectangle())
+                    }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(on ? .isSelected : [])
@@ -380,6 +387,43 @@ struct SegmentedBar: View {
         }
         .padding(2)
         .background(t.segTrack, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+    }
+}
+
+/// Segments of equal width, except that a label too long for its share gets the room it needs from the others.
+struct SegmentLayout: Layout {
+    static let spacing = 2.0
+    /// On each side of a label. Where not every label can have it, all get the same smaller one.
+    static let padding = 10.0
+
+    /// The segments' widths, which add up to `total`, for labels this wide.
+    static func widths(labels: [Double], total: Double) -> [Double] {
+        guard !labels.isEmpty else { return [] }
+        let share = min(2 * padding, (total - labels.reduce(0, +)) / Double(labels.count))
+        let needed = labels.map { $0 + share }
+        var rest = total, open = needed.count
+        for width in needed.sorted(by: >) where width * Double(open) > rest {
+            rest -= width
+            open -= 1
+        }
+        let level = open > 0 ? rest / Double(open) : 0
+        return needed.map { max($0, level) }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let labels = subviews.map { $0.sizeThatFits(.unspecified) }
+        let ideal = labels.reduce(0) { $0 + $1.width + 2 * Self.padding } + Self.spacing * Double(max(0, labels.count - 1))
+        return CGSize(width: proposal.width ?? ideal, height: labels.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let labels = subviews.map { Double($0.sizeThatFits(.unspecified).width) }
+        let widths = Self.widths(labels: labels, total: bounds.width - Self.spacing * Double(max(0, labels.count - 1)))
+        var x = bounds.minX
+        for (subview, width) in zip(subviews, widths) {
+            subview.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: max(0, width), height: bounds.height))
+            x += width + Self.spacing
+        }
     }
 }
 

@@ -240,6 +240,12 @@ struct DiagnosticReportTests {
         #expect(text.contains("  - Fan 1: minimum 1350, maximum 3.4028235e+38, actual -3e+30, target inf rpm; mode 1 (manual)"))
     }
 
+    /// The panel shows it as the maximum (`FanReading.shownCurrent`).
+    @Test func `a fan a few rpm over its maximum is written as it reads`() async {
+        let text = DiagnosticReport.text(await DiagnosticReport.gather(sources()), description: "")
+        #expect(text.contains("  - Fan 2: minimum 1350, maximum 5777, actual 5782, target 5777 rpm"))
+    }
+
     @Test func `the issue title is scrubbed before it is cut`() async {
         let inputs = await DiagnosticReport.gather(sources())
         // The limit of 80 characters falls inside the identifier and inside the computer's name.

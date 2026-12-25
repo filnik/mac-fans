@@ -999,7 +999,7 @@ struct PanelModel: Sendable, Equatable {
 
     private static func fanRow(_ index: Int, _ fan: FanReading, status: FancurveStatus?, manual: Bool) -> FanRow {
         var row = FanRow(
-            name: String(localized: "Fan \(index + 1)"), minimum: Format.rpm(fan.minimum), current: Format.rpm(fan.current),
+            name: String(localized: "Fan \(index + 1)"), minimum: Format.rpm(fan.minimum), current: Format.rpm(fan.shownCurrent),
             maximum: Format.rpm(fan.maximum), control: "Apple", detail: String(localized: "automatic", comment: "A fan Apple controls"), dot: .gray)
         let file = status.flatMap { $0.fans.indices.contains(index) ? $0.fans[index] : nil }
         // A fan whose limits never read right is not driven (PROTOCOL.md, Each fan's levels): that, not the write, is why.

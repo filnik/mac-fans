@@ -2,11 +2,20 @@ import AppKit
 import SwiftUI
 import UserNotifications
 
+/// AppKit runs the app, not a SwiftUI `App`: that needs a scene, and macOS opened the empty one at launch (0.1.9).
 @main
-struct FanMonitorApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+@MainActor
+enum FanMonitorApp {
+    /// NSApplication holds its delegate weakly.
+    private static var delegate: AppDelegate?
 
-    var body: some Scene { Settings { EmptyView() } }
+    static func main() {
+        let app = NSApplication.shared
+        delegate = AppDelegate()
+        app.delegate = delegate
+        app.mainMenu = MainMenu.make()
+        app.run()
+    }
 }
 
 private struct PanelHost: View {
@@ -321,6 +330,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func showPanel() {
         guard let button = item.button, let anchor = button.window else { return }
+        // After ⌘H the app's windows stay hidden until it is shown again.
+        if NSApp.isHidden { NSApp.unhideWithoutActivation() }
         let panel = self.panel ?? makePanel()
         self.panel = panel
         let size = PanelView.size
@@ -412,6 +423,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         savePanel.orderFrontRegardless()
         savePanel.makeKey()
     }
+
+    /// ⌘H: the panel closes as with Esc, so its click monitor and its fast readings stop too.
+    func applicationWillHide(_ notification: Notification) {
+        if panel?.isVisible == true { closePanel() }
+    }
+
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
     func applicationWillTerminate(_ notification: Notification) {
         lidObserver = nil

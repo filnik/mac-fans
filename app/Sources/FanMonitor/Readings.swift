@@ -11,6 +11,13 @@ struct FanReading: Sendable, Equatable {
     static let realRange = 0.0...100_000
 
     var limits: FanLimits { FanLimits(minimum: minimum, maximum: maximum) }
+
+    /// The speed to show beside the maximum. A fan at its maximum reads up to about 0.35 % over it, the tachometer's noise:
+    /// less than 1 % over shows as the maximum, more is worth seeing. Only for showing: decisions and reports use `current`.
+    var shownCurrent: Double {
+        let over = current - maximum
+        return Curve.plausibleMaximum.contains(maximum) && over > 0 && over * 100 < maximum ? maximum : current
+    }
 }
 
 /// A fan's range, which fancurve's curve levels follow (`Curve.levelRpm`, `Curve.scaled(to:)`).

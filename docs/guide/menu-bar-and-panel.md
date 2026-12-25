@@ -108,7 +108,8 @@ From the top:
   **No one** (**not at maximum**) with **No one is driving the fans**. A fan
   still climbing to a new speed says **spinning up…**; one that `fancurve` drives and that has stood still for 10
   seconds says **not turning**, in amber. One whose minimum or maximum reads wrong from the start says **limits look
-  wrong**: `fancurve` leaves it to Apple ([when in doubt](fans.md#when-in-doubt-louder)).
+  wrong**: `fancurve` leaves it to Apple ([when in doubt](fans.md#when-in-doubt-louder)). At full speed a fan's sensor
+  reads a few rpm over the maximum: less than 1% over shows as the maximum, more shows as read.
 - **By hand**: drag the slider to set both fans yourself, and pick how long in **For**. See
   [By hand](fans.md#by-hand).
 - **Quiet Fans**: a switch under By hand that hands the fans to Apple, as a quiet call does, until you turn it off.
