@@ -54,20 +54,25 @@ def flat(output, name, rounds):
         raise RuntimeError(f"{name}: expected {rounds} samples, got {len(rows)}")
     rows = rows[max(2, len(rows) // 4, 16 if name == "app" else 0):]
     cols = list(zip(*rows))
+    labels = ("rss_B", "footprint_B", "fds", "threads", "children")
     print(name, "post-warm-up min..max", " ".join(
-        f"{label}={min(col)}..{max(col)}" for label, col in zip(("rss_B", "footprint_B", "fds", "threads", "children"), cols[1:])))
+        f"{label}={min(col)}..{max(col)}" for label, col in zip(labels, cols[1:])))
     for col in cols[1:]:
         if min(col) < 0:
             raise RuntimeError(f"{name}: missing kernel counter")
     # Compare windows as well as range. The Swift executor can park workers and Foundation faults pages on demand.
+    # Memory may only rise over the start: macOS can reclaim pages at any time. Any change in the counts is a signal.
     swift = name == "app"
     window = max(1, len(rows) // 3)
-    for col, spread, growth in zip(cols[1:], (12<<20 if swift else 2<<20, 8<<20 if swift else 2<<20,
-                                               1 if swift else 0, 4 if swift else 0, 0),
-                                   (4<<20 if swift else 1<<20, 3<<20 if swift else 1<<20, 0,
-                                    2 if swift else 0, 0)):
-        if max(col) - min(col) > spread or statistics.median(col[-window:]) - statistics.median(col[:window]) > growth:
-            raise RuntimeError(f"{name}: resources grew beyond tolerance: {col}")
+    for label, col, spread, growth in zip(labels, cols[1:], (12<<20 if swift else 2<<20, 8<<20 if swift else 2<<20,
+                                                           1 if swift else 0, 4 if swift else 0, 0),
+                                          (4<<20 if swift else 1<<20, 3<<20 if swift else 1<<20, 0,
+                                           2 if swift else 0, 0)):
+        memory = label.endswith("_B")
+        base = max(col[:window]) if memory else min(col)
+        if max(col) - base > spread or statistics.median(col[-window:]) - statistics.median(col[:window]) > growth:
+            start = f" first-window max={base}" if memory else ""
+            raise RuntimeError(f"{name}: {label} beyond tolerance: first={col[0]} min={min(col)} max={max(col)} last={col[-1]}{start}")
     if max(cols[-1]) != 0:
         raise RuntimeError(f"{name}: child still present at idle")
 
