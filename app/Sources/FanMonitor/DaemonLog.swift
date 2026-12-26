@@ -41,7 +41,7 @@ enum DaemonLog {
         + #"|the choice powermode [0-2] was not confirmed before the stop: writing it"#
         + #"|putting back powermode [0-2], saved before a call|writing powermode [0-2]"#
         + #"|powermode 2 \(High Power\) is not on this Mac: (?:Automatic in its place, in effect|writing Automatic in its place)"#
-    private static let action = #"maximum \((?:sensors unreadable|emergency|heavy load)\)|manual at \d{1,3} %"#
+    private static let action = #"maximum \((?:sensors unreadable|emergency|closed lid|heavy load)\)|manual at \d{1,3} %"#
         + #"|automatic(?: \(profile (?:"# + profile + #")\))?|(?:\d{1,6}|-)(?:/(?:\d{1,6}|-)){0,9} rpm"#
 
     /// A field the report never carries: the name of the process behind the heat stays on the Mac (PROTOCOL.md, "The
@@ -226,6 +226,9 @@ enum DaemonLog {
         ("lid awake: closed-lid cooling off", []),
         ("lid awake: L%d (%s)", ["[a-z0-9_]{1,24}"]),
         ("lid awake: L1: temperatures back to normal", []),
+        ("lid awake: L1: Low Power in effect", []),
+        ("lid awake: L1: Low Power was already on", []),
+        ("lid awake: L1: Low Power not in effect", []),
         ("lid awake: sleep asked%s: %s", [maybe(" (Dark Wake Thermal Emergency)"), "accepted|NOT permitted|refused"]),
         ("%s: sleep asked%s: %s", ["lid awake", maybe(" (Dark Wake Thermal Emergency)"), "accepted|NOT permitted|refused"]),
         ("lid awake: the sleep path failed", []),

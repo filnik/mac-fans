@@ -194,12 +194,17 @@ is unplugged, your session leaves the screen, or Fan Monitor or its service stop
 cool.
 
 While closed, the fans follow a stronger curve and Quiet Fans pauses. **By hand** stays in effect when it asks
-for more cooling than the closed-lid curve and gives way when the curve asks for more. For sustained heat,
-Fan Monitor requests Low Power. If that cools the Mac, it stays awake in Low Power. If the Mac stays hot for ten
-minutes, Fan Monitor puts it to sleep, and shorter spells of heat close together add up. It also puts the Mac to
-sleep if the chip reaches **Sleep above** (90 °C by default, or 80 or 85 °C) for a minute, or if other safeguards
-trip, including high battery temperature or a missing temperature reading. Open the lid to clear that stop. Low
-Power returns to its previous setting once the lid is open and the Mac has cooled.
+for more cooling than the closed-lid curve and gives way when the curve asks for more. For sustained heat, or a chip
+that reaches 100 °C, Fan Monitor requests Low Power. If that cools the Mac, it stays awake in Low Power.
+
+Fan Monitor puts the Mac to sleep if, after a minute of Low Power, the chip is still at 100 °C or its average stays at
+**Sleep above** (90 °C by default, or 80 or 85 °C). During that minute the fans run at their maximum if the chip
+reached 100 °C or its average is at **Sleep above**; otherwise they follow the closed-lid curve. If Low Power was
+already on, or macOS doesn't turn it on, there is no such minute: the Mac goes to sleep as soon as it is that hot. A
+single brief peak never puts it to sleep. It also goes to sleep if it stays hot for ten minutes, and shorter spells of
+heat close together add up. Max cooling, high battery temperature and a missing temperature reading put it to sleep
+right away. Open the lid to clear that stop. Low Power returns to its previous setting once the lid is open and the
+Mac has cooled.
 
 If the Mac gets dangerously hot and cannot sleep, Fan Monitor can shut it down. Save your work before leaving
 the Mac running closed. The service retries the shutdown request every 30 seconds if the Mac remains awake

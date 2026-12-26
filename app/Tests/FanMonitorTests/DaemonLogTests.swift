@@ -35,6 +35,7 @@ private let daemonLines = [
     "06/12 09:00:26 average 91.5 °C, reading 92.0 °C (TCMb) -> maximum (heavy load), rpm 5336/5782 (written)",
     "06/12 09:05:30 average 71.5 °C, sensors unreadable -> maximum (sensors unreadable), rpm -1/-1/2500",
     "06/12 09:05:35 average 106.0 °C, reading 107.2 °C (Tp0D) -> maximum (emergency), rpm 5336/5782 (written)",
+    "26/12 21:05:35 average 91.7 °C, reading 103.1 °C (Tp0D) -> maximum (closed lid), rpm 5336/5782 (written)",
     "06/12 09:06:00 average 55.0 °C, reading 56.0 °C (TVD0) -> automatic (profile apple), rpm 1350/1352 (Apple keeps them higher: they stay with Apple)",
     // (9 Dec 2026) each fan's level on its own limits, "-" for a fan fancurve does not drive; the limits as read
     "06/12 09:06:05 average 77.4 °C, reading 78.1 °C (TCMb) -> 3765/4300 rpm, rpm 3771/4296 (written)",
@@ -352,6 +353,8 @@ struct DaemonLogTests {
                      "battery temperature: NOT readable (no plausible value)", "boot session id: readable",
                      "external display with the lid closed: yes (provisional reading)",
                      "lid awake: L2 (l1_too_long)", "lid awake: L1 (fans_at_max)", "lid awake: L1: temperatures back to normal",
+                     "lid awake: L1 (spike)", "lid awake: L1: Low Power in effect", "lid awake: L1: Low Power was already on",
+                     "lid awake: L1: Low Power not in effect",
                      "lid awake: assertion refused (-536870212)"] {
             #expect(DaemonLog.isKnown("13/12 09:00:01 " + line), "\(line)")
         }

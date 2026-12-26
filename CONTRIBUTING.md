@@ -75,9 +75,14 @@ also on a Mac without High Power, whose fake `pmset` has only `lowpowermode`.
 A five-second hang checks fan and socket progress. Further scenarios exercise migration from older settings and
 history files, interruption during ring migration, and fan-first handback on SIGTERM. `lid` reads the lid, the
 battery, the console user and the boot session from fakes, and checks the verified sleep and L3's record;
-`lid-l1-cooled` is a closed Mac that Low Power cools, and `lid-arm-peak` one that stays armed through peaks of heat; the
-`lid-other-` and `lid-guard-other-` scenarios add an app that prevents sleep, whose plain requests are dropped; `dev` builds
-the daemon with `-DDEV_PROBES` and runs its commands (root and the trusted app only) and the lid ladder, with no SMC
+`lid-l1-cooled` is a closed Mac that Low Power cools, and `lid-arm-peak` one that stays armed through peaks of heat;
+`lid-spike`, `lid-trip`, `lid-burst` and `lid-replay` (the readings of a real load test) check that Low Power gets its
+minute before sleep, `lid-spike-one` that one hot reading turns it on and never leads to sleep, and
+`lid-spike-refused`, `-timeout`, `-no-read`, `-late`, `-low-on` and `-maxc` that nothing else waits; in
+`lid-spike-blind` and `-noline` (also `-hot`) a read of the modes fails in that minute, in `-lost` it shows another
+mode; the `lid-other-` and `lid-guard-other-` scenarios add an app that prevents sleep, whose plain requests are
+dropped; `dev` builds the daemon with `-DDEV_PROBES` and runs its commands (root and the trusted app only) and the lid
+ladder, with no SMC
 write. `install.sh`'s check of the
 folders on the way to the programs runs on temporary folders and on the real `/usr/local/libexec`. The `fans` program
 runs on the same fake SMC. The slowest stop (ten fans that don't answer) is measured and compared with the time

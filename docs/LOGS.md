@@ -167,7 +167,12 @@ for the menu bar app.
 
 - `lid awake: assertion held` and `assertion released` mark the life of the closed-lid assertion.
 - `lid awake: closed-lid cooling on` marks the effective cooling profile and suspended manual or quiet control.
+  `maximum (closed lid)` on a temperature line is the maximum that either closed-lid safeguard asked for.
 - `lid awake: L1 (average)`, `L2 (lease_expired)` and `L3 (battery)` identify each intervention and its reason.
+  `L1 (spike)` comes at the first reading of 100 °C, `L2 (spike)` only with two in a row.
+  `lid awake: L1: Low Power in effect` starts the minute that Low Power has before heat can lead to sleep.
+  `Low Power was already on` and `Low Power not in effect` (refused, timed out or turned off since) say that there is
+  nothing to wait for: if the heat was at the level of sleep, `L2` follows within one cycle.
   `lid awake: L1: temperatures back to normal` says that the temperatures have been normal for a minute: from there
   L1's count of hot time goes back, and the Mac stays awake.
   `lid awake: sleep asked` gives the result of the request. `sleep asked (Dark Wake Thermal Emergency)` is a request

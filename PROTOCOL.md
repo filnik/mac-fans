@@ -543,10 +543,12 @@ on daemon exit or death. The daemon drops it on stop after handing back the fans
 invalid with the lid open. After startup, a fresh lease and an open lid are required to arm again.
 
 Once armed, a short peak of heat with the lid open does not disarm (since 25 Dec 2026; before, any reading or average
-at 80 °C did). The chip disarms when its moving average stays at 85 °C, or at the L2 threshold when that is 80 °C,
-for 30 s in a row, and at once on two readings in a row of 100 °C or more, Max cooling, a lost reading or an average
-that is not ready. The 30 s count with the lid closed too. The battery at 38 °C and every other condition disarm at
-once. After that, and after a lid that opens at L1 or above, arming asks again for both chip values below 80 °C.
+at 80 °C did). The chip disarms when its moving average stays at 85 °C, or at the L2 threshold when that is 80 °C, for
+30 s in a row, and at once on Max cooling, a lost reading or an average that is not ready. The 30 s count with the lid
+closed too. Two readings in a row of 100 °C or more disarm at once only while Low Power is already on, or the mode is
+not known: otherwise closing the lid there leads to L1, not to sleep (since 26 Dec 2026). The battery at 38 °C and
+every other condition disarm at once. After that, and after a lid that opens at L1 or above, arming asks again for
+both chip values below 80 °C.
 
 The lid, SleepDisabled, console UID and battery temperature are sampled every 10 s. The lid is also read right before
 the assertion is taken: unless it is certainly open, nothing is armed. The console name and UID are
@@ -557,19 +559,32 @@ Aggressive curve. Each fan takes the higher of its curve target and the manual t
 fan it already drives at or above that speed. Quiet Fans is suspended,
 and the hot rule is released when the live lease reports no external display.
 
-- L1 requests Low Power on AC through the asynchronous power-mode reader/writer. It trips at a chip average of
-  85 °C for 60 s, battery temperature of 40 °C, or sustained maximum fan speed with the chip average at or above
-  80 °C for 120 s. The prior mode is saved before a write. It returns with the lid open, the chip average below
-  80 °C and battery below 38 °C, or during an orderly stop. After five minutes without a usable battery reading,
+- L1 requests Low Power on AC through the asynchronous power-mode reader/writer. It trips on one chip reading of
+  100 °C or more while Low Power is off and can be asked for (`spike`), a chip average of 85 °C, or the L2 threshold
+  when that is lower, for 60 s, battery temperature of 40 °C, or sustained maximum fan speed with the chip average at
+  or above 80 °C for 120 s. The prior mode is saved before a write. It returns with the lid open, the chip average
+  below 80 °C and battery below 38 °C, or during an orderly stop. After five minutes without a usable battery reading,
   the chip average can authorize restoration on its own.
+  Low Power comes before sleep (since 26 Dec 2026). Two chip readings in a row of 100 °C or more (`spike`) and the
+  average at the L2 threshold for 60 s (`trip`) don't lead to L2 until Low Power has been in effect for 60 s. That
+  time starts when a read-back shows the mode fancurve wrote, and it never starts over at L1. Until it ends, the fans
+  are at their maximum (`reason: "lid"`) from the first reading of 100 °C, or from the `trip`. When it ends, only the
+  heat there is then counts: two readings in a row of 100 °C, or the average at the threshold for the last 60 s, trip
+  L2. From then on they trip it as soon as they are met. There is no wait when Low Power was already on, is refused,
+  times out, reads back off, or is not in effect 10 s after L1 asked: L2 follows at once if one of the two was met.
+  Once it is in effect, a read of the modes that fails or shows none on AC neither ends the 60 s nor moves them: only
+  one that shows another mode ends them. One reading of 100 °C on its own never leads to L2. So a closed Mac that
+  stays at 100 °C is at L2 no later than 70 s after the first of those readings (75 s if the power mode was not known
+  yet at that one), and one whose average stays at the threshold no later than 130 s.
   L1 counts its hot time, from 0 when it begins: the seconds with the chip average at 80 °C or more or not ready, or
   the battery at 38 °C or more. Below both, the count stands still for the first 60 s in a row and then goes back at
   the same pace, down to 0. Ten minutes on the count trip L2 (`l1_too_long`). A Mac that has cooled stays awake at
   L1, in Low Power, until the lid opens.
-- L2 holds maximum cooling and releases the lid assertion. It trips at the chosen chip-average threshold for
-  60 s, two chip readings of 100 °C or more, Max cooling, battery temperature of 45 °C, maximum fan speed
-  with the chip average at or above 85 °C for 300 s, or ten hot minutes at L1. A lost reading, unplugging power,
-  lease expiry, console change, turning the setting off or SleepDisabled appearing also trips it.
+- L2 holds maximum cooling and releases the lid assertion. After L1's wait, it trips at the chosen chip-average
+  threshold for 60 s or on two chip readings in a row of 100 °C or more. Without any wait, it trips on Max cooling,
+  battery temperature of 45 °C, maximum fan speed with the chip average at or above 85 °C for 300 s, or ten hot
+  minutes at L1. A lost reading, unplugging power, lease expiry, console change, turning the setting off or
+  SleepDisabled appearing also trips it.
   It asks for sleep with a plain `IOPMSleepSystem` and asks again every 15 s while the sleep is unconfirmed. After a
   thermal trip every request from the second on carries the sleep reason `Dark Wake Thermal Emergency`. After any other
   trip the requests stay plain until a thermal limit of L2 or Max cooling is reached, and the next one carries it.
@@ -595,7 +610,8 @@ and the hot rule is released when the live lease reports no external display.
   Only an explicit enable turns the setting back on.
 - The durations that trip a level are time awake. After a sleep of 1 s or more those conditions start over (average,
   fan speed, spikes, battery readings, Max cooling and L1's 60 s of normal temperatures), and so do the 30 s that
-  disarm with the lid open. L1's count of hot time goes on from where it was. Level and latch stay.
+  disarm with the lid open. L1's count of hot time and Low Power's 60 s go on from where they were. Level and latch
+  stay.
 - The watchdog releases the app's own Keep awake assertions while the fan service is stale or unreachable, a lease
   is refused, or L2/L3 has tripped. It preserves the user's Keep awake choice.
 
