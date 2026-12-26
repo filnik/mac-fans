@@ -6,6 +6,17 @@ What changed in each release of Fan Monitor, newest first. Downloads and the ful
 Versions are 0.x while the app is young: the second number is for new behaviour, the third for fixes. The build number
 in each heading only goes up, and it is what Sparkle compares to offer an update.
 
+## 0.1.11 (build 12), 26 Dec 2026
+
+- **Stay awake on power**: a closed Mac that gets hot now gets Low Power first, and goes to sleep only if it is still
+  too hot a minute later. Before, two readings of 100 °C put it to sleep at once. There is no such minute if Low Power
+  was already on or macOS doesn't turn it on, and Max cooling, a very hot battery or a missing temperature reading still
+  put it to sleep right away.
+- A closed Mac that cools down in Low Power stays awake: only the time it spends hot counts toward the ten minutes that
+  put it to sleep.
+- A short peak of heat with the lid open no longer makes the Mac sleep when you close it.
+- The hint in the description box of **Report a Problem** is fainter, so it no longer looks like text you typed.
+
 ## 0.1.10 (build 11), 25 Dec 2026
 
 - An empty Settings window no longer opens when Fan Monitor starts, as it could in 0.1.9.
