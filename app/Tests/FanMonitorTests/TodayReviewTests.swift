@@ -189,7 +189,7 @@ struct OverviewLayoutTests {
         let model = PanelModel.make(
             status: status, smc: SMCSample(fans: fans, sensors: Samples.smc(manual: true).sensors), fallbackCurve: .standard, now: Samples.now)
         #expect(model.fans.count == count)
-        let host = NSHostingController(rootView: OverviewView(model: model, t: .light, scrollsWhenTight: false).frame(width: room.width))
+        let host = NSHostingController(rootView: OverviewView(model: model, t: .light, step: .regular).frame(width: room.width))
         return host.sizeThatFits(in: room).height
     }
 
@@ -207,7 +207,7 @@ struct OverviewLayoutTests {
         model.card.button = try french(#require(model.card.button))
         // Quiet Fans, on under By hand, takes the line of its caption.
         #expect(model.hand.caption.isEmpty && model.quiet.on)
-        let host = NSHostingController(rootView: OverviewView(model: model, t: .light, scrollsWhenTight: false).frame(width: room.width))
+        let host = NSHostingController(rootView: OverviewView(model: model, t: .light, step: .regular).frame(width: room.width))
         #expect(host.sizeThatFits(in: room).height <= room.height)
     }
 
@@ -220,7 +220,7 @@ struct OverviewLayoutTests {
         let german = try #require(LocalizationTests.entries.first { $0.key == key }?.texts["de"]?.first)
         model.card.detail = german.replacingOccurrences(of: "%1$@", with: "Moderat").replacingOccurrences(of: "%2$@", with: "105")
         #expect(model.fans.count == 2 && model.quiet.enabled)
-        let host = NSHostingController(rootView: OverviewView(model: model, t: .light, scrollsWhenTight: false).frame(width: room.width))
+        let host = NSHostingController(rootView: OverviewView(model: model, t: .light, step: .regular).frame(width: room.width))
         #expect(host.sizeThatFits(in: room).height <= room.height)
     }
 
@@ -237,7 +237,7 @@ struct OverviewLayoutTests {
             let model = PanelModel.make(
                 status: status, smc: Samples.smc(manual: phase == .idle), fallbackCurve: .standard, now: Samples.now, quiet: phase)
             #expect(model.keepingAwake)
-            let host = NSHostingController(rootView: OverviewView(model: model, t: .light, scrollsWhenTight: false).frame(width: room.width))
+            let host = NSHostingController(rootView: OverviewView(model: model, t: .light, step: .regular).frame(width: room.width))
             #expect(host.sizeThatFits(in: room).height <= room.height, "\(phase)")
         }
     }

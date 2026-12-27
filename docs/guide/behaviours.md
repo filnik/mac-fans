@@ -126,7 +126,12 @@ macOS's charge limits start at 80%, so under 75% a charger that gives nothing is
 charger gives no power** then adds **Check the charger, the cable and the port.**
 
 The average starts again whenever the charger starts or stops giving power, so plugging in or the charger taking over
-again doesn't show a warning.
+again doesn't show a warning. After a sleep everything starts again: what was on screen before it, and the time the
+charger spent near its maximum, don't count.
+
+**The charger gives no power** goes as soon as the charger gives power again and the battery stops draining. If the
+charger loses power again within 3 minutes, as with a loose plug or a bad cable, the warning stays until it has given
+power for 20 seconds.
 
 While **Not enough** or **The charger gives no power** holds, a small plug shows in the menu bar after the number, **Overview** says **The charger
 isn't enough: the battery is draining**, and after 2 minutes of it a notification says **The charger isn't enough**

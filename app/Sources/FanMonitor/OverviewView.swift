@@ -7,8 +7,8 @@ struct OverviewView: View {
     var actions = PanelActions()
     /// "Report…" after the card's text.
     var report = false
-    /// Off in the layout tests, which check that the panel fits without the fan rows scrolling.
-    var scrollsWhenTight = true
+    /// Set by the layout tests, which measure one step alone; nil takes the first that fits.
+    var step: Step?
     var openSettings: () -> Void = {}
     /// Status lines can open Battery or Energy.
     var openTab: (PanelTab) -> Void = { _ in }
@@ -18,30 +18,36 @@ struct OverviewView: View {
     /// Quiet Fans as last switched, until the model shows it.
     @State private var pendingQuiet: Bool?
 
+    /// The layout from the roomiest to the last resort: closer together with up to two fans, then the fan rows scroll.
+    enum Step { case regular, compact, scrolling }
+
     var body: some View {
-        // A longer translation can leave less room than the panel has: then the fan rows scroll, as with many fans.
-        if scrollsWhenTight {
-            ViewThatFits(in: .vertical) {
-                layout(scrolling: false)
-                layout(scrolling: true)
-            }
+        // A taller state or a longer translation can leave less room than the panel has.
+        if let step {
+            layout(step)
         } else {
-            layout(scrolling: false)
+            ViewThatFits(in: .vertical) {
+                layout(.regular)
+                layout(.compact)
+                layout(.scrolling)
+            }
         }
     }
 
-    private func layout(scrolling: Bool) -> some View {
+    private func layout(_ step: Step) -> some View {
+        let scrolling = step == .scrolling || model.fans.count > 2
+        let compact = step == .compact && model.fans.count <= 2
         // 14 apart, not 16: Quiet Fans fits under By hand at the panel's fixed height, also in manual mode.
-        VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: compact ? 8 : 14) {
             readings
-            VStack(alignment: .leading, spacing: 8) {
-                card
+            VStack(alignment: .leading, spacing: compact ? 6 : 8) {
+                card(padding: compact ? 6 : 10)
                 // One line under the card, the more urgent first: a fan standing still takes keep-awake's place.
                 if let line = model.statusLine { statusLine(line) }
             }
             profile
             if !model.fanless {
-                fans(scrolling: scrolling || model.fans.count > 2)
+                fans(scrolling: scrolling)
                 VStack(alignment: .leading, spacing: 10) {
                     hand
                     quiet
@@ -49,7 +55,7 @@ struct OverviewView: View {
             }
         }
         // The scrolling fan rows take all the room there is: this keeps By hand off the footer.
-        .padding(.bottom, scrolling || model.fans.count > 2 ? 12 : 0)
+        .padding(.bottom, scrolling ? 12 : 0)
     }
 
     /// The line under the card. The ones about the hot rule are buttons that open the Energy tab; a fan that stands
@@ -252,7 +258,7 @@ struct OverviewView: View {
         }
     }
 
-    private var card: some View {
+    private func card(padding: CGFloat) -> some View {
         let tone: (background: Color, icon: Color, title: Color) = switch model.card.tone {
         case .orange: (t.orangeTint, t.orange, t.fg)
         case .neutral: (t.neutralTint, t.neutralIcon, t.fg)
@@ -306,7 +312,7 @@ struct OverviewView: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.vertical, padding)
         .background(tone.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 

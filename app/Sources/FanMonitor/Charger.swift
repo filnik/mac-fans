@@ -27,6 +27,13 @@ enum Charger {
         /// `ChargerData.NotChargingReason` is not zero.
         var notCharging = false
         var percent: Int?
+        var reason = Reason()
+    }
+
+    /// `ChargerData.NotChargingReason` as read, for the log alone. Always equal: it isn't shown, so it must not redraw.
+    struct Reason: Sendable, Equatable {
+        var raw: Int64?
+        static func == (_: Self, _: Self) -> Bool { true }
     }
 
     enum Read: Sendable, Equatable {
@@ -110,6 +117,9 @@ enum Charger {
         /// The average needs readings this far apart: one reading is no average.
         static let minimumSpan: TimeInterval = 20
         static let drain = -1.0
+        /// A charger that gave nothing, came back and did so again within this has a bad contact. It is longer than the
+        /// 20 s to see it and the 2 minutes to the notification.
+        static let flapping: TimeInterval = 180
         /// A drain that ended this long ago belongs to the change: the battery carries the Mac until the charger takes over.
         static let lately: TimeInterval = 10
         static let nearLimit = 0.9
@@ -126,6 +136,8 @@ enum Charger {
         private var highSince: Date?
         private var lastDrain: Date?
         private var undecidedSince: Date?
+        /// The last reading with power while `.noPower` was shown or had just been.
+        private var cameBack: Date?
         private(set) var drain: Drain?
         private var atLimit = false
 
@@ -135,6 +147,7 @@ enum Charger {
             highSince = nil
             lastDrain = nil
             undecidedSince = nil
+            cameBack = nil
             drain = nil
         }
 
@@ -151,6 +164,14 @@ enum Charger {
             samples.append((now, reading.powerIn, reading.battery))
             samples.removeAll { now.timeIntervalSince($0.time) >= Self.window }
             if samples.count > Self.sampleCap { samples.removeFirst(samples.count - Self.sampleCap) }
+            // Alone in the window after a gap (a sleep): readings come at most 30 s apart, so nothing stands behind the old verdict.
+            if samples.count == 1 {
+                drain = nil
+                lastDrain = nil
+                undecidedSince = nil
+                cameBack = nil
+                highSince = nil
+            }
             if reading.battery < Self.drain { lastDrain = now }
             judge(reading, at: now)
             if let rated = reading.rated, rated > 0, reading.powerIn >= rated * Self.nearLimit {
@@ -179,7 +200,13 @@ enum Charger {
                 if let undecidedSince, now.timeIntervalSince(undecidedSince) >= Self.window { judged = samples }
             }
             guard Self.spans(judged) else {
-                if drain == .usingBattery, !idle, reading.battery >= Self.drain { drain = nil }
+                guard !idle, reading.battery >= Self.drain else { return }
+                if drain == .usingBattery { drain = nil }
+                if drain == .noPower {
+                    // Believed at once, unless it is a bad contact: clearing that each time would never let 2 minutes pass.
+                    if cameBack.map({ now.timeIntervalSince($0) >= Self.flapping }) ?? true { drain = nil }
+                    cameBack = now
+                }
                 return
             }
             if Self.drains(judged) {
@@ -260,6 +287,22 @@ enum Charger {
         var warns: Bool { state == .notEnough || state == .noPower }
     }
 
+    /// The log line when the battery takes over from a charger that gives nothing. Above `holdFloor` a dead charger looks
+    /// like macOS's choice: these numbers are what could tell them apart.
+    struct Evidence: Sendable, Equatable {
+        var state: State
+        var percent: Int?
+        var powerIn: Double
+        var reason: Int64?
+
+        func write() {
+            let name = state == .noPower ? "no power" : "using the battery"
+            let charge = percent.map { "\($0)%" } ?? "unknown"
+            let raw = reason.map { "\($0)" } ?? "unknown"
+            AppLog.charger.notice("\(name, privacy: .public): charge \(charge, privacy: .public), \(powerIn, format: .fixed(precision: 2), privacy: .public) W in, not charging reason \(raw, privacy: .public)")
+        }
+    }
+
     // MARK: Reading the Mac
 
     private static func number(_ value: Any?) -> Double? {
@@ -306,6 +349,7 @@ enum Charger {
         reading.fullyCharged = bool(properties["FullyCharged"]) ?? false
         if let charger = properties["ChargerData"] as? [String: Any], let reason = number(charger["NotChargingReason"]) {
             reading.notCharging = reason != 0
+            reading.reason.raw = (charger["NotChargingReason"] as? NSNumber)?.int64Value
         }
         if let percent = number(properties["CurrentCapacity"]), (0...100).contains(percent) { reading.percent = Int(percent) }
         return .reading(reading)
@@ -368,6 +412,8 @@ enum Charger {
         /// Called once per plug-in, after 2 minutes of a warning.
         var onAlert: (@MainActor (Notice) -> Void)?
         var alertsOn: () -> Bool = { true }
+        /// Called when the state becomes `.usingBattery` or `.noPower`.
+        var log: (Evidence) -> Void = { $0.write() }
 
         private let backend: any Backend
         private let now: () -> Date
@@ -376,6 +422,8 @@ enum Charger {
         private var watching = false
         private var batteryVisible = false
         private var wasPluggedIn = false
+        /// The last state with a reading behind it: a moment without one is no change.
+        private var lastState = State.absent
         private var scheduled: TimeInterval?
         private var told: Snapshot?
 
@@ -408,6 +456,12 @@ enum Charger {
             if case .reading(let value) = read { reading = value }
             snapshot = Snapshot(state: state, reading: reading, advice: state == .notEnough ? tracker.advice(at: moment) : nil)
             if let reading, state != .unavailable { wasPluggedIn = reading.pluggedIn }
+            if state != .unavailable {
+                if state != lastState, state == .usingBattery || state == .noPower, let reading {
+                    log(Evidence(state: state, percent: reading.percent, powerIn: reading.powerIn, reason: reading.reason.raw))
+                }
+                lastState = state
+            }
             let armed = alertsOn()
             if alert.step(state, armed: armed, now: moment), let reading {
                 AppLog.charger.notice("\(state == .noPower ? "no power" : "not enough", privacy: .public) for 2 minutes: notified")

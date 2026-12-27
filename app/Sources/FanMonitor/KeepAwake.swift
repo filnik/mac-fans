@@ -303,9 +303,9 @@ extension KeepAwake {
             String(localized: "Keep awake paused: battery at \(floor)% or less")
         }
 
-        static let waiting = String(localized: "Will keep the Mac awake once you lock the screen.")
+        static var waiting: String { String(localized: "Will keep the Mac awake once you lock the screen.") }
 
-        static let off = String(localized: "The Mac sleeps as usual, as set in System Settings › Battery.")
+        static var off: String { String(localized: "The Mac sleeps as usual, as set in System Settings › Battery.") }
 
         /// What the Mac does meanwhile: the display, the lid and the battery.
         static func detail(_ snapshot: Snapshot) -> String {

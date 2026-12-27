@@ -635,6 +635,10 @@ enum Preview {
         shots.append(Shot(
             name: "processes-time-24h-hover", model: working, tab: .processes,
             preset: PanelPreset(processMode: .time, processRange: .day, processHover: 0.09)))
+        // Manual at 100 % until switched back, with the line about the Mac kept awake under the card.
+        shots.append(Shot(name: "overview-manual-kept-awake", model: model(
+            ["profile": "aggressive", "profile_ac": "aggressive", "curve": curve(.aggressive), "average": 81.2, "reading": 82.0, "level": 3,
+             "curve_level": 3, "manual": ["active": true, "percent": 100, "until": NSNull()]], smc([5777, 5777], manual: true, top: 82.0))))
         shots.append(Shot(
             name: "overview-write-failed", model: model(
                 ["average": 101.2, "reading": 105.8, "level": 6, "curve_level": 5, "target_rpm": -1, "reason": "emergency", "updated": stamp - 3,

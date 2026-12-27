@@ -282,8 +282,9 @@ If they say **The charger gives no power** instead, the charger is connected but
 **Solution:** use a charger of at least the size **Battery › Power** names, for example **Use a charger of at least
 60 W, and a cable rated for it.**, and a cable rated for that power, in a port that supplies it. A MacBook's own USB-C
 charger and cable are the safe choice. Or use less: quit the app that makes the Mac work hard. For **The charger gives no
-power**, check the charger, the cable and the port: try another cable or port first. The warning clears 60
-seconds after the battery stops draining. To stop the notification, turn off **Settings › General › Notifications ›
+power**, check the charger, the cable and the port: try another cable or port first. **Not enough** clears 60
+seconds after the battery stops draining; **The charger gives no power** as soon as the charger gives power again (after
+20 seconds of it if the plug or cable keeps losing contact). To stop the notification, turn off **Settings › General › Notifications ›
 Notify when the charger isn't enough** ([the charger](guide/behaviours.md#the-charger)).
 
 ## macOS is using the battery before the charger

@@ -22,7 +22,8 @@ enum AppLog {
     static let memguard = Logger(subsystem: subsystem, category: "memguard")
     /// Keep awake: the choice, its end, a restore at launch and a refused assertion. Fixed codes only.
     static let awake = Logger(subsystem: subsystem, category: "awake")
-    /// The charger: the one notification, as a fixed code. Never the adapter's serial, maker or model.
+    /// The charger: the one notification, as a fixed code, and the numbers when the battery takes over from a charger that
+    /// gives nothing. Never the adapter's serial, maker or model.
     static let charger = Logger(subsystem: subsystem, category: "charger")
     /// Start-up: a second copy that gives way to the one already running, and Open at login.
     static let launch = Logger(subsystem: subsystem, category: "launch")

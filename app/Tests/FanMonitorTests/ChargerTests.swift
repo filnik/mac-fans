@@ -115,6 +115,16 @@ struct ChargerParseTests {
         #expect(Charger.parse(fixture(["ExternalConnected": NSNull()])) == .unavailable)
     }
 
+    @Test func `the raw reason it is not charging is kept and does not make a reading differ`() {
+        func read(_ reason: Any) -> Charger.Reading? {
+            guard case .reading(let value) = Charger.parse(fixture(["ChargerData": ["NotChargingReason": reason]])) else { return nil }
+            return value
+        }
+        #expect(read(4)?.reason.raw == 4 && read(Int64(1) << 40)?.reason.raw == 1 << 40 && read("4")?.reason.raw == nil)
+        #expect(read(4)?.notCharging == true && read(0)?.notCharging == false)
+        #expect(Charger.Snapshot(state: .good, reading: read(4)) == Charger.Snapshot(state: .good, reading: read(8)))
+    }
+
     @Test func `unplugged the power in is always 0 so a leftover one does not add to the load`() {
         let telemetry: [String: Any] = ["SystemPowerIn": 22000, "BatteryPower": -12000]
         let read = Charger.parse(fixture(["ExternalConnected": false, "PowerTelemetryData": telemetry]))
@@ -492,6 +502,39 @@ struct ChargerControllerTests {
         #expect(changes == 2)
     }
 
+    @Test func `the log line comes when the state becomes a charger that gives nothing and not at each reading`() {
+        let backend = FakeChargerBackend(), clock = Clock()
+        let controller = make(backend, clock)
+        var lines: [Charger.Evidence] = []
+        controller.log = { lines.append($0) }
+        func run(_ read: Charger.Read, readings: Int = 30) {
+            backend.next = read
+            for _ in 0..<readings {
+                controller.reevaluate()
+                clock.now.addTimeInterval(2)
+            }
+        }
+        func idle(_ percent: Int) -> Charger.Read {
+            guard case .reading(var value) = reading(battery: -20, powerIn: 0.15, load: 20.15, charging: false, percent: percent) else {
+                return .unavailable
+            }
+            value.reason.raw = 4
+            return .reading(value)
+        }
+        run(idle(90))
+        #expect(lines == [Charger.Evidence(state: .usingBattery, percent: 90, powerIn: 0.15, reason: 4)])
+        #expect(lines.first?.reason == 4)
+        run(idle(89))
+        run(.unavailable, readings: 3)
+        run(idle(89))
+        #expect(lines.count == 1)
+        run(idle(70))
+        #expect(lines.map(\.state) == [.usingBattery, .noPower] && lines.last?.percent == 70)
+        run(reading())
+        run(idle(90))
+        #expect(lines.map(\.state) == [.usingBattery, .noPower, .usingBattery])
+    }
+
     @Test func `the live backend holds an observer only while started and nothing after stop`() {
         let backend = Charger.LiveBackend()
         backend.start {}
@@ -570,5 +613,112 @@ struct ChargerShownTests {
         #expect(SettingsModel().chargerNotice)
         #expect(SettingsTab.general.sections.last == .notifications && SettingsSection.notifications.tab == .general)
         #expect(model(.init()).settings.chargerNotice)
+    }
+}
+
+/// Verdicts that nothing stands behind any more: after a sleep, and after the charger works again.
+@MainActor
+struct ChargerStaleVerdictTests {
+    @MainActor private final class Mac {
+        let backend = FakeChargerBackend()
+        private let clock = Clock()
+        let controller: Charger.Controller
+        private(set) var told: [Charger.Notice] = []
+
+        init() {
+            let clock = clock
+            controller = Charger.Controller(backend: backend, now: { clock.now })
+            controller.onAlert = { [unowned self] in told.append($0) }
+        }
+
+        var state: Charger.State { controller.snapshot.state }
+
+        /// One reading now, and the clock moves on.
+        @discardableResult func read(_ read: Charger.Read, step: Int = 2) -> Charger.State {
+            backend.next = read
+            controller.reevaluate()
+            clock.now.addTimeInterval(Double(step))
+            return state
+        }
+
+        func run(_ value: Charger.Read, for seconds: Int, step: Int = 2) {
+            for _ in Swift.stride(from: 0, to: seconds, by: step) { read(value, step: step) }
+        }
+
+        func sleep(hours: Double = 8) { clock.now.addTimeInterval(hours * 3600) }
+    }
+
+    private let weak = reading(battery: -8, powerIn: 28, load: 36, rated: 30, charging: false, percent: 60)
+    private let dead = reading(battery: -20, powerIn: 0.1, load: 20.1, rated: 60, charging: false, percent: 60)
+    private let working = reading(battery: 30, powerIn: 60, load: 30, rated: 60, percent: 60)
+    private let full = reading(battery: 0, powerIn: 20, load: 20, rated: 60, charging: false, full: true, percent: 100)
+
+    @Test func `a warning from before a sleep goes with a calm first reading`() {
+        let mac = Mac()
+        mac.run(weak, for: 62)
+        #expect(mac.state == .notEnough && mac.told.isEmpty)
+        mac.sleep()
+        #expect(mac.read(full) == .full)
+        mac.run(full, for: 300)
+        #expect(mac.told.isEmpty)
+    }
+
+    @Test func `a warning from before a sleep goes with a first reading that drains for a moment`() {
+        let mac = Mac()
+        mac.run(weak, for: 62)
+        #expect(mac.state == .notEnough)
+        mac.sleep()
+        // The battery carries the Mac until the charger takes over.
+        #expect(mac.read(reading(battery: -30, powerIn: 20, load: 50, rated: 60, percent: 100)) == .good)
+        mac.run(full, for: 300)
+        #expect(mac.state == .full && mac.told.isEmpty)
+    }
+
+    @Test func `At the limit does not count the hours asleep`() {
+        let near = reading(battery: 1, powerIn: 27.5, load: 26, rated: 30)
+        let mac = Mac()
+        mac.run(near, for: 62)
+        #expect(mac.state == .atLimit)
+        mac.sleep()
+        #expect(mac.read(near) == .good)
+        mac.run(near, for: 58)
+        #expect(mac.state == .good)
+        mac.read(near)
+        #expect(mac.state == .atLimit)
+    }
+
+    @Test func `no power goes with the first reading that has it and the notification due right then is not sent`() {
+        let mac = Mac()
+        while mac.state != .noPower { mac.read(dead) }
+        // 2 minutes of the warning are 8 s away when the plug is pushed in.
+        mac.run(dead, for: 110)
+        #expect(mac.state == .noPower && mac.told.isEmpty)
+        #expect(mac.read(working) == .good)
+        mac.run(working, for: 40)
+        #expect(mac.told.isEmpty)
+    }
+
+    @Test func `a charger that gave again for a while is believed at once the next time`() {
+        let mac = Mac()
+        mac.run(dead, for: 30)
+        #expect(mac.read(working) == .good)
+        mac.run(working, for: 600)
+        mac.run(dead, for: 30)
+        #expect(mac.state == .noPower)
+        #expect(mac.read(working) == .good)
+    }
+
+    /// Readings every `step` seconds; the contact is lost for `off` seconds and back for `on`, over and over, and `back`
+    /// is what the battery takes meanwhile.
+    @Test(arguments: [(2, 10, 10, 0), (2, 30, 6, 30), (2, 40, 10, 30), (2, 70, 10, 30), (2, 40, 10, 0),
+                      (30, 30, 30, 0), (30, 60, 30, 30), (30, 90, 30, 30)])
+    func `a charger that keeps coming and going ends in a warning and one notification`(step: Int, off: Int, on: Int, back: Int) {
+        let again = reading(battery: Double(back), powerIn: 30 + Double(back), load: 30, rated: 60, percent: 60)
+        let mac = Mac()
+        for _ in 0..<(900 / (off + on) + 1) {
+            mac.run(dead, for: off, step: step)
+            mac.run(again, for: on, step: step)
+        }
+        #expect(mac.told.count == 1)
     }
 }
