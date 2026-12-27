@@ -215,7 +215,8 @@ cool.
 While closed, the fans follow a stronger curve and Quiet Fans pauses. **By hand** stays in effect when it asks
 for more cooling than the closed-lid curve and gives way when the curve asks for more. For sustained heat, or a chip
 that reaches 100 °C, Fan Monitor requests Low Power. If that cools the Mac, it stays awake in Low Power. With an
-external display connected, the previous energy mode comes back once the Mac has been cool for a minute.
+external display connected, the previous energy mode comes back once the Mac has been cool for a minute, longer if the
+heat keeps coming back.
 
 Fan Monitor puts the Mac to sleep if, after a minute of Low Power, the chip is still at 100 °C or its average stays at
 **Sleep above** (90 °C by default, or 80 or 85 °C). During that minute the fans run at their maximum if the chip reached

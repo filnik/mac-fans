@@ -553,11 +553,12 @@ arming asks again for both chip values below 80 °C.
 The lid, SleepDisabled, console UID and battery temperature are sampled every 10 s. The lid is also read right before
 the assertion is taken: unless it is certainly open, nothing is armed. The console name and UID are
 never logged. The app supplies the external display bit on each lease renewal, using its online screens and each
-screen's built-in status. Missing, expired or non-console information counts as no display. The provisional
-registry reading is diagnostic only for the ladder. During closed-lid operation Apple and Moderate run the
-Aggressive curve. Each fan takes the higher of its curve target and the manual target, with macOS retaining any
-fan it already drives at or above that speed. Quiet Fans is suspended,
-and the hot rule is released when the live lease reports no external display.
+screen's built-in status. Missing, expired or non-console information counts as no display, and so does a report from
+before a sleep of 1 s or more, until the app renews the lease (since 27 Dec 2026; before, it lasted as long as the
+lease). The provisional registry reading is diagnostic only for the ladder. During closed-lid operation Apple and
+Moderate run the Aggressive curve. Each fan takes the higher of its curve target and the manual target, with macOS
+retaining any fan it already drives at or above that speed. Quiet Fans is suspended, and the hot rule is released
+when the live lease reports no external display.
 
 - L1 requests Low Power on AC through the asynchronous power-mode reader/writer. It trips on one chip reading of
   100 °C or more while Low Power is off and can be asked for (`spike`), a chip average of 85 °C, or the L2 threshold
@@ -585,10 +586,21 @@ and the hot rule is released when the live lease reports no external display.
   L2 (`l1_too_long`).
   Without an external display, a Mac that has cooled stays awake at L1, in Low Power, until the lid opens. With one,
   since 27 Dec 2026, L1 ends with the lid closed: the live lease reports the display (in doubt, none), chip average and
-  battery have been below both limits for 60 s in a row, no reading is at 100 °C and the fans are no longer at their
-  maximum for Low Power. The level goes back to 0 and `trip` to null, the regime goes on, and the prior mode returns.
-  Later heat starts from L0 and asks for Low Power again, so two rounds are at least 60 s apart. The new L1 has 60 s of
-  Low Power of its own, unless its count reaches ten minutes first: then L2 (`l1_too_long`) comes before they are over.
+  battery have been below both limits for long enough in a row, no reading is at 100 °C and the fans are no longer at
+  their maximum for Low Power. The level goes back to 0 and `trip` to null, the regime goes on, and the prior mode
+  returns. Later heat starts from L0 and asks for Low Power again. The new L1 has 60 s of Low Power of its own, unless
+  its count reaches ten minutes first: then L2 (`l1_too_long`) comes before they are over.
+  Long enough is 60 s the first time. Heat that comes back is mostly the same load, which the returned mode heats up
+  again in seconds, so each L1 that begins less than 30 minutes after the last one ended wants twice the time of the one
+  before: 2, 4, 8 minutes, up to 1 hour. It is 60 s again when the lid opens, after 30 minutes without an L1, asleep or
+  awake, and after a single sleep of 30 minutes or more at L1. A shorter sleep at L1 keeps the time wanted, and the
+  normal seconds start over as after any sleep. The daemon keeps this in memory only: one that starts with the lid closed
+  has no L1 until the lid has opened. (30 minutes: in the thermal model of 27 Dec 2026, 172 of 175 steady loads stay
+  within two L1 an hour over 8 h, and a load of 5 minutes every 45 has Low Power for 9 % of the time; with an hour it
+  is 52 %.)
+  An L1 whose count has reached five minutes ends only with the count back at 0, the first one too: with more left, the
+  same load again would reach ten minutes although Low Power cools it. So a steady load that Low Power cools each time in
+  less than ten hot minutes never leads to `l1_too_long`, with a display as without one.
   Low Power that is still on because its return has not taken effect is fancurve's own: it is asked for again, and the
   saved mode stays. L1's count is not new: it goes up only at L1, stands still at L0 while hot, goes back while cool,
   and the next L1 goes on from there. So a Mac that stays warm after the return to L0 but below L1's limits, for example
@@ -626,7 +638,7 @@ and the hot rule is released when the live lease reports no external display.
 - The durations that trip a level are time awake. After a sleep of 1 s or more those conditions start over (average,
   fan speed, spikes, battery readings, Max cooling and L1's 60 s of normal temperatures), and so do the 30 s that
   disarm with the lid open. L1's count of hot time and Low Power's 60 s go on from where they were. Level and latch
-  stay.
+  stay. For the normal time that L1 wants with an external display, see L1.
 - The watchdog releases the app's own Keep awake assertions while the fan service is stale or unreachable, a lease
   is refused, or L2/L3 has tripped. It preserves the user's Keep awake choice.
 
@@ -650,8 +662,8 @@ An external display makes the guard idle whenever any source detects it: the reg
 `lid-guard-display` report from the console user, or the display bit in that user's live lid lease.
 A zero report affects only its own source. Before requesting sleep, recording L3 or starting its helper, the
 guard checks the lid and uses a fresh registry reading if neither live report indicates a display. Reports
-expire in seconds awake. Confirmed sleep clears the display observations used by the guard. The hot rule
-still uses the lid lease for its own decision.
+expire in seconds awake. Confirmed sleep clears the display observations used by the guard, the lease's display bit
+included, which the hot rule and L1 use too.
 
 - The guard asks at a chip average of 85 °C for 60 s or two battery readings of at least 40 °C. With no answer,
   Low Power is requested after 20 s awake, including with notifications off or with the app closed.

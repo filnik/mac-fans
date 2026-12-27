@@ -176,8 +176,10 @@ for the menu bar app.
   can't be read there is no line of these three: `L2` follows 10 seconds after `L1` if the heat was at that level.
   `lid awake: L1: temperatures back to normal` says that the temperatures have been normal for a minute: from there
   L1's count of hot time goes back, and the Mac stays awake.
-  `lid awake: L1 over: cool, with an external display` comes in its place with an external display connected: the
-  previous energy mode is given back with the lid closed, and later heat starts again from `L1`.
+  `lid awake: L1 over: cool, with an external display` comes only with an external display connected: the previous
+  energy mode is given back with the lid closed, and later heat starts again from `L1`. The first time it comes in place
+  of the line before, after a minute; when the heat keeps coming back it comes later each time, up to an hour, and that
+  line is there too.
   `lid awake: sleep asked` gives the result of the request. `sleep asked (Dark Wake Thermal Emergency)` is a request
   that macOS honors even while another app prevents sleep: the ladder uses it from the second request when the Mac is
   hot. When macOS refuses that reason, a second line without it gives the result of the plain request made right after.

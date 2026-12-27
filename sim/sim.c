@@ -3031,7 +3031,8 @@ static int test_lid_transitions(const char *test) {
     sim_slept += 3600;
     on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
     wait_s(20);
-    CHECK(!lid_state.level && lid_state.regime && lid_assertion && !sim_sleeps && lid_external());
+    // (27 Dec 2026) the lease lives on, its display counts only once the app reports it again
+    CHECK(!lid_state.level && lid_state.regime && lid_assertion && !sim_sleeps && lid_lease.until > uptime() && !lid_external());
     // with the app gone it still ends 180 s awake after the last renewal
     wait_s(130);
     CHECK(!lid_state.level && lid_assertion);
@@ -3734,7 +3735,16 @@ static int awake_at_l0(void) {
   return !lid_state.level && lid_state.regime && lid_state.armed && !lid_state.latched && lid_assertion && !sim_sleeps && cur_act != ACT_MAX &&
          has("\"armed\":true,\"regime\":true,\"level\":0,\"latched\":false,") && has("\"trip\":null");
 }
+// 82 °C: not normal, and no reason for L1.
+static void warm(void) { sim_temp = 79; for (int i = 0; i < 400 && ctl.avg < 80; i++) wait_s(0.5); CHECK(ctl.avg >= 80); wait_s(6); }
 #define L1_OVER "lid awake: L1 over: cool, with an external display"
+// Apple menu > Sleep with the lid closed, seconds long.
+static void sleep_closed(double seconds) {
+  on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+  sim_slept += seconds;
+  on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+  wait_s(15);
+}
 static void test_lid_dock(pthread_t th, const char *test) {
   wait_s(13);
   sim_peer = 501;
@@ -3744,7 +3754,13 @@ static void test_lid_dock(pthread_t th, const char *test) {
     CHECK(settings.lid_saved_ac == 2 && lid_low && pm_is('1', '0') && !lid_state.regime && !lid_state.level && lid_now == LID_CLOSED);
     wait_s(100); CHECK(lid_low && pm_is('1', '0'));  // no lease
     display_is(0); wait_s(100); CHECK(lid_low && pm_is('1', '0'));
-    sim_temp = 79; wait_s(60); display_is(1); wait_s(120);  // 82 °C is not normal
+    // a display counts while the lease that reports it is alive and its user is at the console
+    warm(); CHECK(!strcmp(ask("lid-awake renew 90 1"), "ok\n") && lid_external());
+    wait_s(95); sim_temp = 57; wait_s(130);
+    CHECK(ctl.avg < 80 && lid_lease.external && lid_lease.until < uptime() && lid_low && pm_is('1', '0') && !logged(L1_OVER));
+    warm(); display_is(1); sim_console = 502; wait_s(12); sim_temp = 57; wait_s(130);
+    CHECK(ctl.avg < 80 && lid_lease.external && lid_lease.until > uptime() && lid_low && pm_is('1', '0') && !logged(L1_OVER));
+    warm(); sim_console = 501; wait_s(120);
     CHECK(ctl.avg >= 80 && lid_low && pm_is('1', '0') && !logged(L1_OVER));
     sim_temp = 57;
     while (ctl.avg >= 80) wait_s(0.5);
@@ -3783,23 +3799,52 @@ static void test_lid_dock(pthread_t th, const char *test) {
     // L2 stays until the lid opens, display or not
     sim_temp = 57; wait_s(200); CHECK(lid_state.level == LID_L2 && lid_state.latched && pm_is('1', '0') && logged(L1_OVER) == 1);
     phase4_lid(0); wait_s(10); CHECK(mode_back('2') && !lid_state.level);
+  } else if (!strncmp(test, "load-", 5)) {
+    // a steady load ("load-<own mode>-<Low Power>", °C): the chip follows the energy mode in effect, a fast part of 2 s and
+    // a slow one of 40 s, as in the log of 23 Dec 2026. Low Power cools it and the mode that comes back heats it again: on
+    // 27 Dec 2026 (035de5c) that was a round every 80-150 s, whose hot seconds added up to l1_too_long after 100 to 158 min.
+    // One load goes past that time, for the others the rounds and the count of the first 40 min tell
+    double own = atof(test + 5), low = atof(strrchr(test, '-') + 1), fast = 5, slow = 55, from = mono(), most = 0;
+    int all = own == 103;
+    while (mono() - from < (all ? 110 : 40) * 60 && lid_state.level < LID_L2) {
+      int lp = pm_is('1', '0');
+      fast += ((lp ? 5 : own - 72) - fast) * (1 - exp(-2.5 / 2)); slow += ((lp ? low - 5 : 72) - slow) * (1 - exp(-2.5 / 40));
+      sim_temp = (float)(fast + slow - 3);  // the hottest sensor reads 3 °C more
+      most = fmax(most, lid_state.l1_hot);
+      wait_s(2.5);
+    }
+    CHECK(lid_state.level < LID_L2 && !sim_sleeps && lid_assertion && most <= 60 && logged(L1_OVER) == (all ? 6 : 5));
+    sim_temp = 57; phase4_lid(0); wait_s(20);
   } else if (!strcmp(test, "rounds")) {
-    // a peak as soon as L1 is over, again and again: a minute apart, each with two writes, two saves and five lines
-    enum { ROUNDS = 12 };
+    // a peak as soon as L1 is over, again and again: each round has two writes, two saves and five lines, and an L1 twice as
+    // long as the one before (since 27 Dec 2026; it was a minute every time)
+    enum { ROUNDS = 5 };
     int log0 = logged("lid awake: "), mode0 = logged("power mode"), saves = sim_settings_saves;
     size_t writes = pm_sets(), one = 0;
-    double last = 0;
     for (int i = 0; i < ROUNDS; i++) {
       double at = one_peak(2);
-      CHECK(!last || at - last >= 60);
-      last = at;
-      until_level(LID_L0, 80); wait_s(2);
-      CHECK(mode_back('2'));
+      until_level(LID_L0, (60 << i) + 20);
+      CHECK(within(mono() - at, 60 << i, (60 << i) + 12));
+      wait_s(2); CHECK(mode_back('2'));
       if (!i) one = pm_sets() - writes;
     }
     CHECK(one > 0 && pm_sets() - writes == ROUNDS * one && sim_settings_saves - saves == 2 * ROUNDS);
-    CHECK(logged("lid awake: ") - log0 == 3 * ROUNDS && logged("power mode") - mode0 == 2 * ROUNDS && logged(L1_OVER) == ROUNDS);
+    // the four L1 that go on after a minute of normal temperatures also say so
+    CHECK(logged("lid awake: ") - log0 == 3 * ROUNDS + ROUNDS - 1 && logged("power mode") - mode0 == 2 * ROUNDS && logged(L1_OVER) == ROUNDS);
     wait_s(10); CHECK(awake_at_l0());
+    // half an hour at L0 without the lid ever opened: a minute again. So does a sleep that long at L1, and opening the lid
+    for (int i = 0; i < 4; i++) {
+      if (!i) wait_s(LID_APART_S);
+      if (i == 3) { phase4_lid(0); CHECK(lid_state.armed && lid_assertion); phase4_lid(1); }
+      double at = one_peak(2);
+      if (i == 2) {
+        sleep_closed(LID_APART_S); display_is(1); at = mono() - 15;  // this L1 would want four minutes
+        CHECK(lid_state.level == LID_L1 && lid_low && lid_assertion && !sim_sleeps);
+      }
+      until_level(LID_L0, i == 1 ? 140 : 80);
+      CHECK(within(mono() - at, i == 1 ? 120 : 60, i == 1 ? 132 : 72));
+      wait_s(3); CHECK(mode_back('2') && awake_at_l0());
+    }
   } else if (!strcmp(test, "refused")) {
     // macOS does not take the mode back, so Low Power is still on when the heat comes back: it is fancurve's own, and gets
     // its minute. The mode saved at first stays the one that comes back
@@ -3845,12 +3890,20 @@ static void test_lid_dock(pthread_t th, const char *test) {
     CHECK(logged("lid awake: L1: temperatures back to normal") == 1);
     display_is(1); until_level(LID_L0, 7); wait_s(2); CHECK(mode_back('2') && awake_at_l0());
     // it goes while the mode is being given back: it still comes back, at the next try
-    one_peak(2); wait_s(30); fault_on(RUN_DIR "/pm_hang_write");
+    one_peak(2); wait_s(90); fault_on(RUN_DIR "/pm_hang_write");  // the second L1 lasts two minutes
     until_level(LID_L0, 50); wait_s(0.5); CHECK(pm.pid && pm.target == 2);
     display_is(0); wait_s(8); CHECK(pm_is('1', '0') && settings.lid_saved_ac == 2 && awake_at_l0());
     wait_s(65); CHECK(mode_back('2') && awake_at_l0());
     // after it: L0 like any closed Mac, and the next L1 lasts
     one_peak(2); wait_s(600); CHECK(lid_state.level == LID_L1 && pm_is('1', '0') && lid_assertion && !sim_sleeps && logged(L1_OVER) == 2);
+  } else if (!strcmp(test, "woke")) {
+    // asleep at L1, and the display is gone when the Mac wakes: the report from before the sleep no longer counts, though the
+    // lease does. The next one ends L1 at once if the Mac has been cool meanwhile
+    one_peak(2); wait_s(30); sleep_closed(600);
+    CHECK(lid_lease.until > uptime() && !lid_external() && lid_state.level == LID_L1);
+    wait_s(200); CHECK(lid_state.level == LID_L1 && pm_is('1', '0') && lid_assertion && !sim_sleeps && !logged(L1_OVER));
+    display_is(0); wait_s(30); CHECK(lid_state.level == LID_L1 && !logged(L1_OVER));
+    display_is(1); until_level(LID_L0, 7); wait_s(2); CHECK(mode_back('2') && awake_at_l0());
   } else if (!strcmp(test, "lease")) {
     // no lease: L2 as ever, before, during and after. Before, Low Power stays; from L0 the mode still comes back
     for (int i = 0; i < 3; i++) {
@@ -3888,9 +3941,9 @@ static void test_lid_dock(pthread_t th, const char *test) {
     CHECK(mode_back('2') && quiet.active && awake_at_l0());
     // a choice made in the app at L1 waits for L1 to end, and wins over the saved mode
     one_peak(2); CHECK(!strcmp(ask("energy-mode ac 0"), "ok pending\n")); wait_s(5); CHECK(pm_is('1', '0') && settings.lid_saved_ac == 2);
-    until_level(LID_L0, 80); wait_s(4); CHECK(mode_back('0') && settings.user_powermode[0] == 0 && !settings.pending[0]);
+    until_level(LID_L0, 140); wait_s(4); CHECK(mode_back('0') && settings.user_powermode[0] == 0 && !settings.pending[0]);
     // the user's own Low Power, chosen at L1: it stays on, and is no Low Power of fancurve's any more
-    one_peak(0); CHECK(!strcmp(ask("energy-mode ac 1"), "ok pending\n")); until_level(LID_L0, 80); wait_s(4);
+    one_peak(0); CHECK(!strcmp(ask("energy-mode ac 1"), "ok pending\n")); until_level(LID_L0, 260); wait_s(4);
     CHECK(mode_back('1') && settings.user_powermode[0] == 1);
     size_t writes = pm_sets(); wait_s(60); sim_temp = 101;
     for (int i = 0; i < 20 && !lid_state.spikes; i++) wait_s(0.5);
@@ -3900,7 +3953,7 @@ static void test_lid_dock(pthread_t th, const char *test) {
     one_peak(2); wait_s(20); pm_set("0\n");
     pthread_mutex_lock(&smc_lock); energy_due = 1; pthread_mutex_unlock(&smc_lock);
     wait_s(3); CHECK(pm_is('1', '0') && settings.lid_saved_ac == 2 && logged("lid awake: L1: Low Power not in effect") == 1);
-    until_level(LID_L0, 80); wait_s(3); CHECK(mode_back('2') && awake_at_l0());
+    until_level(LID_L0, 500); wait_s(3); CHECK(mode_back('2') && awake_at_l0());
     phase4_lid(0); wait_s(5); CHECK(pm_is('0', '0') && settings.saved_powermode[0] == 2 && quiet.active);
     CHECK(!strcmp(ask("quiet off"), "ok\n")); wait_s(5); CHECK(pm_is('2', '0'));
   }

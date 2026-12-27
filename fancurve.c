@@ -658,8 +658,11 @@ enum { LID_ACT_NONE, LID_ACT_LOW_POWER, LID_ACT_SLEEP, LID_ACT_SHUTDOWN, LID_ACT
 enum { BATT_EVERY = 10 };  // seconds between battery readings
 enum { LID_L1_AVG_S = 60, LID_L1_FAN_S = 120, LID_L2_TRIP_S = 60, LID_L2_FAN_S = 300, LID_L2_FROM_L1_S = 600, LID_L3_MAX_S = 180 };
 // How long the average at disarm_avg leaves the Mac armed; how long normal temperatures last before L1's count runs back
-// and, with an external display, before L1 ends.
+// and, with an external display, before L1 ends for the first time.
 enum { LID_DISARM_S = 30, LID_L1_COOL_S = 60 };
+// The heat that comes back once L1 has ended is mostly the same load, and the mode would go up and down with it: every L1
+// that begins less than LID_APART_S after the last one ended wants twice the normal seconds, LID_COOL_MAX_S at most.
+enum { LID_COOL_MAX_S = 3600, LID_APART_S = 1800 };
 // L1's Low Power as the last pass over the energy modes left it. LOW_OFF: it can be asked for (not on, or still fancurve's
 // own from an L1 that is over). LOW_NO: nothing to wait for (on before the heat, refused, timed out, read back off; before
 // L1 also not known). LID_LOW_WAIT_S: how long an answer may take. LID_LOW_S: how long Low Power has, once in effect,
@@ -730,11 +733,13 @@ typedef struct {
 // owed: the heat ("spike", "trip") that waits for Low Power instead of being L2. full: the fans at their maximum for that
 // wait, from the first reading at l2_spike, which alone is never owed. low_asked, low_since: when L1 asked for Low Power
 // and when it was first seen in effect.
+// ended_at: when L1 last ended with the lid closed (0: never, or LID_APART_S ago). cool_wait: the normal seconds this L1
+// wants before it ends (0: LID_L1_COOL_S). drain: it ends only with the count back at 0.
 typedef struct {
-  int armed, regime, level, latched, spikes, hot, cooled, full;
+  int armed, regime, level, latched, spikes, hot, cooled, full, drain;
   const char *reason, *owed;
   double avg_since, trip_since, fans_since, fans_hot_since, maxc_since, over_since, normal_since, l1_hot, l1_last;
-  double low_asked, low_since;
+  double low_asked, low_since, ended_at, cool_wait;
   BattPair b;
 } Lid;
 // 1 while a spike or the average waits for Low Power instead of being L2: LID_LOW_WAIT_S for it to be in effect, then
@@ -757,7 +762,7 @@ static double lid_normal(Lid *s, const LidIn *in, const LidLimits *l) {
 // With an external display (in doubt, none) Low Power gives way with the lid closed too: nobody opens it to get the Mac
 // back to speed. Not while the fans are still at their maximum for it, nor on a reading at l2_spike.
 static int lid_gives_way(const Lid *s, const LidIn *in, double normal_s) {
-  return in->external && normal_s >= LID_L1_COOL_S && !s->full && !s->spikes;
+  return in->external && normal_s >= fmax(LID_L1_COOL_S, s->cool_wait) && !(s->drain && s->l1_hot > 0) && !s->full && !s->spikes;
 }
 // The ladder, once per cycle: the action to take now (LID_ACT_*), only when the level changes, or to give back the Low
 // Power of an L1 from before (low_left). L1 Low Power, L2 sleep (fans at maximum until it sleeps, lid_hold_max), L3
@@ -772,7 +777,7 @@ int lid_step(Lid *s, const LidIn *in, const LidLimits *l) {
     s->regime = s->latched = s->hot = s->cooled = 0; s->level = LID_L0; s->reason = NULL;
     s->avg_since = s->trip_since = s->fans_since = s->fans_hot_since = s->maxc_since = 0;
     s->normal_since = s->l1_hot = s->l1_last = s->low_asked = s->low_since = 0;
-    s->owed = NULL; s->full = 0;
+    s->owed = NULL; s->full = s->drain = 0; s->ended_at = s->cool_wait = 0;
     s->armed = in->enabled && in->on_ac && in->lease && in->console && in->sleep_disabled == 0 && in->can_assert &&
                in->chip_ok && in->avg_ok && !in->sensors_failed && in->batt == BATT_OK && !in->max_cooling &&
                in->batt_c < l->arm_batt &&
@@ -798,7 +803,11 @@ int lid_step(Lid *s, const LidIn *in, const LidLimits *l) {
     s->cooled = s->level == LID_L1 && normal_s >= LID_L1_COOL_S;
     s->l1_hot = fmax(0, s->l1_hot + (normal_s >= LID_L1_COOL_S ? -dt : normal_s < 0 && s->level == LID_L1 ? dt : 0));
     s->l1_last = now;
+    // Half of the ten minutes is gone: another L1 as long as this one, on top of what is left, would be L2 for a load that
+    // Low Power does cool.
+    if (s->level == LID_L1 && s->l1_hot >= LID_L2_FROM_L1_S / 2) s->drain = 1;
   }
+  if (s->level == LID_L0 && s->ended_at && now - s->ended_at >= LID_APART_S) s->ended_at = s->cool_wait = 0;
   const char *load = s->spikes >= 2 ? "spike" : trip_s >= LID_L2_TRIP_S ? "trip" : NULL;
   if (waits && load) s->owed = load;
   s->full = waits && (s->full || load || s->spikes);
@@ -821,23 +830,25 @@ int lid_step(Lid *s, const LidIn *in, const LidLimits *l) {
   if (r) { s->level = LID_L2; s->armed = 0; s->latched = 1; s->reason = r; s->owed = NULL; return LID_ACT_SLEEP; }
   if (s->level == LID_L1) {
     if (!lid_gives_way(s, in, normal_s)) return LID_ACT_NONE;
-    s->level = LID_L0; s->reason = NULL; s->cooled = 0; s->low_asked = s->low_since = 0;
+    s->level = LID_L0; s->reason = NULL; s->cooled = s->drain = 0; s->low_asked = s->low_since = 0; s->ended_at = now;
     return LID_ACT_RELEASE;
   }
   r = waits && s->spikes ? "spike" : avg_s >= LID_L1_AVG_S ? "average" : batt_over(&s->b, l->l1_batt) ? "battery"
       : fans_s >= LID_L1_FAN_S ? "fans_at_max" : NULL;
   if (!r) return LID_ACT_NONE;
   s->level = LID_L1; s->normal_since = 0; s->l1_last = s->low_asked = now; s->reason = r;
+  if (s->ended_at) s->cool_wait = fmin(LID_COOL_MAX_S, 2 * fmax(LID_L1_COOL_S, s->cool_wait));
   return LID_ACT_LOW_POWER;
 }
 // After slept s of sleep: nothing was observed meanwhile, so every condition starts over; L1's count and what was used of
-// Low Power's minute keep their value.
+// Low Power's minute keep their value. A sleep of LID_APART_S also sets the heat before it apart from the one after it.
 void lid_slept(Lid *s, double slept) {
   s->avg_since = s->trip_since = s->fans_since = s->fans_hot_since = s->maxc_since = s->over_since = s->normal_since = 0;
   s->spikes = s->cooled = 0; s->b = (BattPair){0}; s->owed = NULL; s->full = 0;
   if (s->l1_last > 0) s->l1_last += slept;
   if (s->low_asked > 0) s->low_asked += slept;
   if (s->low_since > 0) s->low_since += slept;
+  if (slept >= LID_APART_S) s->ended_at = s->cool_wait = 0;
 }
 // While Low Power is tried against 100 °C or the average at L2's limit, and from L2 until the Mac sleeps, with the lid not
 // known open: the fans at their maximum.
@@ -2765,6 +2776,7 @@ static void test_lid_low(void) {
       in.avg = hot >= 0 && !spikes ? (float)(trip + RND(15)) : (float)(55 + RND(normal ? 25 : 50));
       in.external = display && RND(30);
       in.avg_ok = (hot >= 0 && !spikes) || RND(20);
+      if (hot < 0 && !RND(100)) { lid_slept(&s, LID_APART_S); in.now += LID_APART_S; cool = -1; }
       if (s.level == LID_L1) {
         steps++;
         in.low = steps <= delay || answer == 0 ? LOW_ASKED : answer == 1 || (answer == 2 && steps > off) ? LOW_NO : LOW_ON;
@@ -2802,11 +2814,47 @@ static void test_lid_display(void) {
   assert(lid_run(&s, &in, &l, from + 65) == LID_ACT_SLEEP && !strcmp(s.reason, "spike") && s.latched);
   // L2 is not for the display to end
   in.chip = 60; assert(lid_run(&s, &in, &l, in.now + 3600) == LID_ACT_NONE && s.level == LID_L2 && s.latched);
-  // peaks as often as they can come: at least a minute of L1 each
+  // peaks as often as they can come: a minute of L1 at first, then twice as long each time, an hour at most (it was a
+  // minute each until 27 Dec 2026: the mode of a Mac under a steady load went up and down every 80 s)
   lid_closed(&s, &in, &l); in.external = 1;
   for (int i = 0; i < 50; i++) {
+    double wait = i < 6 ? 60 << i : LID_COOL_MAX_S;
     in.chip = 101; assert(lid_run(&s, &in, &l, in.now + 5) == LID_ACT_LOW_POWER); from = in.now;
-    in.chip = 60; assert(lid_run(&s, &in, &l, in.now + 300) == LID_ACT_RELEASE && in.now - from >= LID_L1_COOL_S);
+    in.chip = 60; assert(lid_run(&s, &in, &l, from + wait) == LID_ACT_NONE && s.level == LID_L1);
+    assert(lid_run(&s, &in, &l, in.now + 5) == LID_ACT_RELEASE);
+  }
+  // a minute again after LID_APART_S without L1, awake or not, after a sleep that long at L1, and once the lid opens
+  for (int c = 0; c < 6; c++) {
+    lid_closed(&s, &in, &l); in.external = 1;
+    for (int i = 0; i < 3; i++) {
+      in.chip = 101; assert(lid_run(&s, &in, &l, in.now + 5) == LID_ACT_LOW_POWER); in.chip = 60;
+      if (i < 2) assert(lid_run(&s, &in, &l, in.now + 300) == LID_ACT_RELEASE);
+    }
+    if (c < 4) assert(lid_run(&s, &in, &l, in.now + 300) == LID_ACT_RELEASE);
+    from = in.now;
+    double slept = c == 2 ? 900 : c == 3 || c == 4 ? LID_APART_S : c == 5 ? LID_APART_S - 5 : 0;
+    if (slept) { lid_slept(&s, slept); in.now += slept; }
+    if (c < 3) lid_run(&s, &in, &l, from + LID_APART_S - (c ? 5 : 10));
+    in.chip = 101; assert(c > 3 || lid_run(&s, &in, &l, in.now + 5) == LID_ACT_LOW_POWER);
+    in.chip = 60; from = in.now;
+    int longer = c == 0 || c == 5;
+    assert(lid_run(&s, &in, &l, from + (c == 0 ? 480 : c == 5 ? 240 : 60)) == LID_ACT_NONE && s.level == LID_L1);
+    assert(lid_run(&s, &in, &l, in.now + 5) == LID_ACT_RELEASE && (s.cool_wait > 0) == longer);
+    in.lid = LID_OPEN; lid_run(&s, &in, &l, in.now + 5); assert(s.armed && !s.cool_wait && !s.ended_at);
+    in.lid = LID_CLOSED; in.chip = 101; assert(lid_run(&s, &in, &l, in.now + 5) == LID_ACT_LOW_POWER);
+    in.chip = 60; assert(lid_run(&s, &in, &l, in.now + 65) == LID_ACT_RELEASE);
+  }
+  // a load that comes back at once, whatever time Low Power takes to cool it: as without a display, it never leads to
+  // sleep, and L1 comes back a few times, not all the time
+  for (int hot = 5; hot < LID_L2_FROM_L1_S; hot += 5) {
+    lid_closed(&s, &in, &l); in.external = 1;
+    int rounds = 0;
+    while (in.now < 6 * 3600) {
+      in.avg = 85; assert(lid_run(&s, &in, &l, in.now + 65) == LID_ACT_LOW_POWER); rounds++;
+      in.avg = 84; assert(lid_run(&s, &in, &l, in.now + hot) == LID_ACT_NONE);
+      in.avg = 60; assert(lid_run(&s, &in, &l, in.now + 2 * LID_COOL_MAX_S) == LID_ACT_RELEASE);
+    }
+    assert(rounds >= 7 && rounds <= 12);
   }
   // no display, or in doubt: L1 until the lid opens. One that comes later, on a Mac already cool: at once
   lid_at_l1(&s, &in, &l); in.avg = 60;
@@ -2832,19 +2880,24 @@ static void test_lid_display(void) {
   assert(lid_run(&s, &in, &l, 15) == LID_ACT_LOW_POWER); in.low = LOW_ASKED; in.chip = 60;
   assert(lid_run(&s, &in, &l, 20) == LID_ACT_NONE); in.low = LOW_ON;
   assert(lid_run(&s, &in, &l, 80) == LID_ACT_NONE && s.cooled && s.full && lid_run(&s, &in, &l, 85) == LID_ACT_RELEASE && !s.full);
-  // L1's count goes on past L0: 500 hot seconds and 60 normal ones, then L2 comes after 100 more. It goes back only while
+  // L1's count goes on past L0: 290 hot seconds and 60 normal ones, then L2 comes after 315 more. It goes back only while
   // normal, and stands still at L0 while hot
   lid_at_l1(&s, &in, &l); in.external = 1; in.avg = 84;
-  assert(lid_run(&s, &in, &l, 75 + 500) == LID_ACT_NONE && s.l1_hot == 500); in.avg = 60;
-  assert(lid_run(&s, &in, &l, in.now + 65) == LID_ACT_RELEASE && s.l1_hot == 495); in.avg = 85;
-  assert(lid_run(&s, &in, &l, in.now + 65) == LID_ACT_LOW_POWER && s.l1_hot == 495); in.avg = 84;
-  assert(lid_run(&s, &in, &l, in.now + 100) == LID_ACT_NONE && lid_run(&s, &in, &l, in.now + 5) == LID_ACT_SLEEP && !strcmp(s.reason, "l1_too_long"));
-  lid_at_l1(&s, &in, &l); in.external = 1; in.avg = 84; lid_run(&s, &in, &l, 75 + 500); in.avg = 60;
-  assert(lid_run(&s, &in, &l, in.now + 65) == LID_ACT_RELEASE && lid_run(&s, &in, &l, in.now + 300) == LID_ACT_NONE && s.l1_hot == 195 && !s.cooled);
-  // a lone peak there with Low Power refused: 60 normal seconds from the peak all the same
+  assert(lid_run(&s, &in, &l, 75 + 290) == LID_ACT_NONE && s.l1_hot == 290); in.avg = 60;
+  assert(lid_run(&s, &in, &l, in.now + 65) == LID_ACT_RELEASE && s.l1_hot == 285); in.avg = 85;
+  assert(lid_run(&s, &in, &l, in.now + 65) == LID_ACT_LOW_POWER && s.l1_hot == 285); in.avg = 84;
+  assert(lid_run(&s, &in, &l, in.now + 310) == LID_ACT_NONE && lid_run(&s, &in, &l, in.now + 5) == LID_ACT_SLEEP && !strcmp(s.reason, "l1_too_long"));
+  lid_at_l1(&s, &in, &l); in.external = 1; in.avg = 84; lid_run(&s, &in, &l, 75 + 290); in.avg = 60;
+  assert(lid_run(&s, &in, &l, in.now + 65) == LID_ACT_RELEASE && lid_run(&s, &in, &l, in.now + 90) == LID_ACT_NONE && s.l1_hot == 195 && !s.cooled);
+  // a lone peak there with Low Power refused: the normal seconds count from the peak all the same
   in.chip = 100; assert(lid_run(&s, &in, &l, in.now + 5) == LID_ACT_LOW_POWER); in.chip = 60; in.low = LOW_NO; from = in.now;
-  assert(lid_run(&s, &in, &l, from + 60) == LID_ACT_NONE && lid_run(&s, &in, &l, from + 65) == LID_ACT_RELEASE);
+  assert(lid_run(&s, &in, &l, from + 120) == LID_ACT_NONE && lid_run(&s, &in, &l, from + 125) == LID_ACT_RELEASE);
   assert(lid_run(&s, &in, &l, in.now + 600) == LID_ACT_NONE && s.l1_hot == 0);
+  // from five hot minutes at one L1 it ends with the count at 0 (since 27 Dec 2026; before, 500 hot seconds left 495, and
+  // the same load again was L2 after 105)
+  lid_at_l1(&s, &in, &l); in.external = 1; in.avg = 84;
+  assert(lid_run(&s, &in, &l, 75 + 500) == LID_ACT_NONE && s.l1_hot == 500); in.avg = 60; from = in.now;
+  assert(lid_run(&s, &in, &l, from + 555) == LID_ACT_NONE && s.level == LID_L1 && lid_run(&s, &in, &l, from + 560) == LID_ACT_RELEASE && s.l1_hot == 0);
   // a sleep starts the 60 s over
   lid_at_l1(&s, &in, &l); in.external = 1; in.avg = 60; lid_run(&s, &in, &l, 75 + 60);
   lid_slept(&s, 3600); in.now += 3600;
@@ -6740,7 +6793,7 @@ static void lid_sleep_went(double slept) {
   }
   lid_guard_idle(LID_UNKNOWN);
   lid_guard.display_until = 0;
-  lid_lease.reported = 0;  // the bit for the guard expires at wake; D6 still uses the lease as before
+  lid_lease.external = lid_lease.reported = 0;  // the display may have gone meanwhile: it counts once the app reports it again
   lid_observed = LID_UNKNOWN;
   batt_unreadable_since = -1;
   sleep_went(&lid_sleep);

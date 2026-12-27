@@ -271,6 +271,9 @@ struct LidGuardQuestions {
     private var showing: Double?
     private var reconciled = false
 
+    // Written out: before Swift 6.4 the private properties make the memberwise init private.
+    init(lastHandled: Double? = nil) { self.lastHandled = lastHandled }
+
     static func question(in v2: StatusV2?) -> Double? {
         guard v2?.lidGuard?.state == .asking else { return nil }
         return answerable(in: v2)

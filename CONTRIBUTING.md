@@ -82,9 +82,11 @@ minute before sleep, `lid-spike-one` that one hot reading turns it on and never 
 `lid-spike-blind` and `-noline` (also `-hot`) a read of the modes fails in that minute, in `-lost` it shows another
 mode; in `lid-spike-reread` and `-unknown` a read that failed is made again soon, and a bounded number of times;
 `lid-dock` is a closed Mac with an external display, where L1 ends once it is cool: the heat that comes back then or
-again and again (`-refused`, `-inflight`, `-rounds`), the display, the lease, the lid, a call and a choice that change
-meanwhile (`-unplug`, `-lease`, `-open`, `-call`), and a daemon that starts there (`-crash`, `-restart`); the
-`lid-other-` and `lid-guard-other-` scenarios add an app that prevents sleep, whose plain requests are dropped; `dev`
+again and again (`-refused`, `-inflight`, `-rounds`), a steady load whose temperature follows the energy mode and must
+not lead to sleep (`-load-<own mode>-<Low Power>`, in °C), the display, the lease, the lid, a call and a choice that
+change meanwhile (`-unplug`, `-lease`, `-open`, `-call`), a sleep after which the display has to be reported again
+(`-woke`), and a daemon that starts there (`-crash`, `-restart`); the `lid-other-` and `lid-guard-other-` scenarios
+add an app that prevents sleep, whose plain requests are dropped; `dev`
 builds the daemon with `-DDEV_PROBES` and runs its commands (root and the trusted app only) and the lid ladder, with no
 SMC write. `install.sh`'s check of the folders on the way to the programs runs on temporary folders and on the real
 `/usr/local/libexec`. The `fans` program runs on the same fake SMC. The slowest stop (ten fans that don't answer) is
