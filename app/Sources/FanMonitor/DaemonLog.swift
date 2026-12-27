@@ -226,6 +226,7 @@ enum DaemonLog {
         ("lid awake: closed-lid cooling off", []),
         ("lid awake: L%d (%s)", ["[a-z0-9_]{1,24}"]),
         ("lid awake: L1: temperatures back to normal", []),
+        ("lid awake: L1 over: cool, with an external display", []),
         ("lid awake: L1: Low Power in effect", []),
         ("lid awake: L1: Low Power was already on", []),
         ("lid awake: L1: Low Power not in effect", []),

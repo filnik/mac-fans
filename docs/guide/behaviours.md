@@ -101,11 +101,13 @@ additional permissions.
 | **Charging paused at 80% (Optimized Battery Charging). The charger covers the Mac.** | the battery is not charging on purpose, for example held at 80%. Not a warning. At another charge it says **Charging paused at 70%.** |
 | **Charged. The charger covers the Mac.** | the battery is full |
 | **The charger is near its maximum.** | for 60 seconds the charger has given at least 90% of what it and the cable agreed on, and the battery is not draining |
-| **Not enough: the battery drains while plugged in.** | plugged in, and the battery gives more than 1 W, averaged over the last 60 seconds; the average needs at least 20 seconds of readings. It clears after 60 seconds without draining |
+| **Not enough: the battery drains while plugged in.** | plugged in, the charger gives power, and the battery gives more than 1 W, averaged over the last 60 seconds; the average needs at least 20 seconds of readings. It clears after 60 seconds without draining |
+| **macOS is using the battery before the charger (Optimized Battery Charging).** | plugged in, the battery gives more than 1 W and the charger 1 W or less, with the same averages, and the charge is 75% or more. Not a warning |
+| **The charger gives no power: the battery is draining.** | the same with the charge under 75%, or unknown |
 | **On battery: the Mac uses 12 W.** | not plugged in |
 | **Power reading unavailable.** | the Mac gave no usable numbers |
 
-When two hold at once the worse wins: **Not enough**, then **The charger is near its maximum**, then the rest. A Mac
+When two hold at once the worse wins: a line about the battery draining, then **The charger is near its maximum**, then the rest. A Mac
 with no battery power telemetry hides **Battery**, the plug and the notification.
 
 **Not enough** adds **Use a charger of at least 60 W, and a cable rated for it.** The size is the next standard one
@@ -113,10 +115,24 @@ with no battery power telemetry hides **Battery**, the plug and the notification
 140 W it says 140 W. A cable that is rated for less than the charger limits the charger: **of 30 W** is what they agreed
 on, not what is printed on the box.
 
-While **Not enough** holds, a small plug shows in the menu bar after the number, **Overview** says **The charger
+**macOS is using the battery before the charger** is macOS's choice, not a fault. With Optimized Battery Charging, macOS
+can run a plugged-in Mac on its battery to bring the charge down, usually to 80%, and then goes back to the charger by
+itself. Fan Monitor sees only the watts and the charge: a charge limit you set in macOS may look the same. There is no
+plug, no line on **Overview** and no notification. To avoid it once, choose **Charge to Full Now** in macOS's battery menu.
+To turn it off, open **System Settings › Battery**, click the info button next to **Charging** (or **Battery Health**) and
+turn off **Optimized Battery Charging** ([Apple's page](https://support.apple.com/102338)).
+
+macOS's charge limits start at 80%, so under 75% a charger that gives nothing isn't macOS's choice any more. **The
+charger gives no power** then adds **Check the charger, the cable and the port.**
+
+The average starts again whenever the charger starts or stops giving power, so plugging in or the charger taking over
+again doesn't show a warning.
+
+While **Not enough** or **The charger gives no power** holds, a small plug shows in the menu bar after the number, **Overview** says **The charger
 isn't enough: the battery is draining**, and after 2 minutes of it a notification says **The charger isn't enough**
 with the real numbers: **The battery drains while the Mac is plugged in: it uses 45 W and the charger gives 30 W. Use a
-charger of at least 60 W.** It comes once each time you plug in. The notification, menu bar plug and charger line
+charger of at least 60 W.** When the charger gives nothing, **Overview** and the notification say **The charger gives no
+power** instead. The notification comes once each time you plug in. The notification, menu bar plug and charger line
 on **Overview** open **Battery**. **Settings › General › Notifications › Notify when the charger isn't enough**
 turns the notification off. It is on by default.
 
@@ -128,7 +144,10 @@ serial number, maker, model or name.
 
 **Battery › Power history** compares charger delivery (solid blue) with Mac draw (dashed grey) in watts. The second
 trace shows battery charge. **Battery** makes the charge trace larger and **Power** makes the watts trace larger.
-Amber stripes mark when the battery supplied more than 1 W while the Mac was plugged in. Green marks charging.
+Amber stripes mark when the battery supplied more than 1 W while the Mac was plugged in. Grey stripes mark when it did so
+because macOS chose the battery: the charger gave 1 W or less and the charge was 75% or more, **macOS uses the battery,
+plugged in**. The minute or two in which the charger starts or stops giving count with the grey stretch beside them.
+Green marks charging.
 
 Point at the chart to see the time, the charger's watts, the Mac's watts, battery charge and signed battery watts.
 Positive battery watts mean charging and negative watts mean the battery supplied power. While plugged in, a loss of
@@ -195,16 +214,17 @@ cool.
 
 While closed, the fans follow a stronger curve and Quiet Fans pauses. **By hand** stays in effect when it asks
 for more cooling than the closed-lid curve and gives way when the curve asks for more. For sustained heat, or a chip
-that reaches 100 °C, Fan Monitor requests Low Power. If that cools the Mac, it stays awake in Low Power.
+that reaches 100 °C, Fan Monitor requests Low Power. If that cools the Mac, it stays awake in Low Power. With an
+external display connected, the previous energy mode comes back once the Mac has been cool for a minute.
 
 Fan Monitor puts the Mac to sleep if, after a minute of Low Power, the chip is still at 100 °C or its average stays at
-**Sleep above** (90 °C by default, or 80 or 85 °C). During that minute the fans run at their maximum if the chip
-reached 100 °C or its average is at **Sleep above**; otherwise they follow the closed-lid curve. If Low Power was
-already on, or macOS doesn't turn it on, there is no such minute: the Mac goes to sleep as soon as it is that hot. A
-single brief peak never puts it to sleep. It also goes to sleep if it stays hot for ten minutes, and shorter spells of
-heat close together add up. Max cooling, high battery temperature and a missing temperature reading put it to sleep
-right away. Open the lid to clear that stop. Low Power returns to its previous setting once the lid is open and the
-Mac has cooled.
+**Sleep above** (90 °C by default, or 80 or 85 °C). During that minute the fans run at their maximum if the chip reached
+100 °C or its average is at **Sleep above**; otherwise they follow the closed-lid curve. If Low Power was already on, or
+macOS doesn't turn it on, there is no such minute: the Mac goes to sleep as soon as it is that hot. A single brief peak
+never puts it to sleep. It also goes to sleep if it stays hot for ten minutes after Fan Monitor asked for Low Power.
+Shorter spells of heat close together add up, and can put it to sleep before that minute is over. Max cooling, high
+battery temperature and a missing temperature reading put it to sleep right away. Open the lid to clear that stop.
+Without an external display, the previous energy mode comes back once the lid is open and the Mac has cooled.
 
 If the Mac gets dangerously hot and cannot sleep, Fan Monitor can shut it down. Save your work before leaving
 the Mac running closed. The service retries the shutdown request every 30 seconds if the Mac remains awake

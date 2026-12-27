@@ -21,6 +21,7 @@ Each entry is titled by what you see. Back to the [documentation](README.md).
 - [The energy mode shows "—", or has no High Power](#the-energy-mode-shows--or-has-no-high-power)
 - [The Mac slept with Keep awake on](#the-mac-slept-with-keep-awake-on)
 - [The battery drains while the Mac is plugged in](#the-battery-drains-while-the-mac-is-plugged-in)
+- [macOS is using the battery before the charger](#macos-is-using-the-battery-before-the-charger)
 - [Keep awake says paused](#keep-awake-says-paused)
 - [Keep awake came back after a restart](#keep-awake-came-back-after-a-restart)
 - [My Mac no longer sleeps by itself on the charger](#my-mac-no-longer-sleeps-by-itself-on-the-charger)
@@ -275,11 +276,27 @@ watts, a cable rated for less than the charger, or a port that gives less. **Pow
 what the charger and the cable agreed on, for example **30 W of 30 W** while the **Mac** uses 45 W.
 **Power history** highlights the times the battery drained while plugged in.
 
+If they say **The charger gives no power** instead, the charger is connected but gives about 0 W and the charge is under
+75%: a bigger charger would not help.
+
 **Solution:** use a charger of at least the size **Battery › Power** names, for example **Use a charger of at least
 60 W, and a cable rated for it.**, and a cable rated for that power, in a port that supplies it. A MacBook's own USB-C
-charger and cable are the safe choice. Or use less: quit the app that makes the Mac work hard. The warning clears 60
+charger and cable are the safe choice. Or use less: quit the app that makes the Mac work hard. For **The charger gives no
+power**, check the charger, the cable and the port: try another cable or port first. The warning clears 60
 seconds after the battery stops draining. To stop the notification, turn off **Settings › General › Notifications ›
 Notify when the charger isn't enough** ([the charger](guide/behaviours.md#the-charger)).
+
+## macOS is using the battery before the charger
+
+The **Battery** tab says **macOS is using the battery before the charger (Optimized Battery Charging).**, **Charger gives**
+is about 0 W and the charge goes down although the Mac is plugged in. **Power history** marks it with grey stripes. This
+is macOS's choice, not a fault: to reduce battery wear it brings the charge down, usually to 80%, and then goes back to
+the charger by itself.
+
+**Solution:** nothing to do. To charge fully this time, choose **Charge to Full Now** in macOS's battery menu. To stop it
+from happening, open **System Settings › Battery**, click the info button next to **Charging** (or **Battery Health**) and
+turn off **Optimized Battery Charging** ([Apple's page](https://support.apple.com/102338)). If the charge falls under 75%,
+Fan Monitor warns that the charger gives no power ([the charger](guide/behaviours.md#the-charger)).
 
 ## Keep awake says paused
 

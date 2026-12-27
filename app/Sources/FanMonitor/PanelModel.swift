@@ -16,7 +16,7 @@ struct MenuBarState: Sendable, Equatable {
     var quiet = false
     /// Keep awake holds the Mac awake now: a cup after the hand or the tortoise. Not while it waits or is paused.
     var keepAwake = false
-    /// The charger can't carry the Mac: the battery drains while plugged in. A plug after the cup.
+    /// The charger can't carry the Mac or gives nothing: the battery drains while plugged in. A plug after the cup.
     var charger = false
 
     static func make(status: FancurveStatus?, hottest: Double?) -> MenuBarState {
@@ -404,7 +404,7 @@ struct PanelModel: Sendable, Equatable {
     enum StatusLine: Equatable {
         /// A fan fancurve drives stands still: the sentence.
         case fanNotTurning(String)
-        /// The battery drains while the Mac is plugged in.
+        /// The battery drains while the Mac is plugged in, and not because macOS wants it.
         case chargerNotEnough
         case sleepDisabled
         case lidSlept(Double)
@@ -434,7 +434,7 @@ struct PanelModel: Sendable, Equatable {
         if let acted = recentLidGuardAction { return .lidGuardActed(acted) }
         if sleepDisabled { return .sleepDisabled }
         if let slept = recentLidSleep { return .lidSlept(slept) }
-        if charger.notEnough { return .chargerNotEnough }
+        if charger.warns { return .chargerNotEnough }
         switch awake.state {
         case .on: return .keepAwakeOn(until: awake.expires)
         case .waiting: return .keepAwakeWaiting
@@ -861,11 +861,11 @@ struct PanelModel: Sendable, Equatable {
         menu.quiet = quiet.on && v2?.lidControlsFans != true
         if menu.quiet { menu.hand = false }
         menu.keepAwake = awake.isOn
-        menu.charger = charger.notEnough
+        menu.charger = charger.warns
         menu.accessibilityLabel = String(localized: "Chip \(menu.text). \(card.title)") + (call.map { ". " + $0.title } ?? "")
             + (menu.quiet ? ". " + String(localized: "Quiet Fans on", comment: "Menu bar: spoken when quiet is on") : "")
             + (awake.isOn ? ". " + KeepAwake.Words.holding(awake, calendar) : "")
-            + (charger.notEnough ? ". " + Charger.Words.title : "")
+            + (charger.warns ? ". " + Charger.Words.title(charger.state) : "")
         var awake = awake
         awake.lidArmed = v2?.lidAwake?.armed == true
         awake.lidSleeps = v2?.lid?.closed != true || v2?.lid?.causesSleep != false

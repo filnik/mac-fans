@@ -66,6 +66,29 @@ extension LidWatchdogTests {
         #expect(LidNotice.sleepToTell(open, told: 0, now: Date(timeIntervalSince1970: woke + 900)) == nil)
     }
 
+    /// The ladder on a closed Mac (or an open one, without the regime), with the time of L1 when it is there.
+    private func ladder(regime: Bool = true, l1 time: Double? = nil, lowPower: Bool = true) throws -> StatusV2 {
+        var lid: [String: Any] = ["enabled": true, "armed": true, "regime": regime, "level": time == nil ? 0 : 1,
+                                  "latched": false, "threshold": 90]
+        if let time { lid["trip"] = ["reason": "spike", "time": time] }
+        return try #require(Samples.status(Samples.v2(["lid_awake": lid,
+                                                       "energy_mode": ["ac": lowPower ? 1 : 0, "battery": 0]]))?.v2)
+    }
+
+    @Test func `Low Power on a closed Mac is told once per closing even when L1 ends and comes back`() throws {
+        var notices = LidLowPowerNotices()
+        #expect(notices.update(try ladder(l1: 100, lowPower: false), last: 0) == nil)
+        #expect(notices.update(try ladder(l1: 100), last: 0) == 100)
+        #expect(notices.update(try ladder(l1: 100), last: 100) == nil)
+        for peak in 1...20 {
+            #expect(notices.update(try ladder(), last: 100) == nil)
+            #expect(notices.update(try ladder(l1: 100 + 70 * Double(peak)), last: 100) == nil)
+        }
+        #expect(notices.update(try ladder(regime: false), last: 100) == nil)
+        #expect(notices.update(try ladder(l1: 100), last: 100) == nil)
+        #expect(notices.update(try ladder(l1: 9000), last: 100) == 9000)
+    }
+
     @Test func `the sleep notice says when the Mac slept and not to open a lid already open`() {
         let time = Samples.now.timeIntervalSince1970
         #expect(LidNotice.sleptTitle == "Put to sleep: the closed Mac got too hot")

@@ -66,7 +66,7 @@ struct OverviewView: View {
         case .sleepDisabled: linkedLine(line, "exclamationmark.triangle", LidWords.sleepDisabled)
         case .lidGuardActed(let acted): linkedLine(line, LidGuardWords.symbol(acted.action), LidGuardWords.overview(acted))
         case .lidSlept(let time): linkedLine(line, "moon.zzz", LidWords.slept(at: time))
-        case .chargerNotEnough: linkedLine(line, Charger.symbol, Charger.Words.line)
+        case .chargerNotEnough: linkedLine(line, Charger.symbol, Charger.Words.line(model.charger.state))
         case .keepAwakeOn(let until):
             let snapshot = KeepAwake.Snapshot(state: .on, expires: until)
             linkedLine(line, KeepAwake.cup, KeepAwake.Words.holding(snapshot))

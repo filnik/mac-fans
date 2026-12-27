@@ -4,10 +4,19 @@ import Foundation
 struct PowerHistorySeries: Sendable {
     enum Source: Sendable, Equatable {
         case battery, draining, charging, paused, pluggedIn
+        /// Plugged in with a charger that gives nothing, at a charge where macOS may do it on purpose. Not a warning.
+        case usingBattery
     }
 
     struct Point: Sendable {
         let record: PowerHistoryRecord
+        /// The minute's own, unless `settle` found it to be the edge of what is beside it.
+        fileprivate(set) var source: Source?
+
+        init(record: PowerHistoryRecord) {
+            self.record = record
+            source = ownSource
+        }
 
         var time: Date { Date(timeIntervalSince1970: record.time) }
         var delivery: Double? { record.pluggedIn == false ? 0 : record.powerIn.map { max(0, $0) } }
@@ -18,11 +27,15 @@ struct PowerHistorySeries: Sendable {
             record.battery.map { record.pluggedIn == true && $0 < 0 && $0 >= Charger.Tracker.drain ? 0 : $0 }
         }
 
-        var source: Source? {
+        /// The charger gave nothing. A minute without its power is not one.
+        var isIdle: Bool { record.powerIn.map { $0 <= Charger.idleInput } == true }
+
+        private var ownSource: Source? {
             guard let pluggedIn = record.pluggedIn else { return nil }
             guard pluggedIn else { return .battery }
             switch battery {
-            case let watts? where watts < 0: return .draining
+            case let watts? where watts < 0:
+                return isIdle && Charger.idleDrain(percent: record.percent) == .usingBattery ? .usingBattery : .draining
             case let watts? where watts > 0: return .charging
             case 0? where record.percent != 100: return .paused
             default: return .pluggedIn
@@ -71,6 +84,8 @@ struct PowerHistorySeries: Sendable {
     }
 
     static let step: TimeInterval = 60
+    /// The charger takes over within seconds, which can fall across two minute records.
+    static let edge = 2
 
     /// Identifies this cached result for SwiftUI's canvas equality.
     let id = UUID()
@@ -91,8 +106,8 @@ struct PowerHistorySeries: Sendable {
         self.start = start
         end = now
         let first = start.timeIntervalSince1970, last = now.timeIntervalSince1970
-        let eligible = records.prefix { $0.time <= last }
-        self.points = eligible.drop { $0.time < first }.map { Point(record: $0) }
+        let eligible = Self.settle(records.prefix { $0.time <= last }.map(Point.init))
+        self.points = Array(eligible.drop { $0.record.time < first })
         sourceRuns = Self.runs(eligible)
         // The helper treats the end as exclusive. Include the current whole hour in the six-hour tick pattern.
         axis = HistorySeries.axis(range, start: start, end: now.addingTimeInterval(1), calendar: calendar).map {
@@ -161,11 +176,33 @@ struct PowerHistorySeries: Sendable {
         return run
     }
 
+    /// A minute in which the charger started or stopped giving averages both: a drain with some power, as a weak charger's.
+    /// Up to `edge` of them beside a stretch on the battery belong to it, and a single one after a plug-in is no drain yet.
+    private static func settle(_ own: [Point]) -> [Point] {
+        var points = own
+        var start = 0
+        while start < points.count {
+            guard points[start].source == .draining else { start += 1; continue }
+            var end = start + 1
+            while end < points.count, points[end].source == .draining, points[end].follows(points[end - 1]) { end += 1 }
+            if end - start <= edge, !points[start..<end].contains(where: \.isIdle) {
+                let older = start > 0 && points[start].follows(points[start - 1]) ? points[start - 1].source : nil
+                let newer = end < points.count && points[end].follows(points[end - 1]) ? points[end].source : nil
+                if older == .usingBattery || newer == .usingBattery {
+                    for index in start..<end { points[index].source = .usingBattery }
+                } else if older == .battery, end - start == 1 {
+                    points[start].source = .pluggedIn
+                }
+            }
+            start = end
+        }
+        return points
+    }
+
     /// Keep a source interval through a percent-only gap, but mark it ineligible for a rate.
-    private static func runs(_ records: ArraySlice<PowerHistoryRecord>) -> [SourceRun] {
+    private static func runs(_ points: [Point]) -> [SourceRun] {
         var runs: [SourceRun] = []
-        for record in records {
-            let point = Point(record: record)
+        for point in points {
             if let last = runs.last, last.last.isReadable, point.isReadable,
                point.follows(last.last), point.source == last.last.source {
                 runs[runs.count - 1].last = point

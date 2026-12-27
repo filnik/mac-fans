@@ -62,6 +62,7 @@ final class MonitorStore {
     @ObservationIgnored private var lidGuardPermissionAt = ContinuousClock.Instant.now
     @ObservationIgnored private var lidGuardCheckingPermission = false
     @ObservationIgnored private var lidNoticeAt: Double = 0
+    @ObservationIgnored private var lidLowPower = LidLowPowerNotices()
     @ObservationIgnored private var manualEnded: Date?
     @ObservationIgnored private var lastDuration = ManualDuration.untilSwitchBack
     /// When the app last sent `manual`: fancurve's status shows it only from its next cycle.
@@ -531,16 +532,12 @@ final class MonitorStore {
     private func notify(_ status: FancurveStatus?, now: Date) {
         var event = false
         if let v2 = status?.v2 {
-            let guardEvent = v2.lidGuard?.acted
             if let acted = LidGuardNotice.actedToTell(v2, now: now, defaults: defaults) {
                 LidGuardNotice.acted(acted)
             }
-            if let lid = v2.lidAwake {
-                if lid.level == 1, v2.energyMode?.ac == 1, let trip = lid.trip, trip.time > lidNoticeAt,
-                   guardEvent?.time != trip.time {
-                    lidNoticeAt = trip.time
-                    LidNotice.lowPower()
-                }
+            if let trip = lidLowPower.update(v2, last: lidNoticeAt) {
+                lidNoticeAt = trip
+                LidNotice.lowPower()
             }
             if let slept = LidNotice.sleepToTell(v2, told: lidNoticeAt, now: now) {
                 lidNoticeAt = slept

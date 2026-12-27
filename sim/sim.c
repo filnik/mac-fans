@@ -45,6 +45,9 @@ enum { SPEED = 20 };
 static volatile float sim_temp = 50;
 static volatile int sim_shutdowns, sim_lid_full_rpm, sim_shutdown_faults;
 static double sim_shutdown_at[4];
+static int sim_pm_reads, sim_settings_saves;
+// The shortest time between two reads of the modes, and when the second one since sim_pm_reads was 0 started.
+static double sim_pm_read_at, sim_pm_read_gap = 1e9, sim_pm_second_at;
 static volatile int sim_fail, sim_battery, sim_assertions, sim_smc_writes;
 // Set before a stop: the fan writes from then on, and how many came after the log said who stopped the daemon.
 static volatile int sim_stop_watch, sim_stop_writes, sim_stop_late;
@@ -599,6 +602,11 @@ static int sim_spawn(pid_t *pid, const char *path, const posix_spawn_file_action
     return rc;
   }
   if (strcmp(path, PMSET)) return EPERM;
+  if (!strcmp(argv[1], "-g")) {
+    if (sim_pm_reads++) sim_pm_read_gap = fmin(sim_pm_read_gap, mono() - sim_pm_read_at);
+    sim_pm_read_at = mono();
+    if (sim_pm_reads == 2) sim_pm_second_at = sim_pm_read_at;
+  }
   int hung_write = strcmp(argv[1], "-g") && access(RUN_DIR "/pm_hang_write", F_OK) == 0;
   int rc = posix_spawn(pid, path, fa, at, argv, envp);
   for (int i = 0; !rc && hung_write && i < 20000 && access(RUN_DIR "/pm_hang_write", F_OK) == 0; i++) usleep(500);
@@ -634,6 +642,7 @@ static ssize_t sim_pwrite(int fd, const void *buf, size_t n, off_t off) {
 static int sim_rename(const char *from, const char *to) {
   size_t n = strlen(to);
   if (sim_ring_die && n >= 14 && !strcmp(to + n - 14, "/temps-5s.ring")) { truncate(from, 20000); sim_ring_dies(); }
+  if (n >= 9 && !strcmp(to + n - 9, "/settings")) sim_settings_saves++;
   if (sim_no_log_old && n >= 17 && !strcmp(to + n - 17, "/fancurve.log.old")) { errno = EACCES; return -1; }
   return rename(from, to);
 }
@@ -3056,7 +3065,9 @@ static int test_lid_transitions(const char *test) {
     wait_s(55);
     CHECK(lid_state.level == LID_L2 && !strcmp(lid_state.reason, "l1_too_long"));
   } else if (!strcmp(test, "l1-cooled")) {
-    // Low Power cooled the Mac: past the ten minutes it is still awake, at L1 and in Low Power, also across a sleep
+    // Low Power cooled the Mac: past the ten minutes it is still awake, at L1 and in Low Power, also across a sleep. No
+    // external display here (since 27 Dec 2026 L1 ends with one)
+    CHECK(!strcmp(ask("lid-awake renew 180 0"), "ok\n"));
     pthread_mutex_lock(&smc_lock); lid_lease.until = 1e9; pthread_mutex_unlock(&smc_lock);  // the app stays
     sim_temp = 84; wait_s(100);
     CHECK(lid_state.level == LID_L1 && !strcmp(lid_state.reason, "average") && pm_is('1', '0') && !logged("lid awake: L1: temperatures"));
@@ -3268,7 +3279,7 @@ static void test_lid_phase4(pthread_t th, const char *test) {
     // Low Power already on it would sleep at once, so it does not
     int on = !strcmp(test, "burst-low-on");
     if (on) { CHECK(!strcmp(ask("energy-mode ac 1"), "ok pending\n")); wait_s(9); CHECK(pm_is('1', '0')); }
-    CHECK(!strcmp(ask("lid-awake ac 180 1"), "ok\n")); wait_s(6);
+    CHECK(!strcmp(ask("lid-awake ac 180 0"), "ok\n")); wait_s(6);
     CHECK(lid_assertion && lid_state.armed);
     sim_temp = 101; wait_s(12);
     CHECK(cur_t >= 100 && cur_t < 105 && lid_state.spikes == 2 && ctl.avg < 85 && lid_state.armed == !on && !!lid_assertion == !on);
@@ -3310,7 +3321,9 @@ static void test_lid_phase4(pthread_t th, const char *test) {
     CHECK(!sim_assertions && !ftst());
     return;
   }
-  CHECK(!strcmp(ask(!strcmp(test, "lease") ? "lid-awake ac 90 1" : "lid-awake ac 180 1"), "ok\n"));
+  // (27 Dec 2026) no external display where the closed Mac has to stay at L1 once it is cool: with one, L1 ends (lid-dock)
+  int no_display = !strncmp(test, "spike", 5) || !strcmp(test, "replay");
+  CHECK(!strcmp(ask(!strcmp(test, "lease") ? "lid-awake ac 90 1" : no_display ? "lid-awake ac 180 0" : "lid-awake ac 180 1"), "ok\n"));
   wait_s(5);
   CHECK(lid_assertion && lid_state.armed && !lid_state.regime);
   if (!strcmp(test, "term") || !strcmp(test, "crash")) {
@@ -3441,8 +3454,79 @@ static void test_lid_phase4(pthread_t th, const char *test) {
     sim_temp = 57;
     for (int i = 0; i < 40 && lid_state.level == LID_L1; i++) wait_s(0.5);
     CHECK(mono() - asked <= LID_LOW_WAIT_S + 1 && settings.lid_saved_ac == (late || no_read ? -1 : 0));
-    CHECK(logged(late ? "lid awake: L1: Low Power was already on" : "lid awake: L1: Low Power not in effect") == 1);
+    CHECK(logged("lid awake: L1: Low Power was already on") == late);
+    // (27 Dec 2026) a read that failed says nothing about Low Power, so no line: the 10 s end the wait. One a cycle at most
+    CHECK(logged("lid awake: L1: Low Power not in effect") == (!late && !no_read) && (!no_read || (sim_pm_read_gap >= 4 && energy_cur[0] == -1)));
+    // a read that works after L2 has nothing to say about L1
+    if (no_read) { unlink(RUN_DIR "/pm_hang"); wait_s(70); CHECK(pm_is('1', '0') && lid_state.level == LID_L2 && !logged("Low Power in effect")); }
     reason = "spike";
+  } else if (!strncmp(test, "spike-reread", 12)) {
+    // (27 Dec 2026) the read that L1 starts hangs, or shows no mode ("noline"), and the next one works: Low Power is on
+    // within the 10 s, a Mac that cools stays awake and one still hot sleeps inside the bound of 70 s. "one": a lone
+    // reading of 100 °C, and pmset works again only after the 10 s: Low Power late, with a minute that ends no later
+    int hot = strstr(test, "-hot") != NULL, noline = strstr(test, "noline") != NULL, one = strstr(test, "one") != NULL;
+    const char *fault = noline ? RUN_DIR "/pm_noline" : RUN_DIR "/pm_hang";
+    pthread_mutex_lock(&smc_lock); lid_lease.until = 1e9; pthread_mutex_unlock(&smc_lock);  // the app stays
+    after_poll();
+    FILE *f = fopen(fault, "w"); CHECK(f != NULL); if (f) fclose(f);
+    CHECK(energy_cur[0] == 0);
+    sim_pm_reads = 0; sim_temp = 101;
+    for (int i = 0; i < 20 && !lid_state.level; i++) wait_s(0.5);
+    double asked = mono();
+    CHECK(lid_state.level == LID_L1 && !sim_sleeps && sim_pm_reads == 1);
+    if (one) {
+      sim_temp = 57; wait_s(12);
+      CHECK(lid_state.level == LID_L1 && energy_cur[0] == -1 && !lid_state.low_since && cur_act != ACT_MAX);
+      wait_s(4);
+    } else wait_s(1);
+    unlink(fault);
+    if (!one) {
+      // in one wait, as the daemon's own poll: the read that hung is made again as it ends, not at the next cycle
+      wait_s(8); CHECK(lid_state.spikes == 2 && lid_state.owed && sim_pm_second_at - asked <= 5.5);
+      if (!hot) sim_temp = 57;
+    }
+    for (int i = 0; i < 24 && !lid_state.low_since; i++) wait_s(0.5);
+    CHECK(lid_state.level == LID_L1 && lid_state.low_since > 0 && (one || lid_state.low_since - asked <= LID_LOW_WAIT_S + 0.5) && !sim_sleeps);
+    CHECK(pm_is('1', '0') && settings.lid_saved_ac == 0 && sim_pm_read_gap <= 6);
+    CHECK(logged("lid awake: L1: Low Power in effect") == 1 && !logged("lid awake: L1: Low Power not in effect"));
+    if (hot && one) { wait_s(30); asked = mono() + 5; sim_temp = 101; }  // the first reading is 5 s at most after this
+    for (int i = 0; i < (hot ? 90 : 300) && lid_state.level == LID_L1; i++) wait_s(1);
+    if (hot) { CHECK(mono() - asked <= 71); reason = "spike"; }
+    else CHECK(lid_state.level == LID_L1 && lid_assertion && !sim_sleeps && cur_act != ACT_MAX && pm_is('1', '0'));
+  } else if (!strcmp(test, "spike-unknown-l1")) {
+    // the mode not known for minutes, its reads back to one a minute: a new L1 has quick ones of its own
+    pthread_mutex_lock(&smc_lock); lid_lease.until = 1e9; pthread_mutex_unlock(&smc_lock);  // the app stays
+    FILE *f = fopen(RUN_DIR "/pm_noline", "w"); CHECK(f != NULL); if (f) fclose(f);
+    pthread_mutex_lock(&smc_lock); energy_due = 1; pthread_mutex_unlock(&smc_lock);
+    wait_s(60); sim_temp = 84;
+    for (int i = 0; i < 300 && !lid_state.level; i++) wait_s(0.5);
+    sim_pm_reads = 0; wait_s(33);
+    CHECK(lid_state.level == LID_L1 && !strcmp(lid_state.reason, "average") && within(sim_pm_reads, 5, 7) && energy_cur[0] == -1);
+    unlink(RUN_DIR "/pm_noline"); sim_temp = 57; wait_s(62);
+    CHECK(lid_state.level == LID_L1 && lid_low_now == LOW_ON && pm_is('1', '0') && lid_assertion && !sim_sleeps);
+  } else if (!strcmp(test, "spike-unknown")) {
+    // (27 Dec 2026) at L0 one read of the modes that fails: known again at the next cycle, not a minute later, so one
+    // reading of 100 °C gets Low Power. A mode never shown is read 6 times more and then once a minute
+    pthread_mutex_lock(&smc_lock); lid_lease.until = 1e9; pthread_mutex_unlock(&smc_lock);  // the app stays
+    for (int i = 0; i < 2; i++) {  // pmset hangs, then it shows no mode
+      const char *fault = i ? RUN_DIR "/pm_noline" : RUN_DIR "/pm_hang";
+      FILE *f = fopen(fault, "w"); CHECK(f != NULL); if (f) fclose(f);
+      pthread_mutex_lock(&smc_lock); energy_due = 1; pthread_mutex_unlock(&smc_lock);
+      wait_s(i ? 0.5 : 2); unlink(fault);
+      wait_s(i ? 0.5 : 4); CHECK(i ? energy_cur[0] == -1 : 1);
+      wait_s(6); CHECK(energy_cur[0] == 0 && !lid_state.level && lid_state.regime);
+    }
+    FILE *f = fopen(RUN_DIR "/pm_noline", "w"); CHECK(f != NULL); if (f) fclose(f);
+    pthread_mutex_lock(&smc_lock); energy_due = 1; sim_pm_reads = 0; sim_pm_read_gap = 1e9; pthread_mutex_unlock(&smc_lock);
+    size_t writes = pm_sets();
+    wait_s(630);
+    CHECK(energy_cur[0] == -1 && within(sim_pm_reads, 1 + 6 + 9, 1 + 6 + 11) && sim_pm_read_gap >= 4 && pm_sets() == writes);
+    unlink(RUN_DIR "/pm_noline"); wait_s(65);
+    CHECK(energy_cur[0] == 0 && lid_state.regime && !lid_state.level && !sim_sleeps);
+    sim_temp = 101;
+    for (int i = 0; i < 20 && !lid_state.level; i++) wait_s(0.5);
+    sim_temp = 57; wait_s(2);
+    CHECK(lid_state.level == LID_L1 && lid_low_now == LOW_ON && pm_is('1', '0') && lid_assertion && !sim_sleeps);
   } else if (!strncmp(test, "spike-blind", 11) || !strncmp(test, "spike-noline", 12) || !strcmp(test, "spike-lost")) {
     // Low Power is in effect and one read of the modes inside its minute goes wrong: pmset hangs ("blind") or shows no
     // mode ("noline"). That does not mean that Low Power went off: a Mac that cooled stays awake, one still hot sleeps
@@ -3629,6 +3713,199 @@ static void test_lid_phase4(pthread_t th, const char *test) {
   term(th);
   CHECK(logged("lid awake: L1: Low Power not in effect") == lost_lines && (!at_l1 || (pm_is('0', '0') && settings.lid_saved_ac == -1)));
   CHECK(!ftst() && !sim_assertions && !sim_fan_manual(0) && !sim_fan_manual(1) && !sim_order_bad);
+}
+
+// --- L1 with an external display (27 Dec 2026): it ends once the closed Mac is cool, and the mode comes back ---
+static void lease_stays(void) { pthread_mutex_lock(&smc_lock); lid_lease.until = 1e9; pthread_mutex_unlock(&smc_lock); }
+static void display_is(int external) { CHECK(!strcmp(ask(external ? "lid-awake renew 180 1" : "lid-awake renew 180 0"), "ok\n")); lease_stays(); }
+static void fault_on(const char *path) { FILE *f = fopen(path, "w"); CHECK(f != NULL); if (f) fclose(f); }
+static void until_level(int level, int s) { for (int i = 0; i < 2 * s && lid_state.level != level; i++) wait_s(0.5); CHECK(lid_state.level == level); }
+// One reading of 100 °C or more, then a cool Mac at L1 in Low Power, with mode saved.
+static double one_peak(int saved) {
+  sim_temp = 101; until_level(LID_L1, 10);
+  double at = mono();
+  CHECK(lid_state.spikes == 1 && !strcmp(lid_state.reason, "spike") && cur_act == ACT_MAX);
+  sim_temp = 57; wait_s(4);
+  CHECK(pm_is('1', '0') && lid_low && lid_low_now == LOW_ON && settings.lid_saved_ac == saved && has("\"trip\":{\"reason\":\"spike\""));
+  return at;
+}
+static int mode_back(char mode) { return pm_is(mode, '0') && settings.lid_saved_ac == -1 && energy_cur[0] == mode - '0' && !lid_low; }
+static int awake_at_l0(void) {
+  return !lid_state.level && lid_state.regime && lid_state.armed && !lid_state.latched && lid_assertion && !sim_sleeps && cur_act != ACT_MAX &&
+         has("\"armed\":true,\"regime\":true,\"level\":0,\"latched\":false,") && has("\"trip\":null");
+}
+#define L1_OVER "lid awake: L1 over: cool, with an external display"
+static void test_lid_dock(pthread_t th, const char *test) {
+  wait_s(13);
+  sim_peer = 501;
+  if (!strcmp(test, "restart")) {
+    // the daemon of "crash" died at L1: nothing is armed with the lid closed, and the mode it saved is given back on the
+    // same conditions, a display and 60 s of normal temperatures
+    CHECK(settings.lid_saved_ac == 2 && lid_low && pm_is('1', '0') && !lid_state.regime && !lid_state.level && lid_now == LID_CLOSED);
+    wait_s(100); CHECK(lid_low && pm_is('1', '0'));  // no lease
+    display_is(0); wait_s(100); CHECK(lid_low && pm_is('1', '0'));
+    sim_temp = 79; wait_s(60); display_is(1); wait_s(120);  // 82 °C is not normal
+    CHECK(ctl.avg >= 80 && lid_low && pm_is('1', '0') && !logged(L1_OVER));
+    sim_temp = 57;
+    while (ctl.avg >= 80) wait_s(0.5);
+    double cool = mono();
+    for (int i = 0; i < 160 && lid_low; i++) wait_s(0.5);
+    CHECK(within(mono() - cool, 59, 66) && logged(L1_OVER) == 1);
+    wait_s(3);
+    CHECK(mode_back('2') && !lid_state.regime && !lid_state.level && !lid_assertion && has("\"trip\":null") && !sim_sleeps);
+    size_t writes = pm_sets(); wait_s(180);
+    CHECK(pm_sets() == writes && logged(L1_OVER) == 1);
+    term(th);
+    CHECK(pm_is('2', '0') && !ftst() && !sim_assertions && !sim_order_bad);
+    return;
+  }
+  CHECK(!strcmp(ask("energy-mode ac 2"), "ok pending\n")); wait_s(4);
+  CHECK(pm_is('2', '0') && energy_cur[0] == 2);
+  if (!strcmp(test, "call")) { CHECK(!strcmp(ask("quiet 600"), "ok\n")); quiet.until = 1e9; wait_s(6); CHECK(pm_is('0', '0') && settings.saved_powermode[0] == 2); }
+  CHECK(!strcmp(ask("lid-awake ac 180 1"), "ok\n")); lease_stays(); wait_s(6); CHECK(lid_state.armed);
+  phase4_lid(1); wait_s(3);
+  CHECK(lid_assertion && lid_state.regime && !lid_state.level && lid_external() && pm_is('2', '0'));
+  if (!strcmp(test, "crash")) { one_peak(2); return; }  // the process exits without the stop path
+  if (!strcmp(test, "")) {
+    double at = one_peak(2);
+    wait_s(50); CHECK(lid_state.level == LID_L1 && pm_is('1', '0'));
+    until_level(LID_L0, 25);
+    CHECK(within(mono() - at, 60, 72) && logged(L1_OVER) == 1);
+    wait_s(2); CHECK(mode_back('2') && awake_at_l0());
+    size_t writes = pm_sets();
+    wait_s(300); CHECK(pm_sets() == writes && awake_at_l0());
+    // later heat starts from L0, with a Low Power and a minute of its own, and still sleeps inside the bound
+    double from = mono(); sim_temp = 101; until_level(LID_L1, 10); wait_s(8);
+    CHECK(settings.lid_saved_ac == 2 && pm_is('1', '0') && lid_state.low_since >= from);
+    double in_effect = lid_state.low_since;
+    until_level(LID_L2, 90);
+    CHECK(within(mono() - in_effect, 59, 62) && mono() - from <= 5 + 70 + 1 && !strcmp(lid_state.reason, "spike") && sim_sleeps > 0);
+    // L2 stays until the lid opens, display or not
+    sim_temp = 57; wait_s(200); CHECK(lid_state.level == LID_L2 && lid_state.latched && pm_is('1', '0') && logged(L1_OVER) == 1);
+    phase4_lid(0); wait_s(10); CHECK(mode_back('2') && !lid_state.level);
+  } else if (!strcmp(test, "rounds")) {
+    // a peak as soon as L1 is over, again and again: a minute apart, each with two writes, two saves and five lines
+    enum { ROUNDS = 12 };
+    int log0 = logged("lid awake: "), mode0 = logged("power mode"), saves = sim_settings_saves;
+    size_t writes = pm_sets(), one = 0;
+    double last = 0;
+    for (int i = 0; i < ROUNDS; i++) {
+      double at = one_peak(2);
+      CHECK(!last || at - last >= 60);
+      last = at;
+      until_level(LID_L0, 80); wait_s(2);
+      CHECK(mode_back('2'));
+      if (!i) one = pm_sets() - writes;
+    }
+    CHECK(one > 0 && pm_sets() - writes == ROUNDS * one && sim_settings_saves - saves == 2 * ROUNDS);
+    CHECK(logged("lid awake: ") - log0 == 3 * ROUNDS && logged("power mode") - mode0 == 2 * ROUNDS && logged(L1_OVER) == ROUNDS);
+    wait_s(10); CHECK(awake_at_l0());
+  } else if (!strcmp(test, "refused")) {
+    // macOS does not take the mode back, so Low Power is still on when the heat comes back: it is fancurve's own, and gets
+    // its minute. The mode saved at first stays the one that comes back
+    one_peak(2);
+    wait_s(30); fault_on(RUN_DIR "/pm_refuse");
+    until_level(LID_L0, 50); wait_s(3);
+    CHECK(pm_is('1', '0') && energy_cur[0] == 1 && settings.lid_saved_ac == 2 && !lid_low && awake_at_l0());
+    // while the mode can't be read there is nothing to ask for, as ever at L0: one reading does nothing
+    fault_on(RUN_DIR "/pm_noline"); pthread_mutex_lock(&smc_lock); energy_due = 1; pthread_mutex_unlock(&smc_lock);
+    wait_s(1); sim_temp = 101;
+    for (int i = 0; i < 20 && !lid_state.spikes; i++) wait_s(0.5);
+    sim_temp = 57; CHECK(energy_cur[0] == -1 && awake_at_l0());
+    unlink(RUN_DIR "/pm_noline"); wait_s(6); CHECK(energy_cur[0] == 1 && awake_at_l0());
+    size_t writes = pm_sets();
+    double from = mono(); sim_temp = 101; until_level(LID_L1, 10); wait_s(8);
+    CHECK(lid_low_now == LOW_ON && lid_state.low_since > 0 && lid_state.owed && settings.lid_saved_ac == 2 && !sim_sleeps && pm_sets() == writes);
+    until_level(LID_L2, 90);
+    CHECK(within(mono() - from, 60, 5 + 70 + 1) && !strcmp(lid_state.reason, "spike"));
+    unlink(RUN_DIR "/pm_refuse"); sim_temp = 57;
+    phase4_lid(0); wait_s(60); CHECK(mode_back('2'));
+  } else if (!strcmp(test, "inflight") || !strcmp(test, "inflight-done")) {
+    // the heat comes back while the write that gives the mode back hangs, before ("inflight") or after it took effect
+    int done = !strcmp(test, "inflight-done");
+    one_peak(2);
+    wait_s(30); fault_on(done ? RUN_DIR "/pm_hold_write" : RUN_DIR "/pm_hang_write");
+    until_level(LID_L0, 50);
+    double from = mono(); sim_temp = 101; wait_s(0.5);
+    CHECK(pm.pid && pm.source == 0 && pm.target == 2 && !lid_low && settings.lid_saved_ac == 2 && energy_cur[0] == 1);
+    for (int i = 0; done && i < 2000 && !pm_is('2', '0'); i++) usleep(500);
+    CHECK(pm_is(done ? '2' : '1', '0'));
+    until_level(LID_L1, 10); wait_s(1); unlink(RUN_DIR "/pm_hold_write");
+    CHECK(settings.lid_saved_ac == 2 && lid_low);
+    for (int i = 0; i < 40 && !lid_state.low_since; i++) wait_s(0.5);
+    CHECK(lid_low_now == LOW_ON && lid_state.owed && pm_is('1', '0') && settings.lid_saved_ac == 2 && !sim_sleeps);
+    CHECK(strstr(settings_file(), "lid_saved_powermode_ac=2\n") != NULL && !logged("not in effect"));
+    until_level(LID_L2, 90);
+    CHECK(within(mono() - from, 60, 5 + 70 + 1) && !strcmp(lid_state.reason, "spike"));
+    sim_temp = 57; phase4_lid(0); wait_s(10); CHECK(mode_back('2'));
+  } else if (!strcmp(test, "unplug")) {
+    // the display goes before the 60 s are over: nothing changes until the lid opens, or a display is there again
+    one_peak(2); wait_s(30); display_is(0); wait_s(600);
+    CHECK(lid_state.level == LID_L1 && pm_is('1', '0') && lid_assertion && !sim_sleeps && !logged(L1_OVER));
+    CHECK(logged("lid awake: L1: temperatures back to normal") == 1);
+    display_is(1); until_level(LID_L0, 7); wait_s(2); CHECK(mode_back('2') && awake_at_l0());
+    // it goes while the mode is being given back: it still comes back, at the next try
+    one_peak(2); wait_s(30); fault_on(RUN_DIR "/pm_hang_write");
+    until_level(LID_L0, 50); wait_s(0.5); CHECK(pm.pid && pm.target == 2);
+    display_is(0); wait_s(8); CHECK(pm_is('1', '0') && settings.lid_saved_ac == 2 && awake_at_l0());
+    wait_s(65); CHECK(mode_back('2') && awake_at_l0());
+    // after it: L0 like any closed Mac, and the next L1 lasts
+    one_peak(2); wait_s(600); CHECK(lid_state.level == LID_L1 && pm_is('1', '0') && lid_assertion && !sim_sleeps && logged(L1_OVER) == 2);
+  } else if (!strcmp(test, "lease")) {
+    // no lease: L2 as ever, before, during and after. Before, Low Power stays; from L0 the mode still comes back
+    for (int i = 0; i < 3; i++) {
+      int sleeps = sim_sleeps;
+      if (i) { lid_arm_and_close(); lease_stays(); }
+      one_peak(2); wait_s(30);
+      if (i == 1) fault_on(RUN_DIR "/pm_hang_write");
+      if (i) until_level(LID_L0, 50);
+      if (i) wait_s(i == 1 ? 0.5 : 5);
+      CHECK(i == 1 ? pm.pid && pm.target == 2 : i == 2 ? mode_back('2') : lid_low);
+      pthread_mutex_lock(&smc_lock); lid_lease.until = uptime(); pthread_mutex_unlock(&smc_lock);
+      wait_s(8);
+      CHECK(lid_state.level == LID_L2 && !strcmp(lid_state.reason, "lease_expired") && !lid_assertion && sim_sleeps > sleeps);
+      wait_s(70); CHECK(i ? mode_back('2') : lid_low && pm_is('1', '0'));
+      sim_temp = 57; phase4_lid(0); wait_s(10); CHECK(mode_back('2') && logged(L1_OVER) == i);
+    }
+  } else if (!strcmp(test, "open")) {
+    // the lid opens while the mode is being given back: the write that hung is made again within the minute
+    one_peak(2); wait_s(30); fault_on(RUN_DIR "/pm_hang_write");
+    until_level(LID_L0, 50); wait_s(0.5); CHECK(pm.pid && pm.target == 2);
+    phase4_lid(0); CHECK(!lid_state.regime && !lid_state.level && lid_state.armed && lid_assertion && !lid_low && !sim_sleeps);
+    CHECK(settings.lid_saved_ac == (pm_is('2', '0') ? -1 : 2));
+    wait_s(60); CHECK(mode_back('2'));
+    size_t writes = pm_sets(); wait_s(120); CHECK(pm_sets() == writes && mode_back('2') && logged(L1_OVER) == 1);
+    // opened at L1 and closed again, hot all along: not armed, and the mode still comes back once the closed Mac is cool
+    phase4_lid(1); sim_temp = 84; until_level(LID_L1, 150); wait_s(3); CHECK(lid_state.reason && !strcmp(lid_state.reason, "average") && pm_is('1', '0'));
+    phase4_lid(0); CHECK(!lid_state.level && !lid_state.armed && !lid_assertion && lid_low && ctl.avg >= 80);
+    phase4_lid(1); wait_s(100); CHECK(!lid_state.regime && lid_low && pm_is('1', '0') && settings.lid_saved_ac == 2 && logged(L1_OVER) == 1);
+    sim_temp = 57;
+    for (int i = 0; i < 160 && lid_low; i++) wait_s(1);
+    wait_s(3); CHECK(mode_back('2') && !lid_state.regime && !lid_state.level && logged(L1_OVER) == 2 && !sim_sleeps);
+  } else if (!strcmp(test, "call")) {
+    // a call since before the lid closed: held off while it is closed, its Automatic again once it opens
+    one_peak(2); until_level(LID_L0, 80); wait_s(3);
+    CHECK(mode_back('2') && quiet.active && awake_at_l0());
+    // a choice made in the app at L1 waits for L1 to end, and wins over the saved mode
+    one_peak(2); CHECK(!strcmp(ask("energy-mode ac 0"), "ok pending\n")); wait_s(5); CHECK(pm_is('1', '0') && settings.lid_saved_ac == 2);
+    until_level(LID_L0, 80); wait_s(4); CHECK(mode_back('0') && settings.user_powermode[0] == 0 && !settings.pending[0]);
+    // the user's own Low Power, chosen at L1: it stays on, and is no Low Power of fancurve's any more
+    one_peak(0); CHECK(!strcmp(ask("energy-mode ac 1"), "ok pending\n")); until_level(LID_L0, 80); wait_s(4);
+    CHECK(mode_back('1') && settings.user_powermode[0] == 1);
+    size_t writes = pm_sets(); wait_s(60); sim_temp = 101;
+    for (int i = 0; i < 20 && !lid_state.spikes; i++) wait_s(0.5);
+    sim_temp = 57; wait_s(20); CHECK(awake_at_l0() && pm_sets() == writes);
+    CHECK(!strcmp(ask("energy-mode ac 2"), "ok pending\n")); wait_s(5); CHECK(mode_back('2'));
+    // a mode set in System Settings at L1: Low Power again, as before, and the saved mode comes back
+    one_peak(2); wait_s(20); pm_set("0\n");
+    pthread_mutex_lock(&smc_lock); energy_due = 1; pthread_mutex_unlock(&smc_lock);
+    wait_s(3); CHECK(pm_is('1', '0') && settings.lid_saved_ac == 2 && logged("lid awake: L1: Low Power not in effect") == 1);
+    until_level(LID_L0, 80); wait_s(3); CHECK(mode_back('2') && awake_at_l0());
+    phase4_lid(0); wait_s(5); CHECK(pm_is('0', '0') && settings.saved_powermode[0] == 2 && quiet.active);
+    CHECK(!strcmp(ask("quiet off"), "ok\n")); wait_s(5); CHECK(pm_is('2', '0'));
+  }
+  term(th);
+  CHECK(!ftst() && !sim_assertions && !sim_fan_manual(0) && !sim_fan_manual(1) && !sim_order_bad && pm_is('2', '0') && settings.lid_saved_ac == -1);
 }
 
 static void until_guard(int state) {
@@ -5521,7 +5798,7 @@ int main(int argc, char **argv) {
     memcpy(laptop, keys_m4, sizeof keys_m4);
     memcpy(laptop + sizeof keys_m4 / sizeof *keys_m4, keys_lid + sizeof keys_lid / sizeof *keys_lid - 4, 4 * sizeof *laptop);
     sim_table(laptop, sizeof laptop / sizeof *laptop);
-    sim_clamshell = !strcmp(machine, "lid-reboot") || !strcmp(machine, "lid-guard-restart") || !strcmp(machine, "lid-guard-reboot");
+    sim_clamshell = !strcmp(machine, "lid-reboot") || !strcmp(machine, "lid-dock-restart") || !strcmp(machine, "lid-guard-restart") || !strcmp(machine, "lid-guard-reboot");
     sim_causes = !sim_clamshell;
     key_named("MSLD")->b[0] = (uint8_t)sim_clamshell;
     if (strcmp(machine, "soak")) sim_temp = 60;
@@ -5631,6 +5908,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(machine, "m5x")) test_m5x(th);
     else if (!strcmp(machine, "lid")) test_lid(th);
     else if (!strncmp(machine, "lid-guard-", 10)) test_lid_guard(th, machine + 10);
+    else if (!strncmp(machine, "lid-dock", 8)) test_lid_dock(th, machine + (machine[8] ? 9 : 8));
     else if (!strncmp(machine, "lid-", 4)) test_lid_phase4(th, machine + 4);
 #ifdef DEV_PROBES
     else if (!strcmp(machine, "dev")) test_dev(th);

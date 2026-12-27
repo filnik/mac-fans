@@ -37,9 +37,14 @@ enum Charger {
         case reading(Reading)
     }
 
-    /// Worst first: Not enough, then At the limit, then the rest.
+    /// Worst first: a drain, then At the limit, then the rest.
     enum State: Sendable, Equatable {
         case absent, unavailable, onBattery, notEnough, atLimit
+        /// Connected and giving nothing, with a charge too low for macOS to be holding it: a dead charger or cable.
+        case noPower
+        /// Connected and giving nothing at a charge where macOS does it on purpose, to bring the battery to its limit
+        /// (Optimized Battery Charging). Not a warning.
+        case usingBattery
         /// Charging stops by choice, for example held at 80%. Not a warning.
         case chargingPaused(percent: Int?)
         case full, good
@@ -47,8 +52,32 @@ enum Charger {
 
     /// What the windows of `Tracker` say, apart from the reading itself.
     struct Facts: Sendable, Equatable {
-        var notEnough = false
+        var drain: Drain?
         var atLimit = false
+    }
+
+    /// Why the battery drains while plugged in, by what the charger gives.
+    enum Drain: Sendable, Equatable {
+        case notEnough, noPower, usingBattery
+
+        var state: State {
+            switch self {
+            case .notEnough: .notEnough
+            case .noPower: .noPower
+            case .usingBattery: .usingBattery
+            }
+        }
+    }
+
+    /// At or under this the charger gives nothing: 0.12 to 0.16 W recorded while macOS ran a Mac on its battery. A Mac
+    /// at rest can take as little from a working charger, so it means something only together with a drain.
+    static let idleInput = 1.0
+    /// macOS's charge limits start at 80%, and charging starts again once a Mac is more than 5% under its limit: one that
+    /// drains further isn't held there on purpose. Eleven such drains recorded on one Mac all ended at 80 to 82%.
+    static let holdFloor = 75
+
+    static func idleDrain(percent: Int?) -> Drain {
+        percent.map { $0 >= holdFloor } == true ? .usingBattery : .noPower
     }
 
     /// The state of one reading. A pure function of its arguments.
@@ -58,7 +87,7 @@ enum Charger {
         case .unavailable: return .unavailable
         case .reading(let reading):
             guard reading.pluggedIn else { return .onBattery }
-            if facts.notEnough { return .notEnough }
+            if let drain = facts.drain { return drain.state }
             if facts.atLimit { return .atLimit }
             if reading.fullyCharged || (reading.percent == 100 && !reading.charging) { return .full }
             if !reading.charging, reading.notCharging { return .chargingPaused(percent: reading.percent) }
@@ -81,6 +110,8 @@ enum Charger {
         /// The average needs readings this far apart: one reading is no average.
         static let minimumSpan: TimeInterval = 20
         static let drain = -1.0
+        /// A drain that ended this long ago belongs to the change: the battery carries the Mac until the charger takes over.
+        static let lately: TimeInterval = 10
         static let nearLimit = 0.9
         static let peakSpan: TimeInterval = 600
         /// The readings of the 60 s window: every 2 s is 30; the power source's own events add a few.
@@ -88,11 +119,14 @@ enum Charger {
         /// The loads of the last 10 minutes: every 2 s is 300.
         static let peakCap = 300
 
-        private(set) var samples: [(time: Date, battery: Double)] = []
+        typealias Sample = (time: Date, powerIn: Double, battery: Double)
+
+        private(set) var samples: [Sample] = []
         private(set) var peaks: [(time: Date, load: Double)] = []
         private var highSince: Date?
         private var lastDrain: Date?
-        private(set) var notEnough = false
+        private var undecidedSince: Date?
+        private(set) var drain: Drain?
         private var atLimit = false
 
         /// Unplugged: the windows start again. The peaks stay: they are the Mac's own load.
@@ -100,7 +134,8 @@ enum Charger {
             samples = []
             highSince = nil
             lastDrain = nil
-            notEnough = false
+            undecidedSince = nil
+            drain = nil
         }
 
         mutating func add(_ read: Read, at now: Date) -> Facts {
@@ -113,33 +148,65 @@ enum Charger {
                 unplug()
                 return Facts()
             }
-            samples.append((now, reading.battery))
+            samples.append((now, reading.powerIn, reading.battery))
             samples.removeAll { now.timeIntervalSince($0.time) >= Self.window }
             if samples.count > Self.sampleCap { samples.removeFirst(samples.count - Self.sampleCap) }
             if reading.battery < Self.drain { lastDrain = now }
-            let draining = drainingOnAverage
-            if draining {
-                notEnough = true
-            } else if notEnough, now.timeIntervalSince(lastDrain ?? .distantPast) >= Self.window {
-                notEnough = false
-            }
+            judge(reading, at: now)
             if let rated = reading.rated, rated > 0, reading.powerIn >= rated * Self.nearLimit {
                 highSince = highSince ?? now
             } else {
                 highSince = nil
             }
             let held = highSince.map { now.timeIntervalSince($0) >= Self.window } ?? false
-            atLimit = held && !draining && !notEnough
+            atLimit = held && !Self.drains(samples) && drain == nil
             return facts
         }
 
-        var facts: Facts { Facts(notEnough: notEnough, atLimit: atLimit) }
+        var facts: Facts { Facts(drain: drain, atLimit: atLimit) }
 
-        /// More than 1 W out of the battery on average over the window, on readings at least `minimumSpan` apart.
-        var drainingOnAverage: Bool {
-            guard let first = samples.first, let last = samples.last, samples.count >= 2,
-                  last.time.timeIntervalSince(first.time) >= Self.minimumSpan else { return false }
-            return samples.reduce(0) { $0 + $1.battery } / Double(samples.count) < Self.drain
+        /// A charger that starts or stops giving starts a new average: one across the change would show a drain together
+        /// with some power, which is what a weak charger looks like. Until the new one is long enough the verdict stays.
+        private mutating func judge(_ reading: Reading, at now: Date) {
+            let idle = reading.powerIn <= Charger.idleInput
+            let changed = samples.lastIndex { ($0.powerIn <= Charger.idleInput) != idle }
+            var judged = changed.map { Array(samples[($0 + 1)...]) } ?? samples
+            if Self.spans(judged) || !Self.drains(samples) {
+                undecidedSince = nil
+            } else {
+                // A charger that keeps coming and going never settles: after a minute the whole window decides.
+                undecidedSince = undecidedSince ?? now
+                if let undecidedSince, now.timeIntervalSince(undecidedSince) >= Self.window { judged = samples }
+            }
+            guard Self.spans(judged) else {
+                if drain == .usingBattery, !idle, reading.battery >= Self.drain { drain = nil }
+                return
+            }
+            if Self.drains(judged) {
+                if Self.mean(judged, \.powerIn) <= Charger.idleInput {
+                    drain = Charger.idleDrain(percent: reading.percent)
+                } else if drain != .notEnough {
+                    let latest = judged.filter { now.timeIntervalSince($0.time) <= Self.lately }
+                    drain = Self.mean(latest, \.battery) < Self.drain ? .notEnough : nil
+                }
+            } else if drain != .notEnough || now.timeIntervalSince(lastDrain ?? .distantPast) >= Self.window {
+                drain = nil
+            }
+        }
+
+        private static func mean(_ samples: [Sample], _ value: (Sample) -> Double) -> Double {
+            samples.reduce(0) { $0 + value($1) } / Double(max(samples.count, 1))
+        }
+
+        /// Readings far enough apart for an average.
+        private static func spans(_ samples: [Sample]) -> Bool {
+            guard samples.count >= 2, let first = samples.first, let last = samples.last else { return false }
+            return last.time.timeIntervalSince(first.time) >= minimumSpan
+        }
+
+        /// More than 1 W out of the battery on average.
+        private static func drains(_ samples: [Sample]) -> Bool {
+            spans(samples) && mean(samples) { $0.battery } < drain
         }
 
         private mutating func record(load: Double, at now: Date) {
@@ -156,7 +223,7 @@ enum Charger {
         func advice(at now: Date) -> Int? { peak(at: now).map(Charger.advice(peak:)) }
     }
 
-    /// The notification: once per plug-in, after 2 minutes of Not enough.
+    /// The notification: once per plug-in, after 2 minutes of a warning.
     struct Alert: Sendable {
         static let after: TimeInterval = 120
         private var since: Date?
@@ -170,7 +237,7 @@ enum Charger {
                 since = nil
                 sent = false
             case .unavailable: break
-            case .notEnough:
+            case .notEnough, .noPower:
                 since = since ?? now
                 if armed, !sent, let since, now.timeIntervalSince(since) >= Self.after {
                     sent = true
@@ -189,7 +256,8 @@ enum Charger {
         /// The charger to ask for while Not enough, in watts.
         var advice: Int?
 
-        var notEnough: Bool { state == .notEnough }
+        /// The card, Overview, the menu bar and the notification warn.
+        var warns: Bool { state == .notEnough || state == .noPower }
     }
 
     // MARK: Reading the Mac
@@ -285,7 +353,8 @@ enum Charger {
     struct Notice: Sendable, Equatable {
         var load: Int
         var give: Int
-        var advice: Int
+        /// None when the charger gives no power: a bigger one would not help.
+        var advice: Int?
     }
 
     /// The key of the Settings switch; on unless it was turned off.
@@ -296,7 +365,7 @@ enum Charger {
         private(set) var snapshot = Snapshot()
         /// Called when what the panel shows has changed.
         var onChange: (@MainActor () -> Void)?
-        /// Called once per plug-in, after 2 minutes of Not enough.
+        /// Called once per plug-in, after 2 minutes of a warning.
         var onAlert: (@MainActor (Notice) -> Void)?
         var alertsOn: () -> Bool = { true }
 
@@ -340,9 +409,9 @@ enum Charger {
             snapshot = Snapshot(state: state, reading: reading, advice: state == .notEnough ? tracker.advice(at: moment) : nil)
             if let reading, state != .unavailable { wasPluggedIn = reading.pluggedIn }
             let armed = alertsOn()
-            if alert.step(state, armed: armed, now: moment), let reading, let advice = snapshot.advice {
-                AppLog.charger.notice("not enough for 2 minutes: notified")
-                onAlert?(Notice(load: Int(reading.load.rounded()), give: Int(reading.powerIn.rounded()), advice: advice))
+            if alert.step(state, armed: armed, now: moment), let reading {
+                AppLog.charger.notice("\(state == .noPower ? "no power" : "not enough", privacy: .public) for 2 minutes: notified")
+                onAlert?(Notice(load: Int(reading.load.rounded()), give: Int(reading.powerIn.rounded()), advice: snapshot.advice))
             }
             arrange(state)
             if told != snapshot {
@@ -453,8 +522,28 @@ extension Charger {
             String(localized: "The charger isn’t enough: the battery is draining", comment: "One line under the card: keep it short")
         }
 
+        static var noPowerTitle: String { String(localized: "The charger gives no power", comment: "Notification title and spoken in the menu bar: a charger is connected but delivers nothing and the battery drains") }
+
+        static var noPowerLine: String {
+            String(localized: "The charger gives no power: the battery is draining", comment: "One line under the card: keep it short")
+        }
+
+        static var noPowerAdvice: String { String(localized: "Check the charger, the cable and the port.") }
+
+        static var usingBattery: String {
+            String(localized: "macOS is using the battery before the charger (Optimized Battery Charging).", comment: "The Power card, not a warning: the charger is connected but gives about nothing and the battery powers the Mac. Apple's name of the feature, as in System Settings")
+        }
+
+        static var usedBattery: String {
+            String(localized: "macOS uses the battery, plugged in", comment: "Power history, not a warning: the charger is connected but gives about nothing and the battery powers the Mac. Short: the interval follows it on the same line")
+        }
+
+        static func title(_ state: State) -> String { state == .noPower ? noPowerTitle : title }
+        static func line(_ state: State) -> String { state == .noPower ? noPowerLine : line }
+
         static func notice(_ notice: Notice) -> String {
-            String(localized: "The battery drains while the Mac is plugged in: it uses \(notice.load) W and the charger gives \(notice.give) W. Use a charger of at least \(notice.advice) W.")
+            guard let advice = notice.advice else { return String(localized: "The battery drains while the Mac is plugged in.") + " " + noPowerAdvice }
+            return String(localized: "The battery drains while the Mac is plugged in: it uses \(notice.load) W and the charger gives \(notice.give) W. Use a charger of at least \(advice) W.")
         }
 
         /// Whole watts, "21 W".
@@ -499,6 +588,10 @@ extension Charger {
                 return Verdict(
                     symbol: "exclamationmark.triangle", tone: .warning, text: String(localized: "Not enough: the battery drains while plugged in."),
                     advice: snapshot.advice.map(advice))
+            case .noPower:
+                return Verdict(symbol: "exclamationmark.triangle", tone: .warning, text: noPowerLine + ".", advice: noPowerAdvice)
+            case .usingBattery:
+                return Verdict(symbol: "battery.50percent", tone: .info, text: usingBattery)
             case .onBattery:
                 return Verdict(
                     symbol: "battery.50percent", tone: .info,

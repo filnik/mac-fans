@@ -44,8 +44,8 @@ Turning it off restores the previous energy mode right away if it had enabled Lo
 - **Quiet the fans**: see [calls](behaviours.md#calls). Fan Monitor only checks whether the microphone is in use,
   never what it hears.
 - **Notify when the charger isn't enough**: one notification, once each time you plug in, after 2 minutes in which
-  the battery drains although the Mac is plugged in. See [the charger](behaviours.md#the-charger). The menu bar plug
-  and the line on Overview show either way. A Mac without a battery has no **Notifications** section.
+  the battery drains although the Mac is plugged in, unless macOS itself chose the battery. See
+  [the charger](behaviours.md#the-charger). The menu bar plug and the line on Overview show either way. A Mac without a battery has no **Notifications** section.
 
 ## Fans
 

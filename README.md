@@ -53,7 +53,7 @@ the Trash (with Homebrew, `brew uninstall --cask fan-monitor`); [to remove every
   keeps them awake with the lid closed and no external display connected. Both chip and battery temperature limits apply.
   See [Lid closed and safeguards](docs/guide/behaviours.md#lid-closed-and-safeguards).
 - On Macs with a battery, **Battery** shows what the Mac uses and what the charger gives, with a plug in the menu bar
-  and a notification when the battery drains while plugged in. **Power history** shows up to 7 days of charger power,
+  and a notification when the charger can't keep up. **Power history** shows up to 7 days of charger power,
   Mac draw and battery charge.
 
 Every tab and setting, with screenshots, is in the [user guide](docs/README.md#user-guide).

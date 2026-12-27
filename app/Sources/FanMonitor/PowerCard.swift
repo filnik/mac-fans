@@ -80,10 +80,13 @@ struct PowerCard: View, SettingsRows {
 
     // MARK: The bar
 
+    /// The battery's share is amber only while the card warns.
+    private var batteryStripes: Stripes { snapshot.warns ? .warning(t) : .calm(t) }
+
     private func bar(_ flow: Charger.Flow) -> some View {
         let parts: [(Double, AnyView)] = [
             (flow.fromCharger, AnyView(t.blue)),
-            (flow.fromBattery, AnyView(Stripes(color: t.amber, tint: t.amberTint))),
+            (flow.fromBattery, AnyView(batteryStripes)),
             (flow.charge, AnyView(t.green)),
         ].filter { $0.0 > 0 }
         let tick = flow.rated.map { $0 / flow.scale }
@@ -160,12 +163,12 @@ struct PowerCard: View, SettingsRows {
         var items = [Item(label: String(localized: "Mac", comment: "The Power card's legend: what the Mac uses"), value: Charger.Words.watts(reading.load), swatch: AnyView(t.blue))]
         if let flow {
             if flow.fromBattery >= 0.5 {
-                items.append(Item(label: String(localized: "From the battery"), value: Charger.Words.watts(flow.fromBattery), swatch: AnyView(Stripes(color: t.amber, tint: t.amberTint))))
+                items.append(Item(label: String(localized: "From the battery"), value: Charger.Words.watts(flow.fromBattery), swatch: AnyView(batteryStripes)))
             }
             if flow.charge >= 0.5 {
                 items.append(Item(label: String(localized: "Battery"), value: Charger.Words.signed(reading.battery), swatch: AnyView(t.green)))
             }
-            if flow.spare >= 0.5 {
+            if flow.spare >= 0.5, snapshot.state != .noPower {
                 items.append(Item(label: String(localized: "Spare", comment: "The Power card's legend: what the charger has left"), value: Charger.Words.watts(flow.spare), swatch: AnyView(t.track)))
             }
         } else {
@@ -191,6 +194,9 @@ struct PowerCard: View, SettingsRows {
 struct Stripes: View {
     let color: Color
     let tint: Color
+
+    static func warning(_ t: Theme) -> Stripes { Stripes(color: t.amber, tint: t.amberTint) }
+    static func calm(_ t: Theme) -> Stripes { Stripes(color: t.barGray, tint: t.track) }
 
     var body: some View {
         Canvas { context, size in
@@ -269,7 +275,7 @@ extension SettingsView {
                 SettingsSwitch(on: model.chargerNotice, label: label, t: t) { actions.setChargerNotice(!model.chargerNotice) }
             }
         } note: {
-            String(localized: "When the battery drains for 2 minutes while the Mac is plugged in, once each time you plug in.")
+            String(localized: "When the battery drains for 2 minutes while the Mac is plugged in, unless macOS chose to use it. Once each time you plug in.")
         }
     }
 }

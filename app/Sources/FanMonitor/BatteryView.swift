@@ -144,8 +144,11 @@ struct BatteryView: View {
                 RoundedRectangle(cornerRadius: 2).fill(t.track).frame(width: 8, height: 8)
                 Text("Not plugged in")
             case .draining:
-                Stripes(color: t.amber, tint: t.amberTint).frame(width: 8, height: 8).clipShape(RoundedRectangle(cornerRadius: 2))
+                Stripes.warning(t).frame(width: 8, height: 8).clipShape(RoundedRectangle(cornerRadius: 2))
                 Text("Battery drains while plugged in").foregroundStyle(t.amber)
+            case .usingBattery:
+                Stripes.calm(t).frame(width: 8, height: 8).clipShape(RoundedRectangle(cornerRadius: 2))
+                Text(Charger.Words.usedBattery)
             case .charging:
                 RoundedRectangle(cornerRadius: 2).fill(t.green).frame(width: 8, height: 8)
                 Text("Charging")
@@ -168,7 +171,7 @@ struct BatteryView: View {
         let ongoing = run.boundary == nil && series.end.timeIntervalSince(end.time) <= PowerHistorySeries.step
         let label = ongoing ? String(localized: "from \(Format.time(run.first.time))")
             : span(TimeSpan(from: run.first.time, to: end.time))
-        if run.hasPercent, source == .draining || source == .battery,
+        if run.hasPercent, source == .draining || source == .usingBattery || source == .battery,
            let a = run.first.charge, let b = end.charge {
             let rate = Format.whole((a - b) * 3600 / end.time.timeIntervalSince(run.first.time))
             if rate > 0 { return label + " · " + String(localized: "\(rate) pp/h") }
@@ -450,11 +453,11 @@ private struct PowerHistoryPlot: View, Equatable {
 
         let tint = colorAreas(scale, size: size)
         context.fill(tint.green, with: .color(t.greenTint))
-        if !tint.amber.isEmpty {
+        for (area, look) in [(tint.amber, Stripes.warning(t)), (tint.gray, .calm(t))] where !area.isEmpty {
             var stripes = context
-            stripes.clip(to: tint.amber)
+            stripes.clip(to: area)
             Stripes.draw(
-                in: stripes, size: size, color: power ? t.amber : t.amber.opacity(0.35), tint: t.amberTint,
+                in: stripes, size: size, color: power ? look.color : look.color.opacity(0.35), tint: look.tint,
                 lineWidth: power ? 2.5 : 1.5)
         }
 
@@ -468,12 +471,12 @@ private struct PowerHistoryPlot: View, Equatable {
         }
     }
 
-    private func colorAreas(_ scale: PowerPlotScale, size: CGSize) -> (amber: Path, green: Path) {
-        var amber = Path(), green = Path()
+    private func colorAreas(_ scale: PowerPlotScale, size: CGSize) -> (amber: Path, gray: Path, green: Path) {
+        var amber = Path(), gray = Path(), green = Path()
         let power = scale.power
-        guard power || !scale.compact else { return (amber, green) }
+        guard power || !scale.compact else { return (amber, gray, green) }
         for (a, b) in zip(series.points, series.points.dropFirst()) {
-            guard b.follows(a), a.source == b.source, b.source == .charging || b.source == .draining else { continue }
+            guard b.follows(a), a.source == b.source, let source = b.source, [.charging, .draining, .usingBattery].contains(source) else { continue }
             let left = x(a.time, size.width), right = x(b.time, size.width)
             let corners: [CGPoint]
             if power {
@@ -487,10 +490,13 @@ private struct PowerHistoryPlot: View, Equatable {
                 corners = [CGPoint(x: left, y: 0), CGPoint(x: right, y: 0),
                            CGPoint(x: right, y: size.height), CGPoint(x: left, y: size.height)]
             }
-            if b.source == .draining { amber.addLines(corners); amber.closeSubpath() }
-            else { green.addLines(corners); green.closeSubpath() }
+            switch source {
+            case .draining: amber.addLines(corners); amber.closeSubpath()
+            case .usingBattery: gray.addLines(corners); gray.closeSubpath()
+            default: green.addLines(corners); green.closeSubpath()
+            }
         }
-        return (amber, green)
+        return (amber, gray, green)
     }
 
     private func trace(

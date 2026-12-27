@@ -80,15 +80,17 @@ battery, the console user and the boot session from fakes, and checks the verifi
 minute before sleep, `lid-spike-one` that one hot reading turns it on and never leads to sleep, and
 `lid-spike-refused`, `-timeout`, `-no-read`, `-late`, `-low-on` and `-maxc` that nothing else waits; in
 `lid-spike-blind` and `-noline` (also `-hot`) a read of the modes fails in that minute, in `-lost` it shows another
-mode; the `lid-other-` and `lid-guard-other-` scenarios add an app that prevents sleep, whose plain requests are
-dropped; `dev` builds the daemon with `-DDEV_PROBES` and runs its commands (root and the trusted app only) and the lid
-ladder, with no SMC
-write. `install.sh`'s check of the
-folders on the way to the programs runs on temporary folders and on the real `/usr/local/libexec`. The `fans` program
-runs on the same fake SMC. The slowest stop (ten fans that don't answer) is measured and compared with the time
-launchd allows in the two plists. Last, `uninstall.sh` itself runs on a fake disk with a fake `launchctl`, `pmset`
-and `fans`. It needs no `sudo` and touches nothing outside a temporary folder; time is virtual, so a run takes well
-under a minute.
+mode; in `lid-spike-reread` and `-unknown` a read that failed is made again soon, and a bounded number of times;
+`lid-dock` is a closed Mac with an external display, where L1 ends once it is cool: the heat that comes back then or
+again and again (`-refused`, `-inflight`, `-rounds`), the display, the lease, the lid, a call and a choice that change
+meanwhile (`-unplug`, `-lease`, `-open`, `-call`), and a daemon that starts there (`-crash`, `-restart`); the
+`lid-other-` and `lid-guard-other-` scenarios add an app that prevents sleep, whose plain requests are dropped; `dev`
+builds the daemon with `-DDEV_PROBES` and runs its commands (root and the trusted app only) and the lid ladder, with no
+SMC write. `install.sh`'s check of the folders on the way to the programs runs on temporary folders and on the real
+`/usr/local/libexec`. The `fans` program runs on the same fake SMC. The slowest stop (ten fans that don't answer) is
+measured and compared with the time launchd allows in the two plists. Last, `uninstall.sh` itself runs on a fake disk
+with a fake `launchctl`, `pmset` and `fans`. It needs no `sudo` and touches nothing outside a temporary folder; time is
+virtual, so a run takes well under a minute.
 
 Power history tests cover minute aggregation and record sentinels. The simulator checks real zero watts on battery,
 missing minutes during sleep, wraparound at 10,080 records, startup file replacement and desktop behaviour. It

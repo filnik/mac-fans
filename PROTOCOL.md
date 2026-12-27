@@ -545,10 +545,10 @@ invalid with the lid open. After startup, a fresh lease and an open lid are requ
 Once armed, a short peak of heat with the lid open does not disarm (since 25 Dec 2026; before, any reading or average
 at 80 °C did). The chip disarms when its moving average stays at 85 °C, or at the L2 threshold when that is 80 °C, for
 30 s in a row, and at once on Max cooling, a lost reading or an average that is not ready. The 30 s count with the lid
-closed too. Two readings in a row of 100 °C or more disarm at once only while Low Power is already on, or the mode is
-not known: otherwise closing the lid there leads to L1, not to sleep (since 26 Dec 2026). The battery at 38 °C and
-every other condition disarm at once. After that, and after a lid that opens at L1 or above, arming asks again for
-both chip values below 80 °C.
+closed too. Two readings in a row of 100 °C or more disarm at once only while Low Power is already on and not
+fancurve's own, or the mode is not known: otherwise closing the lid there leads to L1, not to sleep (since 26 Dec 2026).
+The battery at 38 °C and every other condition disarm at once. After that, and after a lid that opens at L1 or above,
+arming asks again for both chip values below 80 °C.
 
 The lid, SleepDisabled, console UID and battery temperature are sampled every 10 s. The lid is also read right before
 the assertion is taken: unless it is certainly open, nothing is armed. The console name and UID are
@@ -563,23 +563,38 @@ and the hot rule is released when the live lease reports no external display.
   100 °C or more while Low Power is off and can be asked for (`spike`), a chip average of 85 °C, or the L2 threshold
   when that is lower, for 60 s, battery temperature of 40 °C, or sustained maximum fan speed with the chip average at
   or above 80 °C for 120 s. The prior mode is saved before a write. It returns with the lid open, the chip average
-  below 80 °C and battery below 38 °C, or during an orderly stop. After five minutes without a usable battery reading,
-  the chip average can authorize restoration on its own.
+  below 80 °C and battery below 38 °C, when L1 ends with an external display, or during an orderly stop. With the lid
+  open, after five minutes without a usable battery reading, the chip average can authorize restoration on its own.
   Low Power comes before sleep (since 26 Dec 2026). Two chip readings in a row of 100 °C or more (`spike`) and the
   average at the L2 threshold for 60 s (`trip`) don't lead to L2 until Low Power has been in effect for 60 s. That
   time starts when a read-back shows the mode fancurve wrote, and it never starts over at L1. Until it ends, the fans
   are at their maximum (`reason: "lid"`) from the first reading of 100 °C, or from the `trip`. When it ends, only the
   heat there is then counts: two readings in a row of 100 °C, or the average at the threshold for the last 60 s, trip
-  L2. From then on they trip it as soon as they are met. There is no wait when Low Power was already on, is refused,
-  times out, reads back off, or is not in effect 10 s after L1 asked: L2 follows at once if one of the two was met.
-  Once it is in effect, a read of the modes that fails or shows none on AC neither ends the 60 s nor moves them: only
-  one that shows another mode ends them. One reading of 100 °C on its own never leads to L2. So a closed Mac that
-  stays at 100 °C is at L2 no later than 70 s after the first of those readings (75 s if the power mode was not known
-  yet at that one), and one whose average stays at the threshold no later than 130 s.
-  L1 counts its hot time, from 0 when it begins: the seconds with the chip average at 80 °C or more or not ready, or
-  the battery at 38 °C or more. Below both, the count stands still for the first 60 s in a row and then goes back at
-  the same pace, down to 0. Ten minutes on the count trip L2 (`l1_too_long`). A Mac that has cooled stays awake at
-  L1, in Low Power, until the lid opens.
+  L2. From then on they trip it as soon as they are met. There is no wait when Low Power was already on before L1, is
+  refused, reads back off (also after a write that timed out), or is not in effect 10 s after L1 asked: L2 follows at
+  once if one of the two was met. A read of the modes that fails or shows none on AC says nothing (since 27 Dec 2026;
+  before, it ended the wait): neither the 10 s nor the 60 s end or move, and only a read that shows another mode ends
+  them. While the ladder is armed, a mode left unknown is read again at the next cycle, 6 times in a row at most, then
+  once a minute. Low Power found in effect after the 10 s still has its 60 s, for heat that comes later. One reading of
+  100 °C on its own never leads to L2. So a closed Mac that stays at 100 °C is at L2 no later than 70 s after the first
+  of those readings (75 s if the power mode was not known yet at that one), and one whose average stays at the
+  threshold no later than 130 s.
+  L1 counts its hot time, from 0 when it begins, or from what an L1 that ended with the lid closed left (below): the
+  seconds with the chip average at 80 °C or more or not ready, or the battery at 38 °C or more. Below both, the count
+  stands still for the first 60 s in a row and then goes back at the same pace, down to 0. Ten minutes on the count trip
+  L2 (`l1_too_long`).
+  Without an external display, a Mac that has cooled stays awake at L1, in Low Power, until the lid opens. With one,
+  since 27 Dec 2026, L1 ends with the lid closed: the live lease reports the display (in doubt, none), chip average and
+  battery have been below both limits for 60 s in a row, no reading is at 100 °C and the fans are no longer at their
+  maximum for Low Power. The level goes back to 0 and `trip` to null, the regime goes on, and the prior mode returns.
+  Later heat starts from L0 and asks for Low Power again, so two rounds are at least 60 s apart. The new L1 has 60 s of
+  Low Power of its own, unless its count reaches ten minutes first: then L2 (`l1_too_long`) comes before they are over.
+  Low Power that is still on because its return has not taken effect is fancurve's own: it is asked for again, and the
+  saved mode stays. L1's count is not new: it goes up only at L1, stands still at L0 while hot, goes back while cool,
+  and the next L1 goes on from there. So a Mac that stays warm after the return to L0 but below L1's limits, for example
+  at a steady average of 82 °C, stays awake at L0 in its own energy mode, like one that never was at L1. The mode
+  returns on the same conditions, at L0 and with nothing armed, when the daemon starts with the lid closed after an L1,
+  or when the lid opens at L1 and closes again before the Mac has cooled.
 - L2 holds maximum cooling and releases the lid assertion. After L1's wait, it trips at the chosen chip-average
   threshold for 60 s or on two chip readings in a row of 100 °C or more. Without any wait, it trips on Max cooling,
   battery temperature of 45 °C, maximum fan speed with the chip average at or above 85 °C for 300 s, or ten hot
@@ -958,13 +973,13 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
     max cooling of their own until 5 Dec). When max cooling ends manual, `max_cooling_on` comes first and
     `manual_off_max_cooling` right after, in the same cycle.
 
-- `lid_awake` (optional, fan-equipped notebooks): `enabled`, `armed`, `regime`, `level` (0–3), `latched`,
-  `threshold` (°C), `trip` (`{ "reason": "<code>", "time": <unix seconds> }` or null) and `blocked` (`sleep_disabled`,
+- `lid_awake` (optional, fan-equipped notebooks): `enabled`, `armed`, `regime`, `level` (0–3), `latched`, `threshold`
+  (°C), `trip` (`{ "reason": "<code>", "time": <unix seconds> }`, or null at level 0) and `blocked` (`sleep_disabled`,
   `battery_reading`, `assertion_failed` or null). Optional `slept_at`, `woke_at` and `slept_for_heat` describe the
   latest confirmed L2 sleep in this daemon run: when it began, when the wake that ended it came (Unix seconds, a
   DarkWake included) and whether it was for heat, also when the Mac got hot after another trip had already asked for
-  sleep. An older daemon sends no `woke_at`. Overview and the notification
-  count 15 minutes from `woke_at` (from `slept_at` when an older daemon doesn't send it).
+  sleep. An older daemon sends no `woke_at`. Overview and the notification count 15 minutes from `woke_at` (from
+  `slept_at` when an older daemon doesn't send it).
 - `last_shutdown` (optional): `{ "time": <unix seconds>, "reason": "<code>" }` from the last durable L3 record.
   It records the request, regardless of whether macOS completed the shutdown.
 - `lid_guard` (optional, notebooks with a lid): `enabled`, `state` (`idle`, `asking`, `low_power`, `sleep`,

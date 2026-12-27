@@ -164,14 +164,14 @@ enum CallNotice {
     static func answer(action: String) -> Bool? { action == accept ? true : action == decline ? false : nil }
 }
 
-/// "The charger isn't enough", once per plug-in after 2 minutes of it (`Charger.Alert`). A click opens the Battery tab.
+/// "The charger isn't enough" or "gives no power", once per plug-in after 2 minutes of it (`Charger.Alert`). A click opens the Battery tab.
 enum ChargerNotice {
     static let category = "charger"
     private static let identifier = "charger"
 
     static func post(_ notice: Charger.Notice) {
         let content = UNMutableNotificationContent()
-        content.title = Charger.Words.title
+        content.title = notice.advice == nil ? Charger.Words.noPowerTitle : Charger.Words.title
         content.body = Charger.Words.notice(notice)
         content.sound = .default
         content.categoryIdentifier = category
@@ -244,6 +244,21 @@ enum LidNotice {
     static func shutdown() {
         MaxCoolingNotice.post(title: String(localized: "Fan Monitor requested a shutdown"),
                               body: String(localized: "The closed Mac got too hot and could not sleep."))
+    }
+}
+
+/// "Low Power on: the closed Mac is hot", once per closing: with an external display L1 ends when the Mac cools and can
+/// come back at every peak.
+struct LidLowPowerNotices {
+    private var told = false
+
+    /// The trip to tell about now, newer than `last`.
+    mutating func update(_ v2: StatusV2, last: Double) -> Double? {
+        guard let lid = v2.lidAwake, lid.regime else { told = false; return nil }
+        guard !told, lid.level == 1, v2.energyMode?.ac == 1, let trip = lid.trip, trip.time > last,
+              v2.lidGuard?.acted?.time != trip.time else { return nil }
+        told = true
+        return trip.time
     }
 }
 

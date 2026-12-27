@@ -25,7 +25,7 @@ hottest sensor's reading. Its colour says who runs the fans.
 | a blue number and a hand | **By hand**: you set the fans |
 | a small tortoise | the fans are quiet, for a call, **Stay Quiet** or **Quiet Fans**, and the energy mode is no higher than Automatic. It takes the hand's place: manual mode waits during quiet |
 | a small cup | **Keep awake** is holding the Mac awake. It comes after the hand or the tortoise and before the red **1**; not while it waits for the screen to lock or is paused on battery. The tooltip and VoiceOver say **Keeping the Mac awake until 14:40**. The hot rule adds no symbol |
-| a small plug | **The charger isn't enough**: the Mac is plugged in and the battery drains. It comes after the cup and before the red **1**. The tooltip and VoiceOver add **The charger isn't enough**. Clicking the menu bar item with the plug opens **Battery**. [More](behaviours.md#the-charger) |
+| a small plug | **The charger isn't enough** or **The charger gives no power**: the Mac is plugged in and the battery drains, and not because macOS chose the battery. It comes after the cup and before the red **1**. The tooltip and VoiceOver add the same words. Clicking the menu bar item with the plug opens **Battery**. [More](behaviours.md#the-charger) |
 | a red **1** | a browser or a call app uses the microphone, and **During calls** is **Ask**: the panel asks **Quiet the fans until the call ends?**; or a quiet call seems over: **The call seems over** |
 | a triangle | `fancurve` isn't running: the card says who has the fans. It wins over every other symbol |
 
@@ -83,7 +83,8 @@ From the top:
   A card that needs a decision carries its button, such as **Back to Moderate** while you set the fans by hand.
 - **One line under the card.** First, with a triangle, a fan `fancurve` drives that stands still: **Fan 2 isn't
   turning: fancurve asks for 5,777 rpm** ([what to do](../FAQ.md#a-fan-row-says-not-turning)). Then, with a plug,
-  **The charger isn't enough: the battery is draining**, which opens the [Battery tab](#battery)
+  **The charger isn't enough: the battery is draining** or **The charger gives no power: the battery is draining**, which
+  opens the [Battery tab](#battery)
   ([what to do](../FAQ.md#the-battery-drains-while-the-mac-is-plugged-in)). Otherwise, for [Keep awake](behaviours.md#keep-the-mac-awake), **Keeping the Mac awake until 14:40**, **Will keep the Mac awake once
   you lock the screen.** or **Keep awake paused: battery at 20% or less**. Otherwise **Keeping the Mac awake while it's
   hot**, when [that setting](behaviours.md#keep-the-mac-awake-while-its-hot) is holding off sleep, or **Not keeping the

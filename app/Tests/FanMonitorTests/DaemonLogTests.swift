@@ -354,7 +354,7 @@ struct DaemonLogTests {
                      "external display with the lid closed: yes (provisional reading)",
                      "lid awake: L2 (l1_too_long)", "lid awake: L1 (fans_at_max)", "lid awake: L1: temperatures back to normal",
                      "lid awake: L1 (spike)", "lid awake: L1: Low Power in effect", "lid awake: L1: Low Power was already on",
-                     "lid awake: L1: Low Power not in effect",
+                     "lid awake: L1: Low Power not in effect", "lid awake: L1 over: cool, with an external display",
                      "lid awake: assertion refused (-536870212)"] {
             #expect(DaemonLog.isKnown("13/12 09:00:01 " + line), "\(line)")
         }

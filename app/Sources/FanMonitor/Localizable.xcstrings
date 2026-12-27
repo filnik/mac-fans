@@ -2833,13 +2833,13 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Charge en pause à 80 % (Charge optimisée de la batterie). Le chargeur suffit au Mac."
+            "value" : "Charge en pause à 80 % (Recharge optimisée de la batterie). Le chargeur suffit au Mac."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ricarica in pausa all’80% (Ricarica batteria ottimizzata). L’alimentatore basta al Mac."
+            "value" : "Ricarica in pausa all’80% (Caricamento ottimizzato). L’alimentatore basta al Mac."
           }
         }
       }
@@ -2884,6 +2884,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cerca aggiornamenti…"
+          }
+        }
+      }
+    },
+    "Check the charger, the cable and the port." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prüfe das Ladegerät, das Kabel und den Anschluss."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vérifiez le chargeur, le câble et le port."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Controlla l’alimentatore, il cavo e la porta."
           }
         }
       }
@@ -4916,6 +4938,98 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Se nessuna tua app sta gestendo le ventole, riavvia il Mac: macOS se le riprende all’avvio."
+          }
+        }
+      }
+    },
+    "macOS is using the battery before the charger (Optimized Battery Charging)." : {
+      "comment" : "The Power card, not a warning: the charger is connected but gives about nothing and the battery powers the Mac. Apple's name of the feature, as in System Settings",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS nutzt die Batterie vor dem Ladegerät (Optimiertes Laden der Batterie)."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS utilise la batterie avant le chargeur (Recharge optimisée de la batterie)."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS sta usando la batteria prima dell’alimentatore (Caricamento ottimizzato)."
+          }
+        }
+      }
+    },
+    "macOS uses the battery, plugged in" : {
+      "comment" : "Power history, not a warning: the charger is connected but gives about nothing and the battery powers the Mac. Short: the interval follows it on the same line",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS nutzt die Batterie am Netz"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS utilise la batterie sur secteur"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS usa la batteria, Mac collegato"
+          }
+        }
+      }
+    },
+    "The charger gives no power" : {
+      "comment" : "Notification title and spoken in the menu bar: a charger is connected but delivers nothing and the battery drains",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Ladegerät liefert keinen Strom"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le chargeur ne fournit pas de courant"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’alimentatore non fornisce corrente"
+          }
+        }
+      }
+    },
+    "The charger gives no power: the battery is draining" : {
+      "comment" : "One line under the card: keep it short",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Ladegerät liefert keinen Strom: Die Batterie entlädt sich"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le chargeur ne fournit pas de courant : la batterie se décharge"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’alimentatore non fornisce corrente: la batteria si scarica"
           }
         }
       }
@@ -10755,12 +10869,34 @@
         }
       }
     },
+    "The battery drains while the Mac is plugged in." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Batterie entlädt sich, obwohl der Mac angeschlossen ist."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La batterie se décharge alors que le Mac est branché."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La batteria si scarica mentre il Mac è collegato."
+          }
+        }
+      }
+    },
     "The battery drains while the Mac is plugged in: it uses %lld W and the charger gives %lld W. Use a charger of at least %lld W." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die Batterie entlädt sich, obwohl der Mac angeschlossen ist: Er braucht %1$lld W, das Ladegerät liefert %2$lld W. Verwenden Sie ein Ladegerät mit mindestens %3$lld W."
+            "value" : "Die Batterie entlädt sich, obwohl der Mac angeschlossen ist: Er braucht %1$lld W, das Ladegerät liefert %2$lld W. Verwende ein Ladegerät mit mindestens %3$lld W."
           }
         },
         "en" : {
@@ -12060,7 +12196,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Verwenden Sie ein Ladegerät mit mindestens %lld W und ein dafür ausgelegtes Kabel."
+            "value" : "Verwende ein Ladegerät mit mindestens %lld W und ein dafür ausgelegtes Kabel."
           }
         },
         "fr" : {
@@ -12249,24 +12385,24 @@
         }
       }
     },
-    "When the battery drains for 2 minutes while the Mac is plugged in, once each time you plug in." : {
+    "When the battery drains for 2 minutes while the Mac is plugged in, unless macOS chose to use it. Once each time you plug in." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Wenn sich die Batterie 2 Minuten lang entlädt, obwohl der Mac angeschlossen ist, einmal pro Anschließen."
+            "value" : "Wenn sich die Batterie 2 Minuten lang entlädt, obwohl der Mac angeschlossen ist, außer macOS nutzt sie absichtlich. Einmal pro Anschließen."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Quand la batterie se décharge pendant 2 minutes alors que le Mac est branché, une seule fois à chaque branchement."
+            "value" : "Quand la batterie se décharge pendant 2 minutes alors que le Mac est branché, sauf si macOS a choisi de l’utiliser. Une seule fois à chaque branchement."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Quando la batteria si scarica per 2 minuti mentre il Mac è collegato, una sola volta a ogni collegamento."
+            "value" : "Quando la batteria si scarica per 2 minuti mentre il Mac è collegato, a meno che sia macOS a volerla usare. Una sola volta a ogni collegamento."
           }
         }
       }

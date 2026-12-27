@@ -41,11 +41,15 @@ final class FakeChargerBackend: Charger.Backend {
 private final class TrackerBox {
     var value = Charger.Tracker()
     func add(_ read: Charger.Read, at now: Date) -> Charger.Facts { value.add(read, at: now) }
-    var samples: [(time: Date, battery: Double)] { value.samples }
+    var samples: [Charger.Tracker.Sample] { value.samples }
     var peaks: [(time: Date, load: Double)] { value.peaks }
-    var notEnough: Bool { value.notEnough }
+    var notEnough: Bool { value.drain == .notEnough }
     func peak(at now: Date) -> Double? { value.peak(at: now) }
     func advice(at now: Date) -> Int? { value.advice(at: now) }
+}
+
+private extension Charger.Facts {
+    var notEnough: Bool { drain == .notEnough }
 }
 
 private final class AlertBox {
@@ -162,14 +166,14 @@ struct ChargerStateTests {
         let paused = reading(battery: 0, charging: false, notCharging: true, percent: 80)
         let full = reading(charging: false, full: true, percent: 100)
         for read in [paused, full, reading()] {
-            #expect(Charger.state(read, facts: Charger.Facts(notEnough: true, atLimit: true)) == .notEnough)
-            #expect(Charger.state(read, facts: Charger.Facts(notEnough: false, atLimit: true)) == .atLimit)
+            #expect(Charger.state(read, facts: Charger.Facts(drain: .notEnough, atLimit: true)) == .notEnough)
+            #expect(Charger.state(read, facts: Charger.Facts(atLimit: true)) == .atLimit)
         }
         #expect(Charger.state(paused, facts: Charger.Facts()) == .chargingPaused(percent: 80))
         #expect(Charger.state(full, facts: Charger.Facts()) == .full)
         // On battery nothing is a warning, and an unreadable Mac says so.
-        #expect(Charger.state(reading(pluggedIn: false), facts: Charger.Facts(notEnough: true, atLimit: true)) == .onBattery)
-        #expect(Charger.state(.unavailable, facts: Charger.Facts(notEnough: true)) == .unavailable)
+        #expect(Charger.state(reading(pluggedIn: false), facts: Charger.Facts(drain: .notEnough, atLimit: true)) == .onBattery)
+        #expect(Charger.state(.unavailable, facts: Charger.Facts(drain: .notEnough)) == .unavailable)
     }
 
     @Test func `the advice is the next standard size at or above the peak plus 10 percent`() {

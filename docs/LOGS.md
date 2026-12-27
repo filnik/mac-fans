@@ -172,9 +172,12 @@ for the menu bar app.
   `L1 (spike)` comes at the first reading of 100 °C, `L2 (spike)` only with two in a row.
   `lid awake: L1: Low Power in effect` starts the minute that Low Power has before heat can lead to sleep.
   `Low Power was already on` and `Low Power not in effect` (refused, timed out or turned off since) say that there is
-  nothing to wait for: if the heat was at the level of sleep, `L2` follows within one cycle.
+  nothing to wait for: if the heat was at the level of sleep, `L2` follows within one cycle. When the energy modes
+  can't be read there is no line of these three: `L2` follows 10 seconds after `L1` if the heat was at that level.
   `lid awake: L1: temperatures back to normal` says that the temperatures have been normal for a minute: from there
   L1's count of hot time goes back, and the Mac stays awake.
+  `lid awake: L1 over: cool, with an external display` comes in its place with an external display connected: the
+  previous energy mode is given back with the lid closed, and later heat starts again from `L1`.
   `lid awake: sleep asked` gives the result of the request. `sleep asked (Dark Wake Thermal Emergency)` is a request
   that macOS honors even while another app prevents sleep: the ladder uses it from the second request when the Mac is
   hot. When macOS refuses that reason, a second line without it gives the result of the plain request made right after.

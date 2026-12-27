@@ -400,6 +400,35 @@ enum Preview {
                     preset: PanelPreset(batteryRange: range, batteryFocus: batteryFocus, batteryHover: at.map(powerTime)), data: data)
     }
 
+    /// A charger that gives about nothing for 33 minutes while the battery goes from 94% (or `from`) down, then takes over
+    /// again: minutes from 08:00, unplugged at 20 and plugged in at 40, as recorded on 26 December.
+    static func heldSample(_ minute: Int, from: Int = 94) -> PowerHistoryRecord {
+        let m = Double(minute), load = 32 + 9 * sin(m / 3) + 6 * sin(m / 1.3)
+        let idle = (40..<73).contains(minute), pluggedIn = !(20..<40).contains(minute)
+        let edge = minute == 40 ? 4.3 : minute == 73 ? 20 : nil
+        let powerIn = edge ?? (idle ? 0.15 : pluggedIn ? load : 0)
+        let percent = switch minute {
+        case ..<20: from + 6
+        case ..<40: from + 6 - (minute - 20) * 6 / 20
+        case ..<73: from - (minute - 40) * 14 / 33
+        default: from - 14
+        }
+        return PowerHistoryRecord(time: powerTime(minute), powerIn: powerIn, load: load, battery: powerIn - load,
+                                  rated: pluggedIn ? 140 : nil, percent: percent, pluggedIn: pluggedIn)
+    }
+
+    static func heldShot(_ name: String, sample: SMCSample, end: Int, at: Int? = nil, from: Int = 94, batteryFocus: Bool = false) -> Shot {
+        let point = heldSample(end, from: from)
+        let reading = Charger.Reading(pluggedIn: true, rated: point.rated, powerIn: point.powerIn ?? 0, load: point.load ?? 0,
+                                      battery: point.battery ?? 0, notCharging: true, percent: point.percent)
+        let drain = end < 73 ? Charger.idleDrain(percent: point.percent) : nil
+        var shown = model([:], sample, charger: Charger.Snapshot(state: Charger.state(.reading(reading), facts: Charger.Facts(drain: drain)), reading: reading))
+        shown.now = Date(timeIntervalSince1970: powerTime(end))
+        return Shot(name: name, model: shown, tab: .battery,
+                    preset: PanelPreset(batteryRange: .hour, batteryFocus: batteryFocus, batteryHover: at.map(powerTime)),
+                    data: PanelData(powerHistory: .ready((0...end).map { heldSample($0, from: from) })))
+    }
+
     /// The report of the Overview sample, as the sheet shows it.
     static let reportInputs: DiagnosticInputs = {
         let log = (0..<40).map { index in
@@ -985,6 +1014,14 @@ enum Preview {
                               data: PanelData(powerHistory: .ready([]))))
         }
         let plugOn = weak.model.charger
+        let noPower = heldShot("battery-no-power", sample: sample, end: 65, from: 70)
+        shots += [
+            heldShot("battery-macos-uses-battery", sample: sample, end: 65),
+            heldShot("battery-macos-used-battery-power", sample: sample, end: 85, at: 60),
+            heldShot("battery-macos-used-battery-charge", sample: sample, end: 85, at: 60, batteryFocus: true),
+            noPower,
+            Shot(name: "overview-charger-no-power", model: model([:], sample, charger: noPower.model.charger)),
+        ]
         shots.append(Shot(name: "overview-charger-not-enough", model: model([:], sample, charger: plugOn)))
         shots.append(Shot(name: "overview-charger-not-enough-keep-awake", model: model([:], sample, awake: KeepAwake.Snapshot(choice: .untilOff, state: .on), charger: plugOn)))
         let tenModel = model(["fans": tenFans], smc(tenRpm, manual: true, top: 85))
