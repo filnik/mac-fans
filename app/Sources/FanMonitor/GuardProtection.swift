@@ -48,12 +48,14 @@ enum GuardProtection {
 /// that hangs holds one thread, and until it answers the next questions get no answer (nil) either.
 final class BoundedQuestion: Sendable {
     private let turn = DispatchSemaphore(value: 1)
+    /// Not a global queue: that one gives no thread while blocked calls hold one per core, and the limit runs out.
+    private let queue = DispatchQueue(label: "dev.neednerd.fanmonitor.question", qos: .userInitiated)
 
     func ask<Value: Sendable>(limit: Double, _ question: @escaping @Sendable () -> Value) -> Value? {
         let deadline = DispatchTime.now() + limit
         guard turn.wait(timeout: deadline) == .success else { return nil }
         let answer = OSAllocatedUnfairLock<Value?>(initialState: nil), done = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .userInitiated).async { [turn] in
+        queue.async { [turn] in
             let value = question()
             answer.withLock { $0 = value }
             turn.signal()

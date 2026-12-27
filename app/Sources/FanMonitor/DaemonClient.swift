@@ -149,7 +149,12 @@ struct DaemonClient: Sendable {
     func send(_ request: String) async throws -> String {
         let path = path, limit = limit ?? Self.limit(for: request, scale: scale)
         do {
-            let reply = try await Task.detached { try Self.exchange(path: path, line: request, limit: limit) }.value
+            // A queue of its own, so a thread at once: a Task or a global queue waits while blocked calls hold one per core.
+            let reply = try await withCheckedThrowingContinuation { done in
+                DispatchQueue(label: "dev.neednerd.fanmonitor.exchange", qos: .userInitiated).async {
+                    done.resume(with: Result { try Self.exchange(path: path, line: request, limit: limit) })
+                }
+            }
             ClientLog.answered()
             return reply
         } catch let failure as Failure where failure == .notDelivered || failure == .lateReply {
@@ -159,7 +164,7 @@ struct DaemonClient: Sendable {
     }
 
     /// Blocking, for `limit` in all and no longer: connecting, each write and each read wait for what is left of it.
-    /// Never call it on the main thread.
+    /// Never call it on the main thread; `send` gives it a thread of its own.
     static func exchange(path: String, line: String, limit: Duration? = nil) throws -> String {
         let clock = ContinuousClock()
         let deadline = clock.now + (limit ?? Self.limit(for: line))

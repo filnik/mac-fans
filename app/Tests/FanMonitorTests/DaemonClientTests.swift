@@ -170,17 +170,17 @@ struct DaemonClientTests {
 }
 
 /// One connection on a private socket, served by `serve` on its own thread; nil never accepts it.
-private final class SlowPeer: @unchecked Sendable {
+final class SlowPeer: @unchecked Sendable {
     let path: String
     private let listener: Int32
     private let done = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var received: [String] = []
-    private var closed = false
+    private var closed: ContinuousClock.Instant?
 
     var lines: [String] { lock.withLock { received } }
-    /// The client closed its end while the peer still owed it a reply.
-    var closedFirst: Bool { lock.withLock { closed } }
+    /// When the client closed its end while the peer still owed it a reply; nil when it did not.
+    var closedAt: ContinuousClock.Instant? { lock.withLock { closed } }
 
     /// `path`: a test of the peer's own failure gives one that cannot be bound.
     init(path: String = NSTemporaryDirectory() + "fc-\(UUID().uuidString.prefix(8)).sock", _ serve: (@Sendable (SlowPeer, Int32) -> Void)?) throws {
@@ -248,10 +248,10 @@ private final class SlowPeer: @unchecked Sendable {
     func waitForClose(_ fd: Int32, upTo seconds: Int) {
         var timeout = timeval(tv_sec: seconds, tv_usec: 0), byte: UInt8 = 0
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        if read(fd, &byte, 1) == 0 { lock.withLock { closed = true } }
+        if read(fd, &byte, 1) == 0 { lock.withLock { closed = .now } }
     }
 
-    func send(_ fd: Int32, _ line: String, after seconds: TimeInterval) {
+    func send(_ fd: Int32, _ line: String, after seconds: TimeInterval = 0) {
         Thread.sleep(forTimeInterval: seconds)
         _ = Array((line + "\n").utf8).withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
     }
@@ -359,7 +359,8 @@ struct DaemonDeadlineTests {
     /// events and not by timing. `hang` only bounds a client that keeps waiting: then the reply comes after it.
     private static let hang = 10
 
-    private func late(_ line: String) async throws -> (reply: String?, failure: DaemonClient.Failure?, took: Duration, lines: [String], closedFirst: Bool) {
+    /// `gaveUp`: when the client closed, by the peer's thread. The test itself goes on only when Swift's pool has a thread.
+    private func late(_ line: String) async throws -> (reply: String?, failure: DaemonClient.Failure?, gaveUp: Duration?, lines: [String]) {
         let peer = try SlowPeer { peer, fd in
             guard peer.readLine(fd) else { return }
             if line != "procs" {
@@ -372,9 +373,8 @@ struct DaemonDeadlineTests {
         let start = ContinuousClock.now
         var reply: String?, failure: DaemonClient.Failure?
         do { reply = try await DaemonClient(path: peer.path, scale: Self.scale).send(line) } catch { failure = error as? DaemonClient.Failure }
-        let took = ContinuousClock.now - start
         peer.finish()
-        return (reply, failure, took, peer.lines, peer.closedFirst)
+        return (reply, failure, peer.closedAt.map { $0 - start }, peer.lines)
     }
 
     @Test func `a command answered just inside the slowest fancurve gets its reply`() async throws {
@@ -387,10 +387,11 @@ struct DaemonDeadlineTests {
     @Test func `a command answered past its time limit is late`() async throws {
         let limit = DaemonClient.limit(for: "auto", scale: Self.scale)
         let got = try await late("auto")
-        let seen: Comment = "reply \(got.reply ?? "none"), failure \(String(describing: got.failure)), took \(got.took)"
-        #expect(got.reply == nil && got.failure == .lateReply && got.closedFirst, seen)
+        let seen: Comment = "reply \(got.reply ?? "none"), failure \(String(describing: got.failure)), gave up after \(String(describing: got.gaveUp))"
+        #expect(got.reply == nil && got.failure == .lateReply, seen)
         // Not before its limit; and well before `hang`, after which a client that kept waiting would get the reply.
-        #expect(got.took >= limit && got.took < .seconds(Self.hang - 3), seen)
+        let gaveUp = try #require(got.gaveUp, seen)
+        #expect(gaveUp >= limit && gaveUp < .seconds(Self.hang - 3), seen)
         #expect(got.lines == ["auto", "response 0123456789abcdef"])
     }
 
@@ -404,10 +405,11 @@ struct DaemonDeadlineTests {
     @Test func `a read answered past its time limit is late`() async throws {
         let limit = DaemonClient.limit(for: "procs", scale: Self.scale)
         let got = try await late("procs")
-        let seen: Comment = "reply \(got.reply ?? "none"), failure \(String(describing: got.failure)), took \(got.took)"
-        #expect(got.reply == nil && got.failure == .lateReply && got.closedFirst, seen)
+        let seen: Comment = "reply \(got.reply ?? "none"), failure \(String(describing: got.failure)), gave up after \(String(describing: got.gaveUp))"
+        #expect(got.reply == nil && got.failure == .lateReply, seen)
         // Not before its limit; and well before `hang`, after which a client that kept waiting would get the reply.
-        #expect(got.took >= limit && got.took < .seconds(Self.hang - 3), seen)
+        let gaveUp = try #require(got.gaveUp, seen)
+        #expect(gaveUp >= limit && gaveUp < .seconds(Self.hang - 3), seen)
         #expect(got.lines == ["procs"])
     }
 
