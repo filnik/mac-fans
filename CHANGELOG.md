@@ -6,6 +6,17 @@ What changed in each release of Fan Monitor, newest first. Downloads and the ful
 Versions are 0.x while the app is young: the second number is for new behaviour, the third for fixes. The build number
 in each heading only goes up, and it is what Sparkle compares to offer an update.
 
+## 0.1.12 (build 13), 27 Dec 2026
+
+- Fan Monitor no longer warns when macOS uses the battery on purpose. With Optimized Battery Charging, macOS can run a
+  plugged-in Mac on its battery to bring the charge down, usually to 80%. The **Battery** tab now says so, with no
+  notification and no plug in the menu bar, and **Power history** marks it with grey stripes instead of amber.
+- When the charger is connected but gives nothing and the charge is under 75%, Fan Monitor says **The charger gives no
+  power** and asks you to check the charger, the cable and the port. Before, it said the charger wasn't enough.
+- **Stay awake on power** with an external display: after a closed Mac got hot and went to Low Power, the previous
+  energy mode now comes back with the lid still closed, once the Mac has been cool for a minute, longer if the heat
+  keeps coming back. Before, it stayed in Low Power until you opened the lid.
+
 ## 0.1.11 (build 12), 26 Dec 2026
 
 - **Stay awake on power**: a closed Mac that gets hot now gets Low Power first, and goes to sleep only if it is still
