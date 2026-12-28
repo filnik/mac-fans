@@ -353,16 +353,34 @@ A section with neither a `powermode` nor a `lowpowermode` line means unknown (-1
 ### Energy mode changed outside fancurve
 
 The daemon reads both modes at startup, after energy or call changes, on a source switch during a call and
-at least once per minute while awake and idle. An observed change on a source previously held for a call
-releases that source for the rest of that call, including after an unplug/replug. Its saved and queued modes
-are discarded. A new call may lower it again. An explicit choice in Settings can be applied on a
-released source. A source just entering quiet saves the mode actually observed there.
+at least once per minute while awake and idle, sooner when macOS announces a change. An observed change on a
+source previously held for a call releases that source for the rest of that call, including after an
+unplug/replug. Its saved and queued modes are discarded. A new call may lower it again. An explicit choice in
+Settings can be applied on a released source. A source just entering quiet saves the mode actually observed there.
 
 Each write retains its source and target until a successful read-back of that source. This includes timed-out
 writes and reads with a missing line. An unreadable sample also preserves the last mode observed under quiet
 so a later external change is recognized on release. The other source is tracked independently.
 Confirmed preferences follow subsequent changes in System Settings, including changes while the daemon was
 stopped. A change between a read and a write on the same source can be overwritten by the write.
+
+macOS announces a change of its energy preferences with the Darwin notification
+`com.apple.system.powermanagement.prefschange` (since 28 Dec 2026). The daemon registers for it at startup and looks
+once per pass of its main loop, without a thread. The signal says that something changed, not what, and any local
+process can post it: it only brings the once-a-minute read forward, so a change made in System Settings is in the status
+within two cycles. The read, and what it decides, are the same as the minute's. The name is not documented by Apple, so
+the minute's read stays: it finds a change that was not announced. Limits:
+
+- A signal starts a read no sooner than 5 s after the start of the previous one. One that comes earlier, or during a
+  read, is kept and served by one read when the 5 s are over: the last change is always read.
+- The daemon's own writes are announced too. Signals up to the start of the read-back are covered by it, and those in
+  the 2 s after a write count as its own and start no read; someone else's change in those 2 s waits for the minute.
+- A pass that ended with an error or a refusal keeps its minute, whatever is announced: a signal never brings a failed
+  write's retry forward, and the error stays in the status as long as before.
+- When a read started by a signal leads to a write (Low Power turned off at L1 and set again), signals wait for the next
+  minute's read: two tools undoing each other write at most twice a minute.
+- Asleep and in DarkWake a signal starts nothing. It is kept for the full wake. A stop does not wait for one.
+- If macOS refuses the registration or a check, the log says so once and the minute's read goes on alone.
 
 A daemon that died during a call starts with the mode saved before that call still on disk, next to the mode the
 call set (`call_powermode_<source>`, written before pmset ran). Its first read decides: with Automatic, the call's
@@ -576,8 +594,9 @@ when the live lease reports no external display.
   once if one of the two was met. A read of the modes that fails or shows none on AC says nothing (since 27 Dec 2026;
   before, it ended the wait): neither the 10 s nor the 60 s end or move, and only a read that shows another mode ends
   them. While the ladder is armed, a mode left unknown is read again at the next cycle, 6 times in a row at most, then
-  once a minute. Low Power found in effect after the 10 s still has its 60 s, for heat that comes later. One reading of
-  100 °C on its own never leads to L2. So a closed Mac that stays at 100 °C is at L2 no later than 70 s after the first
+  once a minute. A change that macOS announces is read at once (see Energy mode changed outside fancurve): it ends the
+  wait, or has Low Power set again, sooner than the minute's read would. Low Power found in effect after the 10 s still
+  has its 60 s, for heat that comes later. One reading of 100 °C on its own never leads to L2. So a closed Mac that stays at 100 °C is at L2 no later than 70 s after the first
   of those readings (75 s if the power mode was not known yet at that one), and one whose average stays at the
   threshold no later than 130 s.
   L1 counts its hot time, from 0 when it begins, or from what an L1 that ended with the lid closed left (below): the
@@ -954,7 +973,8 @@ Version 2: everything from version 1 (see `FancurveStatus.swift`), plus:
 
 - `energy_mode.ac` / `.battery`: the `powermode` read from `pmset -g custom` (0, 1, 2), or on a source without it the
   `lowpowermode` (0, 1, the same numbers; see Energy mode chosen by the user); -1 = that power source is not there, has
-  neither line or could not be read. Read again every minute. `energy_mode.error`: `null`, or a short English string:
+  neither line or could not be read. Read again every minute, and at once when macOS announces a change (see Energy mode
+  changed outside fancurve). `energy_mode.error`: `null`, or a short English string:
   `powermode <n> not in effect on ac|battery` (pmset refused it, or something else changed it back),
   `no powermode for ac|battery`, `no high power on ac|battery` (9 Dec 2026: High Power asked for where there is none,
   planned as Automatic; see Energy mode chosen by the user), `pmset -g custom failed`, `pmset failed`, `pmset timed

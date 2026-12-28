@@ -280,8 +280,9 @@ sets the limit for **Keep awake**.
 
 The **Energy** tab, **Energy mode**, sets **Automatic**, **Low Power** or **High Power** for the power adapter and, on
 Macs with a battery, for the battery. On those Macs it is the same setting as in System Settings › Battery. Nothing
-changes until you pick a mode. Each menu shows the mode macOS reports, read again every minute. A choice that is still
-being applied shows as pending, and if macOS refuses a mode, the tab says so.
+changes until you pick a mode. Each menu shows the mode macOS reports: a change made in System Settings shows up within
+a few seconds, or within a minute if macOS does not announce it. A choice that is still being applied shows as pending,
+and if macOS refuses a mode, the tab says so.
 
 **High Power** is there only on a Mac that has it. On the others, for example a 16-inch MacBook Pro with M1 Pro, macOS
 has just Low Power Mode, on or off, and each menu offers **Automatic** and **Low Power**: everything below works the

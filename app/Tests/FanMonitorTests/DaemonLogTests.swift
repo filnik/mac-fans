@@ -86,6 +86,7 @@ private let daemonLines = [
     "06/12 09:12:02 power mode: pmset -g custom failed",
     "06/12 09:12:02 power mode: pmset timed out",
     "06/12 09:12:02 power mode: cannot save settings",
+    "28/12 09:00:01 power mode: macOS does not announce its changes (error 9): read once a minute",
     // (9 Dec 2026) the kind of Mac, at the first read and when it changes, and a High Power it has not: Automatic instead
     "09/12 09:00:02 power mode (ac): this Mac has no High Power: lowpowermode, Automatic or Low Power",
     "09/12 09:00:02 power mode (battery): this Mac has High Power: powermode, Automatic, Low Power or High Power",

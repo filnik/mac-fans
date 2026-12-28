@@ -121,7 +121,9 @@ During a call with Quiet Fans the energy mode goes no higher than Automatic, and
   (<sensor>, 100 °C or more)`, once per call. A call that found Low Power keeps it and logs no change.
 - `back to <mode>, the mode before quiet` puts back the mode found at the start; `…, the choice made meanwhile` the
   one chosen in Fan Monitor during the call. A source changed in System Settings during the call is left alone and
-  says `changed outside fancurve to powermode N: left as it is` instead.
+  says `changed outside fancurve to powermode N: left as it is` instead, within a few seconds of the change.
+- `power mode: macOS does not announce its changes (error N): read once a minute` (28 Dec) says that `fancurve` can't
+  be told when the energy mode changes. It still finds the change by itself, up to a minute later.
 - On a Mac without High Power (9 Dec), whose `pmset` has only `lowpowermode`, the first read says so once per power
   source: `power mode (ac): this Mac has no High Power: lowpowermode, Automatic or Low Power`. The lines above keep
   the same numbers there (`powermode 1` is Low Power, written as `lowpowermode 1`). A High Power in the settings stays

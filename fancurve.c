@@ -4666,6 +4666,7 @@ int main(void) {
 #include <libproc.h>
 #include <mach/mach_time.h>
 #include <membership.h>
+#include <notify.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -5673,6 +5674,41 @@ enum { LID_REREAD_S = 4, LID_REREADS = 6 };
 static double energy_started;
 static int lid_rereads;
 static char pass_error[64];
+// macOS posts this when an energy preference changes, by anyone, with the new mode already in pmset (seen on macOS 27.3).
+// It is not documented, so it only brings the minute's read forward (energy_sooner). It never sets energy_due, which
+// drops the read in progress and keeps lid_low_observed waiting: a change nobody asked fancurve for must do neither.
+#define ENERGY_POSTED "com.apple.system.powermanagement.prefschange"
+// ENERGY_SOON_S: the least between the start of a read and one that a signal brings forward. ENERGY_OWN_S: how long after a
+// write of ours a signal counts as its own, which the read-back has served (someone else's in there waits for the minute).
+enum { ENERGY_SOON_S = 5, ENERGY_OWN_S = 2 };
+static int energy_token = -1, energy_told;  // -1: not registered; a signal no read has covered yet
+static double energy_own_until;
+static int energy_early, energy_rewrote;    // this pass came from a signal; one that did wrote a mode
+
+// Without rc, the end of the watch; with one, macOS refused it.
+static void energy_unwatch(uint32_t rc) {
+  if (rc) logf_("power mode: macOS does not announce its changes (error %u): read once a minute", rc);
+  if (energy_token >= 0) notify_cancel(energy_token);
+  energy_token = -1; energy_told = 0;
+}
+static void energy_watch(void) {
+  uint32_t rc = notify_register_check(ENERGY_POSTED, &energy_token);
+  if (rc) { energy_token = -1; energy_unwatch(rc); }
+}
+// 1 if the signal came since the last look. A look costs a read of shared memory.
+static int energy_signal(void) {
+  int posted = 0;
+  uint32_t rc = energy_token < 0 ? 0 : notify_check(energy_token, &posted);
+  if (rc) energy_unwatch(rc);
+  return !rc && posted;
+}
+// 1 when a signal brings the minute's read forward. A pass that ended with an error or a refusal keeps its minute, so no
+// write is tried again sooner. So does one brought forward that had to write: something may be undoing Low Power at L1.
+static int energy_sooner(double now) {
+  if (energy_signal() && now >= energy_own_until) energy_told = 1;
+  return energy_told && !dark_wake && !energy_rewrote && !*pass_error && !energy_refused[0] && !energy_refused[1] &&
+         now - energy_started >= ENERGY_SOON_S;
+}
 
 // A write uses the key of the source's last read: lowpowermode where it has no High Power, powermode otherwise. pm_takes:
 // that key takes the mode. energy_observed checks it before it plans a write and says why when it does not (fit_mode
@@ -5696,6 +5732,7 @@ static int pm_start(int source, int target) {
                   source < 0 ? "custom" : energy_top[source] == 1 ? "lowpowermode" : "powermode", source < 0 ? NULL : num, NULL},
        *envp[] = {NULL};
   pid_t pid;
+  if (source < 0) { energy_signal(); energy_told = 0; }  // this read covers every signal up to here
   int rc = posix_spawn(&pid, PMSET, &fa, &at, argv, envp);
   posix_spawn_file_actions_destroy(&fa); posix_spawnattr_destroy(&at);
   close(fd[1]);
@@ -6012,6 +6049,7 @@ static void energy_observed(void) {
       }
       if (pm_start(w, mode)) snprintf(pass_error, sizeof pass_error, "pmset failed");
       else if (guard_writes & (1u << w)) pm.guard_episode = lid_guard.episode;
+      if (energy_early) energy_rewrote = 1;
     }
   }
   lid_low_observed();
@@ -6038,6 +6076,7 @@ static void energy_tick(int allow_start) {
       if (rc == -2 && pm_tries_timeout(&pm_tries[pm.source]))
         logf_("power mode (%s): pmset timed out writing powermode %d (attempt %d): tried again at the next read, in %.0f s",
               source_name[pm.source], pm.target, pm_tries[pm.source].tries, fmax(0, last_energy_read + 60 - mono()));
+      energy_own_until = mono() + ENERGY_OWN_S;
       if (pm_start(-1, 0)) read_failed(-1);
     } else if (rc < 0) read_failed(rc);
     // A command or source switch during this read requires a fresh snapshot. Keep the write
@@ -6049,8 +6088,12 @@ static void energy_tick(int allow_start) {
   double now = mono();
   if (energy_cur[0] >= 0) lid_rereads = 0;
   int again = lid_state.armed && energy_cur[0] < 0 && lid_rereads < LID_REREADS && now - energy_started >= LID_REREAD_S;
-  if (!allow_start || (!energy_due && !again && now - last_energy_read < 60)) return;
+  if (!allow_start) return;
+  int early = !energy_due && !again && now - last_energy_read < 60;
+  if (early && !energy_sooner(now)) return;
   if (again) lid_rereads++;
+  energy_early = early;
+  if (!early) energy_rewrote = 0;
   energy_due = 0; last_energy_read = energy_started = now;
   memset(energy_refused, 0, sizeof energy_refused);
   pass_error[0] = 0; kept_error = 0;
@@ -8040,6 +8083,7 @@ int main(int argc, char **argv) {
   logf_("SMC: %s", found);
   logf_("boot session id: %s", boot_read(boot_id, sizeof boot_id) ? "NOT readable" : "readable");
   limits_check(1);
+  energy_watch();
   if ((ftst_stuck = stuck_at_start())) logf_("start: Ftst is not 0 and the fans are in manual at maximum: holding them there until Ftst clears");
   // A daemon that starts inside a DarkWake saw no sleep: launchd restarts it after a crash, or after it left because
   // the SMC could not be reopened. Without graphics in System Capabilities, or when they cannot be read, it is a
@@ -8117,6 +8161,7 @@ int main(int argc, char **argv) {
              settings.lid_guard_saved[0] >= 0 || settings.lid_guard_saved[1] >= 0;
   if (hushed) { logf_("stopped in quiet: restoring the previous power mode"); event(EV_QUIET_OFF, 0); }
   else if (kept) logf_("stopped: restoring the power mode found before");
+  energy_unwatch(0);
   energy_due = hushed || kept || energy_settings_dirty || settings.pending[0] || settings.pending[1];
   double end = mono() + 5;
   while ((pm.pid || energy_due) && mono() < end) {

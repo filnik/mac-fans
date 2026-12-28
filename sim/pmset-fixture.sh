@@ -1,5 +1,6 @@
 # fake pmset: keeps the power mode in two files; pm_hang, pm_hang_write (the next write only: it changes nothing and
 # hangs), pm_hang_writes (every write, while the file is there), pm_noline, pm_refuse and pm_no2 (a Mac without High Power: only powermode 2 is refused) simulate the faults.
+# pm_hold_write and pm_hold_read keep a write that is done, or a read that is printed, from ending while the file is there.
 # pm_low (9 Dec 2026): a Mac without High Power as macOS really shows one (16" M1 Pro, macOS 27.2): no powermode at all,
 # only lowpowermode, 0 Automatic or 1 Low Power. A write must name the key the Mac has, with a value that key takes:
 # powermode 0-2, or lowpowermode 0-1 with pm_low; anything else is refused (exit 1) and changes nothing. pm_low put on a
@@ -20,6 +21,7 @@ if [ "\$1" = -g ]; then
   [ -f \$R/pm_noline ] || printf ' %-20s %s\n' \$KEY "\$(shown \$R/pm_batt)"
   echo "AC Power:"; echo " Sleep On Power Button 1"
   [ -f \$R/pm_noline ] || printf ' %-20s %s\n' \$KEY "\$(shown \$R/pm_ac)"
+  while [ -f \$R/pm_hold_read ]; do /bin/sleep 0.01; done
   exit 0
 fi
 echo "\$* saved:\$(/usr/bin/grep -E '^(saved|call)_powermode_' $2/set/settings | /usr/bin/tr '\n' ' ')" >> \$R/pm_log

@@ -99,6 +99,7 @@ enum DaemonLog {
         ("power mode (%s): changed outside fancurve to powermode %d: left as it is", [source]),
         ("power mode (%s): powermode %d, was %d", [source]),
         ("power mode: %s", [energyError]),
+        ("power mode: macOS does not announce its changes (error %u): read once a minute", []),
         ("power mode: back to normal after %d passes with errors in %.0f s", []),
         ("power mode (%s): pmset timed out writing powermode %d (attempt %d): tried again at the next read, in %.0f s", [source]),
         ("power mode (%s): powermode %d in effect after %d attempts (%d timed out) in %.0f s", [source]),

@@ -21,6 +21,7 @@
 #include <mach/mach_time.h>
 #include <math.h>
 #include <membership.h>
+#include <notify.h>
 #include <poll.h>
 #include <pthread.h>
 #include <setjmp.h>
@@ -445,6 +446,31 @@ static IOReturn sim_status(CFDictionaryRef *out) {
   CFRelease(v);
   return kIOReturnSuccess;
 }
+// Darwin notifications: the one name fancurve asks for, a change of macOS's energy preferences. As on the real Mac, a
+// change by hand (user_sets) has its new mode in pmset by the time it is announced. A write by fancurve's own pmset is
+// announced too, sim_note_lag seconds after it, when that is not known: by default once its read-back has started.
+static volatile int sim_notes, sim_notes_seen, sim_note_refused, sim_note_broken, sim_note_checks, sim_note_live;
+static volatile double sim_note_lag = 0.3, sim_note_at;
+static uint32_t sim_notify_register(const char *name, int *token) {
+  if (sim_note_refused || strcmp(name, "com.apple.system.powermanagement.prefschange")) return NOTIFY_STATUS_SERVER_NOT_FOUND;
+  *token = 0; sim_notes_seen = -1; sim_note_live++;  // the first check says yes, as the real one
+  return NOTIFY_STATUS_OK;
+}
+static uint32_t sim_notify_check(int token, int *posted) {
+  if (token || !sim_note_live || sim_note_broken) return NOTIFY_STATUS_INVALID_TOKEN;
+  sim_note_checks++;
+  if (sim_note_at > 0 && mono() >= sim_note_at) { sim_note_at = 0; sim_notes++; }
+  *posted = sim_notes != sim_notes_seen; sim_notes_seen = sim_notes;
+  return NOTIFY_STATUS_OK;
+}
+static uint32_t sim_notify_cancel(int token) { if (token || !sim_note_live) return NOTIFY_STATUS_INVALID_TOKEN; sim_note_live--; return NOTIFY_STATUS_OK; }
+static void sim_wrote_mode(void) {  // pmset changed a mode for fancurve
+  if (sim_note_at > 0 || sim_note_lag <= 0) sim_notes++;
+  sim_note_at = sim_note_lag > 0 ? mono() + sim_note_lag : 0;
+}
+#define notify_register_check sim_notify_register
+#define notify_check sim_notify_check
+#define notify_cancel sim_notify_cancel
 #define IOPMConnectionCreate sim_connect
 #define IOPMConnectionSetNotification sim_handler
 #define IOPMConnectionSetDispatchQueue sim_schedule
@@ -610,8 +636,10 @@ static int sim_spawn(pid_t *pid, const char *path, const posix_spawn_file_action
   int hung_write = strcmp(argv[1], "-g") && access(RUN_DIR "/pm_hang_write", F_OK) == 0;
   int rc = posix_spawn(pid, path, fa, at, argv, envp);
   for (int i = 0; !rc && hung_write && i < 20000 && access(RUN_DIR "/pm_hang_write", F_OK) == 0; i++) usleep(500);
-  if (rc || !sim_virtual || hung_write || access(RUN_DIR "/pm_hang", F_OK) == 0) return rc;
-  if (strcmp(argv[1], "-g") && (access(RUN_DIR "/pm_hold_write", F_OK) == 0 || access(RUN_DIR "/pm_hang_writes", F_OK) == 0)) return rc;
+  int hangs = hung_write || access(RUN_DIR "/pm_hang", F_OK) == 0, hangs_writes = access(RUN_DIR "/pm_hang_writes", F_OK) == 0;
+  if (!rc && strcmp(argv[1], "-g") && !hangs && !hangs_writes && access(RUN_DIR "/pm_refuse", F_OK)) sim_wrote_mode();
+  if (rc || !sim_virtual || hangs) return rc;
+  if (strcmp(argv[1], "-g") ? access(RUN_DIR "/pm_hold_write", F_OK) == 0 || hangs_writes : access(RUN_DIR "/pm_hold_read", F_OK) == 0) return rc;
   sim_wait_exited(*pid);
   return 0;
 }
@@ -819,6 +847,8 @@ static void settle(void) {
 // The charger's power mode changed by hand (System Settings), for run.sh's fake pmset.
 static void pm_set(const char *mode) { FILE *f = fopen(RUN_DIR "/pm_ac", "w"); if (f) { fputs(mode, f); fclose(f); } }
 static void pm_set_battery(const char *mode) { FILE *f = fopen(RUN_DIR "/pm_batt", "w"); if (f) { fputs(mode, f); fclose(f); } }
+// The same, announced by macOS.
+static void user_sets(const char *mode) { pm_set(mode); sim_notes++; }
 static void wait_s(double sim_seconds) {
   pthread_mutex_lock(&vt_lock); vt_limit += sim_seconds; pthread_mutex_unlock(&vt_lock);
   for (int reached = 0; !reached; usleep(200)) { pthread_mutex_lock(&vt_lock); reached = vt_now >= vt_limit; pthread_mutex_unlock(&vt_lock); }
@@ -3185,6 +3215,8 @@ static int test_lid_transitions(const char *test) {
 }
 
 // M4 hardware for every path: the fake SMC checks Ftst invariants on each write.
+static void lease_stays(void);
+static void until_level(int level, int s);
 static void test_lid_phase4(pthread_t th, const char *test) {
   int previous_sleeps;
   wait_s(13);
@@ -3323,7 +3355,7 @@ static void test_lid_phase4(pthread_t th, const char *test) {
     return;
   }
   // (27 Dec 2026) no external display where the closed Mac has to stay at L1 once it is cool: with one, L1 ends (lid-dock)
-  int no_display = !strncmp(test, "spike", 5) || !strcmp(test, "replay");
+  int no_display = !strncmp(test, "spike", 5) || !strcmp(test, "replay") || !strncmp(test, "mode-", 5);
   CHECK(!strcmp(ask(!strcmp(test, "lease") ? "lid-awake ac 90 1" : no_display ? "lid-awake ac 180 0" : "lid-awake ac 180 1"), "ok\n"));
   wait_s(5);
   CHECK(lid_assertion && lid_state.armed && !lid_state.regime);
@@ -3599,6 +3631,53 @@ static void test_lid_phase4(pthread_t th, const char *test) {
     CHECK(!lid_state.level && lid_state.regime && cur_act != ACT_MAX && !sim_sleeps);
     sim_temp = 101; wait_s(11); reason = "spike";
     CHECK(pm_sets() == writes && pm_is('1', '0') && settings.lid_saved_ac == -1 && !logged("lid awake: L1"));
+  } else if (!strncmp(test, "mode-", 5)) {
+    // (28 Dec 2026) the energy mode changed by hand with the lid closed and announced by macOS: what the minute's read would
+    // decide, within two cycles (spike-lost, spike-low-on and spike-late do it with a read made by the test)
+    lease_stays();
+    if (!strcmp(test, "mode-on")) {
+      // Low Power turned on at L0: nothing left to try, two readings of 100 °C are L2 at once
+      user_sets("1\n"); wait_s(10); CHECK(energy_cur[0] == 1 && !lid_state.level);
+      size_t writes = pm_sets();
+      sim_temp = 101; wait_s(11); reason = "spike";
+      CHECK(pm_sets() == writes && pm_is('1', '0') && settings.lid_saved_ac == -1 && !logged("lid awake: L1"));
+    } else if (!strcmp(test, "mode-off-user")) {
+      // the user's own Low Power, on before L1, turned off at L1: saved as the mode to give back and set again, no minute
+      user_sets("1\n"); wait_s(10); sim_temp = 84; until_level(LID_L1, 150); wait_s(6);
+      CHECK(lid_low_now == LOW_NO && settings.lid_saved_ac == -1 && logged("lid awake: L1: Low Power was already on") == 1);
+      user_sets("0\n"); wait_s(10);
+      CHECK(pm_is('1', '0') && settings.lid_saved_ac == 0 && lid_low_now == LOW_NO && lid_state.level == LID_L1 && !sim_sleeps);
+      sim_temp = 101; wait_s(11); reason = "spike";
+    } else {
+      sim_temp = 101; wait_s(16);
+      CHECK(lid_state.level == LID_L1 && lid_state.owed && lid_low_now == LOW_ON && lid_state.low_since > 0 && pm_is('1', '0'));
+      if (!strcmp(test, "mode-off")) {
+        // still hot: the minute of Low Power is over, and it sleeps
+        double in_effect = lid_state.low_since;
+        wait_s(10); user_sets("0\n"); wait_s(8);
+        CHECK(mono() - in_effect < 45 && lid_state.level == LID_L2 && logged("lid awake: L1: Low Power not in effect") == 1);
+        reason = "spike";
+      } else {
+        // cool: Low Power is set again at once, and only that once before the minute's read, however often it is undone
+        sim_temp = 57; wait_s(80);
+        CHECK(lid_state.level == LID_L1 && !lid_state.owed && lid_low_now == LOW_ON);
+        user_sets("0\n"); wait_s(10);
+        CHECK(pm_is('1', '0') && settings.lid_saved_ac == 0 && lid_low_now == LOW_NO && lid_state.level == LID_L1 && !sim_sleeps);
+        if (!strcmp(test, "mode-fight")) {
+          size_t from = pm_sets(); int undone = 0, held = 0; sim_pm_reads = 0;
+          for (int i = 0; i < 360; i++) {  // 3 s after each write: later than a signal that counts as the write's own
+            if (pm_is('1', '0') && ++held > 6) { user_sets("0\n"); undone++; held = 0; }
+            wait_s(0.5);
+          }
+          int writes = 0;
+          for (const char *p = read_file(RUN_DIR "/pm_log") + from; (p = strstr(p, "-c powermode 1 ")); p++) writes++;
+          printf("lid-mode-fight: in 3 minutes undone %d times, %d writes, %d reads\n", undone, writes, sim_pm_reads);
+          CHECK(within(writes, 3, 2 * 3 + 1) && sim_pm_reads <= 2 * writes + 3);
+          CHECK(lid_state.level == LID_L1 && settings.lid_saved_ac == 0 && !sim_sleeps);
+          wait_s(65); CHECK(pm_is('1', '0'));  // the other one gives up
+        }
+      }
+    }
   } else if (!strcmp(test, "spike-maxc")) {
     // Max cooling does not wait for the minute
     sim_temp = 101; wait_s(16);
@@ -5058,6 +5137,160 @@ static void test_pm_timeout(pthread_t th) {
   CHECK(pm_is('2', '0') && keys_are("-1", "-1", "2", "-1") && md(0) == 0);
 }
 
+// --- A change of the energy mode announced by macOS ("mode-…", 28 Dec 2026): it brings the minute's read forward ---
+static int mode_is(int ac, int battery) {
+  char want[96];
+  snprintf(want, sizeof want, "\"energy_mode\":{\"ac\":%d,\"battery\":%d,\"error\":null}", ac, battery);
+  return has(want);
+}
+// The seconds until the status shows these modes; 1e9 when it does not within most.
+static double mode_after(int ac, int battery, double most) {
+  double from = mono();
+  while (!mode_is(ac, battery)) { if (mono() - from >= most) return 1e9; wait_s(0.5); }
+  return mono() - from;
+}
+// s seconds in which macOS announces a change every 5.
+static void notes_for(int s) { for (int i = 0; i < s; i += 5) { sim_notes++; wait_s(5); } }
+static void test_mode(pthread_t th, const char *test) {
+  enum { CYCLES_2 = 10 };
+  wait_s(40.2);
+  CHECK(mode_is(0, 0) && sim_pm_reads == 1);
+  if (!strcmp(test, "signal")) {
+    user_sets("1\n"); CHECK(mode_after(1, 0, CYCLES_2) <= CYCLES_2);
+    wait_s(10); pm_set_battery("2\n"); sim_notes++;  // the source not in use
+    CHECK(mode_after(1, 2, CYCLES_2) <= CYCLES_2);
+    // on and off again in 6 s, between two of the minute's reads: both are seen
+    wait_s(12); user_sets("2\n"); wait_s(6); CHECK(mode_is(2, 2));
+    user_sets("1\n"); CHECK(mode_after(1, 2, CYCLES_2) <= CYCLES_2);
+    // announced without a change, then a change without an announcement: the minute's read finds it
+    wait_s(10); sim_notes++; wait_s(5); CHECK(mode_is(1, 2));
+    pm_set("0\n"); sim_pm_reads = 0; wait_s(50); CHECK(mode_is(1, 2) && !sim_pm_reads);
+    CHECK(mode_after(0, 2, 15) <= 15 && sim_pm_reads == 1);
+    CHECK(sim_note_live == 1 && !pm_sets());
+  } else if (!strcmp(test, "refused") || !strcmp(test, "broken")) {
+    // macOS does not take the registration, or a check fails later: one line, and the minute's read alone
+    sim_note_broken = 1; wait_s(5); sim_note_broken = 0;
+    CHECK(logged("power mode: macOS does not announce its changes (error ") == 1 && !sim_note_live);
+    user_sets("1\n"); sim_pm_reads = 0; wait_s(10); CHECK(mode_is(0, 0) && !sim_pm_reads);
+    CHECK(mode_after(1, 0, 15) <= 15 && sim_pm_reads == 1);
+    notes_for(50); CHECK(sim_pm_reads == 1 && logged("macOS does not announce its changes") == 1);
+  } else if (!strcmp(test, "burst")) {
+    // 40 changes in 20 s: one read every 5 s at most, and the last one is not lost
+    sim_pm_reads = 0; sim_pm_read_gap = 1e9;
+    for (int i = 0; i < 40; i++) { user_sets(i % 3 == 0 ? "1\n" : i % 3 == 1 ? "0\n" : "2\n"); wait_s(0.5); }
+    CHECK(within(sim_pm_reads, 3, 1 + 20 / 5) && sim_pm_read_gap >= 4.99);
+    CHECK(mode_after(1, 0, CYCLES_2) <= CYCLES_2 && sim_pm_read_gap >= 4.99);
+    int reads = sim_pm_reads; wait_s(45); CHECK(sim_pm_reads == reads && mode_is(1, 0));
+  } else if (!strcmp(test, "own")) {
+    // Our writes are announced too, before the read-back or some time after: no read more than the choice's and the read-backs
+    static const double lag[] = {0, 0.3, 0.6, 0.9};
+    for (int i = 0; i < 4; i++) {
+      sim_note_lag = lag[i]; sim_pm_reads = 0;
+      CHECK(!strcmp(ask(i % 2 ? "energy-mode ac 0" : "energy-mode ac 1"), "ok pending\n"));
+      wait_s(50); CHECK(mode_is(!(i % 2), 0) && sim_pm_reads == 2);
+    }
+    sim_note_lag = 0.3; sim_pm_reads = 0;
+    CHECK(!strcmp(ask("energy-mode all 2"), "ok pending\n")); wait_s(50);
+    CHECK(mode_is(2, 2) && sim_pm_reads == 3);
+    // changed by hand 3 s after our write, itself announced: seen all the same
+    for (int i = 0; i < 2; i++) {
+      sim_note_lag = lag[i];
+      CHECK(!strcmp(ask("energy-mode ac 0"), "ok pending\n")); wait_s(3); CHECK(mode_is(0, 2));
+      user_sets("1\n"); CHECK(mode_after(1, 2, CYCLES_2) <= CYCLES_2 && keys_are("-1", "-1", "1", "2"));
+    }
+    // one second after it, it may be ours for all fancurve knows: the minute's read finds it
+    CHECK(!strcmp(ask("energy-mode ac 0"), "ok pending\n")); wait_s(1); user_sets("2\n");
+    CHECK(mode_after(2, 2, 65) <= 60 && keys_are("-1", "-1", "2", "2") && !logged("changed outside fancurve"));
+  } else if (!strcmp(test, "retry")) {
+    // A write that failed waits for the minute's read, whatever is announced meanwhile, and its error stays until then
+    user_sets("2\n"); wait_s(10);
+    fclose(fopen(RUN_DIR "/pm_refuse", "w"));
+    CHECK(!strcmp(ask("quiet 600"), "ok\n")); wait_s(4);
+    size_t writes = pm_sets(); sim_pm_reads = 0;
+    CHECK(writes && has("\"error\":\"powermode 0 not in effect on ac\""));
+    notes_for(50); CHECK(pm_sets() == writes && !sim_pm_reads && has("\"error\":\"powermode 0 not in effect on ac\""));
+    wait_s(15); CHECK(pm_sets() == 2 * writes && sim_pm_reads == 2);
+    unlink(RUN_DIR "/pm_refuse"); wait_s(65); CHECK(mode_is(0, 0) && keys_are("2", "-1", "-1", "-1"));
+    CHECK(!strcmp(ask("quiet off"), "ok\n")); wait_s(4); CHECK(mode_is(2, 0));
+    // killed at its deadline
+    writes = pm_sets(); fclose(fopen(RUN_DIR "/pm_hang_write", "w"));
+    CHECK(!strcmp(ask("energy-mode ac 1"), "ok pending\n")); wait_s(8);
+    size_t once = pm_sets(); CHECK(once > writes && has("\"error\":\"pmset timed out\""));
+    notes_for(45); CHECK(pm_sets() == once && has("\"error\":\"pmset timed out\"") && has("\"energy_mode_pending\":{\"ac\":1,"));
+    wait_s(15); CHECK(mode_is(1, 0) && pm_sets() == 2 * once - writes);
+    CHECK(logged("power mode (ac): powermode 1 in effect after 2 attempts (1 timed out) in ") == 1);
+    // a choice macOS refused is dropped: its error is shown for the minute it always was
+    fclose(fopen(RUN_DIR "/pm_no2", "w"));
+    CHECK(!strcmp(ask("energy-mode ac 2"), "ok pending\n")); wait_s(4);
+    notes_for(50); CHECK(has("\"error\":\"powermode 2 not in effect on ac\""));
+    wait_s(15); CHECK(mode_is(1, 0));
+  } else if (!strcmp(test, "call")) {
+    // Changed by hand in a call: the source is released, once. What the call itself writes is not a change by hand
+    user_sets("2\n"); wait_s(10);
+    CHECK(!strcmp(ask("quiet 600"), "ok\n")); wait_s(12);
+    CHECK(mode_is(0, 0) && keys_are("2", "-1", "-1", "-1") && has("\"released\":false") && !logged("changed outside fancurve"));
+    user_sets("1\n"); CHECK(mode_after(1, 0, CYCLES_2) <= CYCLES_2);
+    CHECK(has("\"released\":true") && keys_are("-1", "-1", "-1", "-1") && logged("power mode (ac): changed outside fancurve to powermode 1") == 1);
+    size_t writes = pm_sets();
+    CHECK(!strcmp(ask("quiet off"), "ok\n")); wait_s(65);
+    CHECK(mode_is(1, 0) && pm_sets() == writes && logged("changed outside fancurve") == 1);
+  } else if (!strcmp(test, "pending")) {
+    // Changed again while the read of the first change has already printed the old mode: one more read finds it
+    sim_pm_read_gap = 1e9; fclose(fopen(RUN_DIR "/pm_hold_read", "w"));
+    user_sets("1\n"); wait_s(1.5);
+    int printed = 0;
+    for (int i = 0; i < 5000 && !printed; i++) {
+      usleep(1000);
+      pthread_mutex_lock(&smc_lock);
+      const char *ac = pm.pid ? strstr(pm.output, "AC Power:") : NULL;
+      printed = ac && strstr(ac, "powermode") && strchr(strstr(ac, "powermode"), '\n');
+      pthread_mutex_unlock(&smc_lock);
+    }
+    CHECK(printed); user_sets("2\n");
+    unlink(RUN_DIR "/pm_hold_read");
+    for (int i = 0; i < 1000 && !mode_is(1, 0); i++) usleep(1000);
+    CHECK(mode_is(1, 0) && mode_after(2, 0, CYCLES_2) <= CYCLES_2 && sim_pm_read_gap >= 4.99);
+    // and during our write, which the read-back finds undone: as ever, macOS did not take it
+    wait_s(10); size_t before = pm_sets(); fclose(fopen(RUN_DIR "/pm_hold_write", "w"));
+    CHECK(!strcmp(ask("energy-mode ac 0"), "ok pending\n"));
+    for (int i = 0; i < 1000 && !pm_is('0', '0'); i++) usleep(1000);
+    user_sets("1\n"); unlink(RUN_DIR "/pm_hold_write");
+    for (int i = 0; i < 1000 && !has("not in effect on ac"); i++) usleep(1000);
+    size_t once = pm_sets();
+    CHECK(once > before && has("\"energy_mode\":{\"ac\":1,\"battery\":0,\"error\":\"powermode 0 not in effect on ac\"}"));
+    wait_s(65); CHECK(mode_is(1, 0) && pm_sets() == once && keys_are("-1", "-1", "1", "-1"));
+  } else if (!strcmp(test, "sleep")) {
+    // No pmset asleep nor in the DarkWake after it for a change announced meanwhile; the full wake reads it at once
+    for (int i = 0; i < 2; i++) {
+      int dark = i;  // announced in the DarkWake, or asleep
+      user_sets("0\n"); wait_s(7); CHECK(mode_is(0, 0));  // the minute's read is a minute away
+      sim_pm_reads = 0;
+      on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+      if (!dark) user_sets("1\n");
+      wait_s(4); CHECK(asleep && !sim_pm_reads);
+      sim_caps = 9; sim_slept += 15; wait_s(12);
+      CHECK(!asleep && dark_wake && !sim_pm_reads);
+      if (dark) user_sets("1\n");
+      wait_s(8); CHECK(!sim_pm_reads);
+      sim_caps = 15; on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL);
+      CHECK(mode_after(1, 0, CYCLES_2) <= CYCLES_2 && sim_pm_reads == 1);
+    }
+    // a sleep of over a minute has the minute's read at the wake, which serves the announcement too
+    on_power(NULL, 0, kIOMessageSystemWillSleep, NULL);
+    user_sets("2\n"); sim_pm_reads = 0; sim_slept += 600;
+    on_power(NULL, 0, kIOMessageSystemHasPoweredOn, NULL); wait_s(20);
+    CHECK(mode_is(2, 0) && sim_pm_reads == 1);
+    // the stop puts back the mode of before the call and reads it back, and does not follow announcements
+    CHECK(!strcmp(ask("quiet 600"), "ok\n")); wait_s(12); CHECK(mode_is(0, 0));
+    sim_note_lag = 0; sim_notes++; sim_pm_reads = 0;
+    term(th);
+    CHECK(pm_is('2', '0') && sim_pm_reads == 2 && !sim_note_live && has("\"state\":\"stopped\""));
+    return;
+  } else CHECK(!"unknown test");
+  term(th);
+  CHECK(!sim_note_live && md(0) == 0 && md(1) == 0);
+}
+
 // Only a pmset child started after SIGTERM can be running in this fixture.
 static int stop_pm_polls, stop_pm_with_manual_fans;
 static void check_stop_pm_fans(void) {
@@ -5894,6 +6127,7 @@ int main(int argc, char **argv) {
   }
   if (machine && !strcmp(machine, "pm-stall")) fclose(fopen(RUN_DIR "/pm_hang", "w"));
   if (machine && !strcmp(machine, "sleep-fallback")) sim_registration_error = 1;
+  if (machine && !strcmp(machine, "mode-refused")) sim_note_refused = 1;
   if (machine && !strcmp(machine, "power-queue")) queue_released = dispatch_semaphore_create(0);
   if (machine && !strcmp(machine, "peer-no-thread")) fail_peer_start = 1;
   if (machine && !strcmp(machine, "proc-nomem")) fail_proc_alloc = rounds;
@@ -5926,6 +6160,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(machine, "logcap") || !strcmp(machine, "logcap-fail")) test_logcap(th, !strcmp(machine, "logcap-fail"));
     else if (!strcmp(machine, "pm-stall")) test_pm_stall(th);
     else if (!strcmp(machine, "pm-timeout")) test_pm_timeout(th);
+    else if (!strncmp(machine, "mode-", 5)) test_mode(th, machine + 5);
     else if (!strcmp(machine, "pm-stop")) test_pm_stop(th);
     else if (!strcmp(machine, "quiet")) test_quiet();
     else if (!strcmp(machine, "quiet2")) test_quiet2(th);
