@@ -6,6 +6,11 @@ What changed in each release of Fan Monitor, newest first. Downloads and the ful
 Versions are 0.x while the app is young: the second number is for new behaviour, the third for fixes. The build number
 in each heading only goes up, and it is what Sparkle compares to offer an update.
 
+## 0.1.14 (build 15), 28 Dec 2026
+
+- A change of the energy mode made in System Settings now shows in the **Energy** tab within a few seconds. Before, it
+  could take up to a minute.
+
 ## 0.1.13 (build 14), 28 Dec 2026
 
 - With the manual banner and another line under it, the **Overview** tab no longer cuts the second fan's row in half. It
